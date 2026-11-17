@@ -31,7 +31,6 @@ impl VectorBackendConfig {
     ///
     /// Returns an Arc-wrapped backend that implements Backend.
     /// Use this with `Dripstone` or other components that need a Backend.
-    #[allow(clippy::type_complexity)]
     #[instrument(skip(self), fields(backend = ?self), err)]
     pub fn build_backend(
         &self,

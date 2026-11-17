@@ -155,7 +155,6 @@ pub fn rag_fusion_mode(mode: Option<&RagCliFusionMode>) -> RagFusionMode {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub async fn query_documents(
     rag_service: Arc<RagService>,
     query: &str,

@@ -150,20 +150,20 @@ impl TokenCounterFactory {
     /// Create a factory that attempts to use a specific model encoding (when `token-tiktoken` is enabled).
     /// The returned counter is model-specific: use it only with the same model name for accurate counts.
     pub fn with_model(model: Option<String>) -> Self {
-        #[allow(unused_mut)]
-        let mut factory = Self::new();
-
         #[cfg(feature = "token-tiktoken")]
         {
+            let mut factory = Self::new();
             if let Some(model_name) = model {
                 factory.exact = TiktokenCounter::for_model(&model_name).ok().map(Arc::new);
             }
+            factory
         }
 
         #[cfg(not(feature = "token-tiktoken"))]
-        let _ = model;
-
-        factory
+        {
+            let _ = model;
+            Self::new()
+        }
     }
 
     /// Return the best available token counter.

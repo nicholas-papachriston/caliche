@@ -301,7 +301,6 @@ impl WorkflowEngine {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) async fn execute_until<F>(
         &self,
         nodes_map: &HashMap<&str, &WorkflowNode>,
@@ -402,40 +401,6 @@ impl WorkflowEngine {
             |_current_id, node| {
                 node.and_then(|n| {
                     if matches!(n.node_type, NodeType::Merge { .. }) {
-                        Some(n.id.clone())
-                    } else {
-                        None
-                    }
-                })
-            },
-        )
-        .await
-    }
-
-    #[allow(clippy::too_many_arguments, dead_code)]
-    pub(super) async fn execute_until_node(
-        &self,
-        nodes_map: &HashMap<&str, &WorkflowNode>,
-        outgoing_edges: &HashMap<&str, Vec<&WorkflowEdge>>,
-        start_node_id: &str,
-        stop_node_id: &str,
-        nodes: &[WorkflowNode],
-        edges: &[WorkflowEdge],
-        context: &mut ExecutionContext,
-    ) -> Result<(Vec<NodeExecutionResult>, Option<String>)> {
-        self.execute_until(
-            nodes_map,
-            outgoing_edges,
-            start_node_id,
-            nodes,
-            edges,
-            context,
-            |current_id, node| {
-                if current_id == stop_node_id {
-                    return Some(stop_node_id.to_string());
-                }
-                node.and_then(|n| {
-                    if matches!(n.node_type, NodeType::Merge { .. }) && n.id != stop_node_id {
                         Some(n.id.clone())
                     } else {
                         None

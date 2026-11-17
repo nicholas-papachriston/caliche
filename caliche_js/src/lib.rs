@@ -406,7 +406,6 @@ fn checked_f64_to_f32(value: f64, field: &str) -> napi::Result<f32> {
     Ok(value as f32)
 }
 
-#[allow(unused_variables, unused_mut)]
 fn apply_agent_configuration(
     mut builder: RustAgentBuilder,
     inputs: AgentConfigurationInputs,
@@ -479,7 +478,6 @@ fn apply_agent_configuration(
     builder
 }
 
-#[allow(unused_variables, unused_mut)]
 async fn build_agent_internal(inputs: AgentBuildInputs) -> napi::Result<Agent> {
     let AgentBuildInputs {
         rust_builder,
@@ -490,7 +488,7 @@ async fn build_agent_internal(inputs: AgentBuildInputs) -> napi::Result<Agent> {
     } = inputs;
 
     #[cfg(feature = "durable-streams-sqlite")]
-    let mut rust_builder = if let Some(path) = durable_stream_sqlite_path {
+    let rust_builder = if let Some(path) = durable_stream_sqlite_path {
         let backend = caliche::streams::SqliteDurableStreamBackend::new(&path)
             .await
             .map_err(|e| napi::Error::from_reason(format!("SQLite durable stream: {}", e)))?;
@@ -499,18 +497,22 @@ async fn build_agent_internal(inputs: AgentBuildInputs) -> napi::Result<Agent> {
         rust_builder
     };
     #[cfg(not(feature = "durable-streams-sqlite"))]
-    let mut rust_builder = rust_builder;
+    let _ = durable_stream_sqlite_path;
 
     #[cfg(feature = "durable-streams-postgres")]
-    if let Some(url) = durable_stream_postgres_url {
+    let rust_builder = if let Some(url) = durable_stream_postgres_url {
         let backend = caliche::streams::PostgresDurableStreamBackend::new(&url)
             .await
             .map_err(|e| napi::Error::from_reason(format!("Postgres durable stream: {}", e)))?;
-        rust_builder = rust_builder.durable_stream_backend(Arc::new(backend));
-    }
+        rust_builder.durable_stream_backend(Arc::new(backend))
+    } else {
+        rust_builder
+    };
+    #[cfg(not(feature = "durable-streams-postgres"))]
+    let _ = durable_stream_postgres_url;
 
     #[cfg(feature = "durable-streams-s3")]
-    if let Some((bucket, prefix, region)) = durable_stream_s3_config {
+    let rust_builder = if let Some((bucket, prefix, region)) = durable_stream_s3_config {
         let config = caliche::streams::S3DurableStreamConfig {
             bucket,
             prefix,
@@ -519,8 +521,12 @@ async fn build_agent_internal(inputs: AgentBuildInputs) -> napi::Result<Agent> {
         let backend = caliche::streams::S3DurableStreamBackend::new(config)
             .await
             .map_err(|e| napi::Error::from_reason(format!("S3 durable stream: {}", e)))?;
-        rust_builder = rust_builder.durable_stream_backend(Arc::new(backend));
-    }
+        rust_builder.durable_stream_backend(Arc::new(backend))
+    } else {
+        rust_builder
+    };
+    #[cfg(not(feature = "durable-streams-s3"))]
+    let _ = durable_stream_s3_config;
 
     let rust_builder = apply_agent_configuration(rust_builder, configuration);
 

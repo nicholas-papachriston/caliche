@@ -371,7 +371,6 @@ impl AgentService {
             .as_ref()
             .and_then(|_| super::default_embedding_model(provider));
 
-        #[cfg_attr(not(feature = "tools-rag"), allow(unused_mut))]
         let mut service = new_agent_service(NewAgentServiceParams {
             agent,
             provider,
