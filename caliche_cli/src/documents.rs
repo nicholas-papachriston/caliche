@@ -1,7 +1,9 @@
 //! CLI handlers for document processing.
 
 use crate::commands::{RagCliFusionMode, RagCliSearchMode};
-use caliche::loaders::*;
+use caliche::loaders::{
+    CsvLoader, Document, DocumentLoader, HtmlLoader, JsonLoader, MarkdownLoader, TextSplitter,
+};
 use caliche::rag::{RagFusionMode, RagHashlineOptions, RagSearchMode, RagService};
 use std::sync::Arc;
 

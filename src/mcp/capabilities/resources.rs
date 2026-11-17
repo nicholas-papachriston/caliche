@@ -2,7 +2,12 @@
 
 #[cfg(feature = "tools-rag")]
 use crate::agent::tools::RagTool;
-use crate::mcp::protocol::*;
+use crate::mcp::protocol::{
+    McpResource, ResourceTemplate, ResourceTemplatesListParams, ResourceTemplatesListResult,
+    ResourcesListParams, ResourcesListResult,
+};
+#[cfg(feature = "tools-rag")]
+use crate::mcp::protocol::{ResourceContents, ResourcesReadParams, ResourcesReadResult};
 use anyhow::{Context, Result};
 use caliche_mcp::pagination::{DEFAULT_PAGE_SIZE, cmp_name, paginate_owned};
 use dashmap::DashMap;

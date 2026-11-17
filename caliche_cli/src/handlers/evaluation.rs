@@ -297,7 +297,7 @@ fn print_evaluation_text_report(report: &caliche::evaluation::dataset::Evaluatio
 
 /// Run the test command implementation.
 pub async fn run_test_command(action: TestAction) -> Result<()> {
-    use crate::test::*;
+    use crate::test::{benchmark_agent, record_interaction, replay_interaction, run_tests};
 
     match action {
         TestAction::Run {

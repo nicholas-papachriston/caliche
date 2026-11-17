@@ -5,7 +5,12 @@ use crate::handlers;
     feature = "reasoning-patterns",
     feature = "tools-rag"
 ))]
-use crate::models::*;
+use crate::models::{
+    DocumentBatchIndexRequest, DocumentIndexRequest, DocumentLoadRequest, DocumentMapReduceRequest,
+    DocumentSearchRequest, DocumentSplitRequest, HybridSearchRequest, LLMChainRequest,
+    MapReduceRequest, ReasoningRequest, RetrievalChainRequest, SequentialChainRequest,
+    TreeOfThoughtsRequest,
+};
 use crate::rpc::connection::ConnectionCtx;
 use crate::rpc::dispatch::{MethodKind, MethodRouter};
 use crate::rpc::helpers::{map_handler_err, parse_params, require_param_str, to_rpc_value};
