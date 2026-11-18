@@ -24,6 +24,10 @@ Answer briefly. Do not invent tools, files, credentials, or permissions.";
 
 /// What `--profile lean` turns off, for tests and docs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each bool is one feature the lean profile turns off, read on its own"
+)]
 pub struct LeanDemoProfile {
     pub tools: &'static [&'static str],
     pub system_prompt: &'static str,

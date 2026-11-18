@@ -22,6 +22,10 @@ use std::sync::Arc;
 
 impl CodeArgs {
     /// Build handler args from the `code` subcommand fields and top-level provider/model flags.
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the code subcommand's flags arrive one by one from the clap match"
+    )]
     pub fn from_command(
         task: &str,
         cwd: &Option<String>,
@@ -60,6 +64,10 @@ impl CodeArgs {
 
 /// Arguments for the code command.
 #[derive(Debug, Clone)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the code subcommand's independent flags, one field each"
+)]
 pub struct CodeArgs {
     pub task: String,
     pub cwd: Option<String>,

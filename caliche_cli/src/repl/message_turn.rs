@@ -66,6 +66,10 @@ pub(crate) fn thin_client_final_response<'a>(event_name: &str, data: &'a Value) 
 }
 
 #[derive(Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent facts about one streamed turn (any streamed, limit hit, thinking shown, status line held)"
+)]
 struct ThinClientTurnState {
     response: String,
     usage: caliche::messages::TokenUsage,

@@ -772,11 +772,6 @@ impl SecureCredentialManager {
                 description: description.to_string(),
                 has_config_key: has_config,
                 has_env_key,
-                is_configured: has_config
-                    || has_env_key
-                    || *name == "lmstudio"
-                    || *name == "ollama"
-                    || *name == "local-inference",
                 default_model,
                 is_default,
                 is_running: None,

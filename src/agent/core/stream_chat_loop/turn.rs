@@ -22,6 +22,10 @@ use super::tools::{
     summarize_history_tool_output, text_tool_start_events, truncated_refusal_events,
 };
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "per-run switches for the stream loop, each read on its own"
+)]
 pub(crate) struct StreamLoopCtx<'a> {
     pub(crate) agent: &'a Agent,
     pub(crate) persist_memory: &'a PersistMemory,
