@@ -226,7 +226,10 @@ pub(crate) fn cache_fresh_exec_results(
             && !result.content.is_empty()
             && let Some(cache_key) = fresh_cache_keys.remove(idx)
         {
-            debug_assert_eq!(cache_key.0, *name);
+            debug_assert_eq!(
+                cache_key.0, *name,
+                "a fresh cache key belongs to the tool call it was made for"
+            );
             turn_tool_cache
                 .entry(cache_key)
                 .or_insert_with(|| result.content.clone());

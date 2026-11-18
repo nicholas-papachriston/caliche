@@ -389,7 +389,7 @@ fn git_repo(top: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
         .current_dir(&repo)
         .status()
         .expect("git init");
-    assert!(status.success());
+    assert!(status.success(), "git init: {status}");
     // git init turns folding on where the file system folds case; these
     // cases compare syntax only, so the walks read it off as git is run.
     let status = oracle_git()
@@ -397,7 +397,7 @@ fn git_repo(top: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
         .current_dir(&repo)
         .status()
         .expect("git config");
-    assert!(status.success());
+    assert!(status.success(), "git config: {status}");
     let global = top.join("global");
     std::fs::write(&global, "").expect("global");
     (repo, global)
