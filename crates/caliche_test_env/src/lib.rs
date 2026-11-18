@@ -155,13 +155,13 @@ impl Drop for EnvGuard {
                 clippy::disallowed_methods,
                 reason = "the one env writer restores what it changed"
             )]
-            // SAFETY: the guard is still alive, so the `acquire` contract
-            // still holds.
-            unsafe {
-                match previous {
-                    Some(value) => std::env::set_var(&key, value),
-                    None => std::env::remove_var(&key),
-                }
+            match previous {
+                // SAFETY: the guard is still alive, so the `acquire` contract
+                // still holds.
+                Some(value) => unsafe { std::env::set_var(&key, value) },
+                // SAFETY: the guard is still alive, so the `acquire` contract
+                // still holds.
+                None => unsafe { std::env::remove_var(&key) },
             }
         }
         // The lock field is released right after this; also runs on unwind.
