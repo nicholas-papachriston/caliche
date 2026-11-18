@@ -19,6 +19,10 @@ const MAX_SCHEMA_REF_INLINE_DEPTH: usize = 16;
 /// concurrently without cloning the entire registry. Schema caches are
 /// invalidated automatically via an atomic version counter whenever a tool
 /// is added.
+#[expect(
+    clippy::rc_buffer,
+    reason = "the same Arc as a public field or API (CompletionRequest, MessageContent, ConversionCache, OpenAICompatRequest, ToolCallInfo::arguments_json_arc), kept as is"
+)]
 pub struct ToolRegistry {
     /// Lock-protected tool map — `register` takes `&self` so callers holding
     /// an `Arc<ToolRegistry>` don't need to clone the whole registry first.

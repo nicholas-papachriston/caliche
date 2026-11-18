@@ -65,6 +65,10 @@ fn query_likely_needs_exploration(query: &str) -> bool {
     .any(|k| q.contains(k))
 }
 
+#[expect(
+    clippy::rc_buffer,
+    reason = "the same Arc as a public field or API (CompletionRequest, MessageContent, ConversionCache, OpenAICompatRequest, ToolCallInfo::arguments_json_arc), kept as is"
+)]
 pub async fn ensure_phase_plan_for_query(
     phased_enabled: bool,
     query: &str,

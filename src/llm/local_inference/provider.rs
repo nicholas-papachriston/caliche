@@ -878,7 +878,7 @@ impl Provider for LazyLocalInferenceProvider {
 
 #[cfg(feature = "local-inference-base")]
 impl LocalInferenceProvider {
-    fn convert_messages_to_prompt_static(messages: &Arc<Vec<crate::messages::Message>>) -> String {
+    fn convert_messages_to_prompt_static(messages: &[crate::messages::Message]) -> String {
         let mut prompt = String::new();
 
         for message in messages.iter() {

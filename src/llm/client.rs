@@ -127,6 +127,10 @@ fn default_auth_profiles(provider: ProviderType, api_key: Option<&str>) -> Vec<A
 /// # Ok(())
 /// # }
 /// ```
+#[expect(
+    clippy::rc_buffer,
+    reason = "the same Arc as a public field or API (CompletionRequest, MessageContent, ConversionCache, OpenAICompatRequest, ToolCallInfo::arguments_json_arc), kept as is"
+)]
 pub struct LlmClient {
     provider: Arc<dyn Provider>,
     model: String,
@@ -247,6 +251,10 @@ impl LlmClient {
 /// # }
 /// ```
 #[derive(Clone)]
+#[expect(
+    clippy::rc_buffer,
+    reason = "the same Arc as a public field or API (CompletionRequest, MessageContent, ConversionCache, OpenAICompatRequest, ToolCallInfo::arguments_json_arc), kept as is"
+)]
 pub struct LlmClientBuilder {
     provider: Option<ProviderType>,
     model: Option<String>,
