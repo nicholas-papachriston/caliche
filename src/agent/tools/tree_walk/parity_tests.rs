@@ -127,7 +127,10 @@ fn reference(top: &Path, root: &Path, require_git: bool, caliche: bool) -> BTree
     if caliche {
         builder.add_custom_ignore_filename(".caliche_ignore");
     }
-    assert!(builder.add_ignore(top.join("global-excludes")).is_none());
+    assert!(
+        builder.add_ignore(top.join("global-excludes")).is_none(),
+        "the global excludes file loads"
+    );
     builder
         .build()
         .map(|entry| entry.expect("entry"))
