@@ -211,7 +211,7 @@ impl DurableStreamBackend for RedisDurableStreamBackend {
                     .context("XTRIM MINID (MaxAge)")?
             }
         };
-        Ok(removed.max(0) as u64)
+        Ok(removed.max(0).unsigned_abs())
     }
 
     async fn last_id(&self, stream_key: &str) -> Result<Option<String>> {

@@ -171,7 +171,7 @@ impl ReedlineInput {
             // read writes at most that many.
             let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
             if n > 0 {
-                drained += n as usize;
+                drained += n.unsigned_abs();
                 continue;
             }
             if n == 0 {

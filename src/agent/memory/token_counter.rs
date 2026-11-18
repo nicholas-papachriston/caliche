@@ -123,7 +123,9 @@ impl TokenCounter for ApproximateTokenCounter {
             return 0;
         }
 
-        let raw = (text.len() as f32 / self.characters_per_token).ceil() as usize;
+        let raw = crate::utils::math::float_to_usize(f64::from(
+            (text.len() as f32 / self.characters_per_token).ceil(),
+        ));
         raw.max(self.minimum_tokens)
     }
 }
