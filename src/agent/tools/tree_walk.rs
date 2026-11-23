@@ -20,10 +20,11 @@ use crate::agent::tools::common::path::{
     list_resolved_dir, open_resolved_file, read_resolved_bytes, resolved_metadata,
 };
 
+mod git_config;
 mod ignore_file;
 mod ignore_pattern;
 
-pub use ignore_file::IgnoreFile;
+pub use ignore_file::{Fold, IgnoreFile};
 
 /// Directory names a walk never enters: version control metadata.
 pub const VCS_DIRS: [&str; 4] = [".git", ".hg", ".svn", ".jj"];
@@ -145,6 +146,7 @@ pub fn walk_tree_pruned(
         options,
         ignores: Vec::new(),
         global: None,
+        plain_fold: Fold::Off,
         prune,
         visit,
         errors: Vec::new(),
@@ -152,6 +154,7 @@ pub fn walk_tree_pruned(
     };
     if options.ignores != Ignores::Off {
         walk.global = global_excludes(root, &mut walk.errors);
+        walk.plain_fold = git_config::plain_fold();
         walk.ignores = outer_ignores(root, options.ignores, &mut walk.errors);
     }
     let _ = walk.dir(root, 1);
@@ -170,6 +173,8 @@ struct Walk<'a> {
     ignores: Vec<DirIgnores>,
     /// The user's global git excludes.
     global: Option<IgnoreFile>,
+    /// The case folding of paths in no git repository.
+    plain_fold: Fold,
     prune: &'a dyn Fn(&WalkedEntry) -> bool,
     visit: &'a mut dyn FnMut(&WalkedEntry) -> ControlFlow<()>,
     errors: Vec<String>,
@@ -236,6 +241,7 @@ impl Walk<'_> {
                     self.global.as_ref(),
                     self.options.ignores.require_git(),
                     (&path, is_dir),
+                    self.plain_fold,
                 )
             {
                 continue;
@@ -275,6 +281,38 @@ fn outer_ignores(root: &Path, rules: Ignores, errors: &mut Vec<String>) -> Vec<D
         .collect()
 }
 
+/// How ignore patterns fold case for paths in `dir`: as the walks fold
+/// them, see [`innermost_fold`]. A directory that does not resolve gives
+/// [`Fold::Unknown`].
+#[cfg_attr(
+    tool_file_lint,
+    expect(
+        clippy::disallowed_methods,
+        reason = "the directory is resolved only to find the .git that sets its fold; no file is read through it"
+    )
+)]
+#[must_use]
+pub fn ignore_fold(dir: &Path) -> Fold {
+    let Ok(dir) = dir.canonicalize() else {
+        return Fold::Unknown;
+    };
+    innermost_fold(
+        dir.ancestors()
+            .map(|dir| Vcs::of(dir, kind_of(&dir.join(".git")), kind_of(&dir.join(".jj"))).fold),
+        git_config::plain_fold,
+    )
+}
+
+/// The fold of the innermost directory with a `.git` among `folds`, each
+/// directory's [`Vcs::fold`] innermost first, else `plain`. The walks and
+/// [`ignore_fold`] both decide with it.
+fn innermost_fold(
+    folds: impl IntoIterator<Item = Option<Fold>>,
+    plain: impl FnOnce() -> Fold,
+) -> Fold {
+    folds.into_iter().flatten().next().unwrap_or_else(plain)
+}
+
 /// The kind of the entry at `path`, described with no link followed:
 /// `None` when it is missing, [`EntryKind::Other`] for a link or when it
 /// cannot be described.
@@ -292,8 +330,13 @@ struct Vcs {
     /// It is a repository root: its `.git` or `.jj` exists after a link is
     /// followed, of any type, as the `ignore` crate counts one.
     is_repo: bool,
-    /// The git directory whose `info/exclude` applies here.
+    /// The git directory whose `info/exclude` applies here: the common
+    /// git dir.
     git_dir: Option<PathBuf>,
+    /// The case folding of the git repository rooted here, from its
+    /// config; unknown when a `.git` is here but names no git directory.
+    /// `None` with no `.git`, a `.jj` alone among them.
+    fold: Option<Fold>,
 }
 
 impl Vcs {
@@ -309,14 +352,20 @@ impl Vcs {
             kind => Some((dir.join(name), Some(kind))),
         };
         let git = entry(".git", git);
-        let git_dir = match &git {
-            Some((path, Some(EntryKind::Dir))) => Some(path.clone()),
-            Some((path, Some(_))) => gitfile_common_dir(dir, path),
+        let dirs = match &git {
+            Some((path, Some(EntryKind::Dir))) => Some((path.clone(), path.clone())),
+            Some((path, Some(_))) => gitfile_dirs(dir, path),
             Some((_, None)) | None => None,
         };
+        let fold = git.as_ref().map(|_| {
+            dirs.as_ref().map_or(Fold::Unknown, |(git_dir, common)| {
+                git_config::repo_fold(common, git_dir)
+            })
+        });
         Self {
             is_repo: git.is_some() || entry(".jj", jj).is_some(),
-            git_dir,
+            fold,
+            git_dir: dirs.map(|(_, common)| common),
         }
     }
 }
@@ -352,6 +401,8 @@ struct DirIgnores {
     git: Option<IgnoreFile>,
     /// The `info/exclude` of a repository rooted at this directory.
     exclude: Option<IgnoreFile>,
+    /// The case folding of a git repository rooted at this directory.
+    fold: Option<Fold>,
     /// This directory is a repository root, counted only for
     /// [`Ignores::Tools`].
     has_git: bool,
@@ -382,6 +433,7 @@ fn dir_ignores(
         ignore,
         git,
         exclude,
+        fold: vcs.fold,
         has_git: rules.require_git() && vcs.is_repo,
     }
 }
@@ -432,7 +484,28 @@ pub(crate) fn set_test_global_excludes(path: Option<PathBuf>) {
     TEST_GLOBAL_EXCLUDES.with(|slot| *slot.borrow_mut() = path);
 }
 
-/// The canonical common git directory a `.git` file in `dir` points to.
+#[cfg(test)]
+thread_local! {
+    /// The global git config file a test sets for its walks; none by
+    /// default, so a test never depends on the developer's own git config.
+    static TEST_GLOBAL_CONFIG: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Use `path` as the global git config file for walks on this test thread.
+#[cfg(test)]
+pub(crate) fn set_test_global_config(path: Option<PathBuf>) {
+    TEST_GLOBAL_CONFIG.with(|slot| *slot.borrow_mut() = path);
+}
+
+/// The global git config file this test thread's walks read.
+#[cfg(test)]
+fn test_global_config() -> Option<PathBuf> {
+    TEST_GLOBAL_CONFIG.with(|path| path.borrow().clone())
+}
+
+/// The canonical git directory a `.git` file in `dir` points to, and the
+/// canonical common git directory it uses.
 #[cfg_attr(
     tool_file_lint,
     expect(
@@ -440,14 +513,16 @@ pub(crate) fn set_test_global_excludes(path: Option<PathBuf>) {
         reason = "a git directory pointer, resolved as git resolves it; it only locates info/exclude, read with no link followed"
     )
 )]
-fn gitfile_common_dir(dir: &Path, dot_git: &Path) -> Option<PathBuf> {
-    let text = read_head(dot_git)?;
-    let git_dir = dir.join(text.lines().next()?.strip_prefix("gitdir:")?.trim());
+fn gitfile_dirs(dir: &Path, dot_git: &Path) -> Option<(PathBuf, PathBuf)> {
+    let git_dir = dir.join(crate::policy::gitfile_path(&read_head(dot_git)?)?);
     let common = match read_head(&git_dir.join("commondir")) {
-        Some(text) => git_dir.join(text.lines().next()?.trim()),
-        None => git_dir,
+        Some(text) => git_dir.join(crate::policy::common_dir_path(&text)),
+        None => git_dir.clone(),
     };
-    std::fs::canonicalize(common).ok()
+    Some((
+        std::fs::canonicalize(git_dir).ok()?,
+        std::fs::canonicalize(common).ok()?,
+    ))
 }
 
 /// The first 4 KiB of a small git pointer file, as text. The pointer is
@@ -497,14 +572,18 @@ fn read_ignore(root: &Path, file: &Path, errors: &mut Vec<String>) -> Option<Ign
 /// first source with a match wins, in the order `.caliche_ignore`,
 /// `.ignore`, `.gitignore`, `info/exclude`, global excludes; within a
 /// source, the deepest directory wins. With `require_git`, the git sources
-/// count only inside a repository and only up to its root.
+/// count only inside a repository and only up to its root. Patterns fold
+/// case as the config of the innermost git repository holding `path`
+/// says, else as `plain_fold`.
 fn is_ignored(
     stack: &[DirIgnores],
     global: Option<&IgnoreFile>,
     require_git: bool,
     (path, is_dir): (&Path, bool),
+    plain_fold: Fold,
 ) -> bool {
-    let decide = |matcher: Option<&IgnoreFile>| matcher?.decide(path, is_dir);
+    let fold = innermost_fold(stack.iter().rev().map(|dir| dir.fold), || plain_fold);
+    let decide = |matcher: Option<&IgnoreFile>| matcher?.decide(path, is_dir, fold);
     let any_git = !require_git || stack.iter().any(|dir| dir.has_git);
     let mut found: [Option<bool>; 4] = [None; 4];
     let mut saw_git = false;
@@ -1039,6 +1118,56 @@ mod tests {
         assert_eq!(walk_files(&root, Ignores::Index), vec!["ok.rs"]);
     }
 
+    /// A directory that does not resolve folds as unknown, so a pattern
+    /// hides what it matches either way.
+    #[test]
+    fn an_unresolved_directory_folds_as_unknown() {
+        let (_tmp, dir) = tree(&[]);
+        assert_eq!(ignore_fold(&dir.join("missing")), Fold::Unknown);
+    }
+
+    /// The fold of a directory with a `.jj` alone is the outer
+    /// repository's, and a `.git` that names no git directory gives an
+    /// unknown fold, which hides what a pattern matches either way.
+    #[test]
+    fn folds_come_from_the_innermost_git_entry() {
+        let fold: &[u8] = b"[core]\n\tignorecase = true\n";
+        let rule: &[u8] = b"SECRET.env\n";
+        let (_tmp, top) = tree(&[
+            (".git/config", fold),
+            ("jj/.jj/x", b""),
+            ("jj/.caliche_ignore", rule),
+            ("jj/secret.env", b"x"),
+            ("jj/ok.rs", b"x"),
+            ("bad/.git", b"gitdir: /nonexistent\n"),
+            ("bad/.caliche_ignore", rule),
+            ("bad/secret.env", b"x"),
+            ("bad/ok.rs", b"x"),
+        ]);
+        let (_plain, plain) = tree(&[
+            ("bad/.git", b"gitdir: /nonexistent\n"),
+            ("bad/.caliche_ignore", rule),
+            ("bad/secret.env", b"x"),
+            ("bad/ok.rs", b"x"),
+        ]);
+        assert_eq!(
+            (
+                walk_files(&top.join("jj"), Ignores::Index),
+                walk_files(&top.join("bad"), Ignores::Index),
+                walk_files(&plain.join("bad"), Ignores::Index),
+                ignore_fold(&top.join("jj")),
+                ignore_fold(&plain.join("bad")),
+            ),
+            (
+                vec!["ok.rs".to_owned()],
+                vec!["ok.rs".to_owned()],
+                vec!["ok.rs".to_owned()],
+                Fold::On,
+                Fold::Unknown,
+            )
+        );
+    }
+
     /// A line of a million `**/` does not overflow the stack of a walk.
     #[test]
     fn a_long_double_star_line_does_not_crash_a_walk() {
@@ -1055,12 +1184,12 @@ mod tests {
     }
 
     /// A walk of a thousand files against a large hostile `.gitignore`
-    /// takes a bounded number of match steps, and each file still hides
-    /// what git hides: the walks no longer try every token of every
-    /// pattern over every path.
+    /// takes a bounded number of match steps, with `core.ignorecase` off
+    /// and on, and each file still hides what git hides: the walks no
+    /// longer try every token of every pattern over every path.
     #[test]
     fn hostile_ignore_files_keep_matching_cost_bounded() {
-        let cases: [(&str, Vec<u8>, &str); 7] = [
+        let cases: [(&str, Vec<u8>, &str); 8] = [
             (
                 "one long line",
                 {
@@ -1111,8 +1240,19 @@ mod tests {
                     .into_bytes(),
                 "d7/axzyq",
             ),
+            (
+                "letters to fold",
+                (0..100_000).fold(b"zz\n".to_vec(), |mut lines, index| {
+                    lines.extend(format!("A{index}*\n").into_bytes());
+                    lines
+                }),
+                "d3/zz",
+            ),
         ];
-        for (case, gitignore, hidden) in cases {
+        let folding: &[u8] = b"[core]\n\tignorecase = true\n";
+        for ((case, gitignore, hidden), fold) in
+            cases.iter().flat_map(|case| [(case, false), (case, true)])
+        {
             let names: Vec<String> = (0..1000)
                 .map(|index| format!("d{index}/{}{index}", "a".repeat(60)))
                 .collect();
@@ -1120,24 +1260,49 @@ mod tests {
                 .iter()
                 .map(|name| (name.as_str(), &b"x"[..]))
                 .collect();
-            files.extend([HEAD, (".gitignore", gitignore.as_slice()), (hidden, b"x")]);
+            files.extend([HEAD, (".gitignore", gitignore.as_slice()), (*hidden, b"x")]);
+            if fold {
+                files.push((".git/config", folding));
+            }
             let (_tmp, root) = tree(&files);
+            assert_eq!(ignore_fold(&root), if fold { Fold::On } else { Fold::Off });
             ignore_pattern::set_test_step_budget(Some(STEP_BUDGET));
             let mut listed = walk_files(&root, Ignores::Index);
             ignore_pattern::set_test_step_budget(None);
             listed.sort();
             let mut expected = names.clone();
             expected.sort();
-            assert_eq!(listed, expected, "{case}");
+            assert_eq!(listed, expected, "{case}, folding {fold}");
         }
     }
 
     /// The match steps one walk of the bound test may take.
     const STEP_BUDGET: usize = 2_000_000;
+
+    /// A nested repository whose config includes itself many times does
+    /// not stall a walk, and its fold is unknown.
+    #[test]
+    fn a_self_including_nested_config_does_not_stall_a_walk() {
+        let config = "[include]\n".to_owned() + &"\tpath = config\n".repeat(10);
+        let (_tmp, root) = tree(&[
+            ("vendor/x/.git/config", config.as_bytes()),
+            ("vendor/x/a.txt", b"x"),
+        ]);
+        let start = std::time::Instant::now();
+        let files = walk_files(&root, Ignores::Index);
+        assert!(start.elapsed() < std::time::Duration::from_secs(10));
+        assert_eq!(
+            (files, ignore_fold(&root.join("vendor/x"))),
+            (vec!["vendor/x/a.txt".to_owned()], Fold::Unknown)
+        );
+    }
 }
 
 #[cfg(all(test, unix))]
 mod parity_tests;
+
+#[cfg(all(test, unix))]
+mod case_fold_tests;
 
 #[cfg(all(test, unix))]
 mod rule_tests;

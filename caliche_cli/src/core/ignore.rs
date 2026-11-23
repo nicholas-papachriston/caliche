@@ -2,10 +2,11 @@
 //!
 //! `.caliche_ignore` is read as the walks read it: as git reads an ignore
 //! file and as the `ignore` crate reads it, a path hidden when either
-//! reading hides it.
+//! reading hides it, with case folding as the repository's git config
+//! says.
 
 use anyhow::Result;
-use caliche::agent::tools::IgnoreFile;
+use caliche::agent::tools::{IgnoreFile, ignore_fold};
 use std::path::Path;
 
 /// Check if a file should be ignored based on `.caliche_ignore` patterns.
@@ -24,7 +25,7 @@ pub fn should_ignore_file(path: &Path, project_root: &Path) -> bool {
         }
     };
     let matcher = IgnoreFile::parse(project_root, &bytes);
-    matcher.decide(path, path.is_dir()) == Some(true)
+    matcher.decide(path, path.is_dir(), ignore_fold(project_root)) == Some(true)
 }
 
 /// Load the raw pattern lines from `.caliche_ignore` for display/inspection.
@@ -260,6 +261,11 @@ mod tests {
     /// wrongly.
     #[test]
     fn the_caliche_ignore_file_hides_what_its_references_hide() {
+        if rerun_without_git_config(
+            "core::ignore::tests::the_caliche_ignore_file_hides_what_its_references_hide",
+        ) {
+            return;
+        }
         assert_eq!(differences(), Vec::<Difference>::new());
     }
 
@@ -309,5 +315,73 @@ mod tests {
             ),
             (true, false)
         );
+    }
+
+    /// Letters fold as the walks fold them: as the innermost `.git`'s
+    /// config says, a `.jj` alone not counting, else unset, which is no
+    /// folding.
+    #[test]
+    fn the_reader_folds_case_as_the_walks_do() {
+        if rerun_without_git_config("core::ignore::tests::the_reader_folds_case_as_the_walks_do") {
+            return;
+        }
+        let fold = "[core]\n\tignorecase = true\n";
+        let rule = "SECRET.env\n";
+        let (_a, repo) = tree(&[
+            (".git/config", fold),
+            (".caliche_ignore", rule),
+            ("secret.env", "x"),
+        ]);
+        let (_b, top) = tree(&[
+            (".git/config", fold),
+            ("proj/.jj/x", ""),
+            ("proj/.caliche_ignore", rule),
+            ("proj/secret.env", "x"),
+        ]);
+        let (_c, plain) = tree(&[(".caliche_ignore", rule), ("secret.env", "x")]);
+        let (_d, inner) = tree(&[
+            (".git/config", fold),
+            ("proj/.git/config", "[core]\n\tignorecase = false\n"),
+            ("proj/.caliche_ignore", rule),
+            ("proj/secret.env", "x"),
+        ]);
+        let proj = top.join("proj");
+        let inner = inner.join("proj");
+        assert_eq!(
+            (
+                should_ignore_file(&repo.join("secret.env"), &repo),
+                should_ignore_file(&proj.join("secret.env"), &proj),
+                should_ignore_file(&plain.join("secret.env"), &plain),
+                should_ignore_file(&inner.join("secret.env"), &inner),
+            ),
+            (true, true, false, false)
+        );
+    }
+
+    /// Set in the child of [`rerun_without_git_config`].
+    const ISOLATED: &str = "CALICHE_IGNORE_TEST_ISOLATED";
+
+    /// Re-runs `test` in a child test process with git's global and system
+    /// config turned off, so neither git nor the reader's case folding
+    /// depends on a developer's config. True in the parent, which then
+    /// returns.
+    fn rerun_without_git_config(test: &str) -> bool {
+        if std::env::var_os(ISOLATED).is_some() {
+            return false;
+        }
+        let mut command =
+            caliche::policy::program_command(std::env::current_exe().expect("test binary"));
+        let output = caliche::policy::clear_git_config(&mut command)
+            .args(["--exact", test, "--nocapture", "--test-threads=1"])
+            .env(ISOLATED, "1")
+            .output()
+            .expect("re-run test");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        true
     }
 }
