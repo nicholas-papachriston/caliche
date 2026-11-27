@@ -1053,6 +1053,87 @@ mod tests {
             .expect("no overflow");
         assert_eq!(run, vec!["a.txt"]);
     }
+
+    /// A walk of a thousand files against a large hostile `.gitignore`
+    /// takes a bounded number of match steps, and each file still hides
+    /// what git hides: the walks no longer try every token of every
+    /// pattern over every path.
+    #[test]
+    fn hostile_ignore_files_keep_matching_cost_bounded() {
+        let cases: [(&str, Vec<u8>, &str); 7] = [
+            (
+                "one long line",
+                {
+                    let mut line = b"**/".repeat(350_000);
+                    line.extend(b"zz*\n");
+                    line
+                },
+                "d3/zz",
+            ),
+            (
+                "many single wildcards",
+                {
+                    let mut lines = b"zz\na".to_vec();
+                    lines.extend(b"?".repeat(350_000));
+                    lines.push(b'\n');
+                    lines
+                },
+                "d3/zz",
+            ),
+            (
+                "an early mismatch",
+                format!("zz\n?b{}\n", "?".repeat(59)).into_bytes(),
+                "d3/zz",
+            ),
+            (
+                "long literals",
+                format!("zz\n{}", format!("{}\n", "a".repeat(60)).repeat(100_000)).into_bytes(),
+                "d3/zz",
+            ),
+            (
+                "double stars",
+                "**/**/**/**/**/**/**/**/q\n".repeat(100_000).into_bytes(),
+                "d3/q",
+            ),
+            (
+                "star then text",
+                (0..100_000)
+                    .map(|index| format!("*{index}x\n"))
+                    .collect::<String>()
+                    .into_bytes(),
+                "d3/a5x",
+            ),
+            (
+                "classes and stars",
+                (0..100_000)
+                    .map(|index| format!("d{index}/[[:alpha:]]*x?y**\n"))
+                    .collect::<String>()
+                    .into_bytes(),
+                "d7/axzyq",
+            ),
+        ];
+        for (case, gitignore, hidden) in cases {
+            let names: Vec<String> = (0..1000)
+                .map(|index| format!("d{index}/{}{index}", "a".repeat(60)))
+                .collect();
+            let mut files: Vec<(&str, &[u8])> = names
+                .iter()
+                .map(|name| (name.as_str(), &b"x"[..]))
+                .collect();
+            files.extend([HEAD, (".gitignore", gitignore.as_slice()), (hidden, b"x")]);
+            let (_tmp, root) = tree(&files);
+            ignore_pattern::set_test_step_budget(Some(STEP_BUDGET));
+            let mut listed = walk_files(&root, Ignores::Index);
+            ignore_pattern::set_test_step_budget(None);
+            listed.sort();
+            let mut expected = names.clone();
+            expected.sort();
+            assert_eq!(listed, expected, "{case}");
+        }
+    }
+
+    /// The match steps one walk of the bound test may take.
+    const STEP_BUDGET: usize = 2_000_000;
 }
 
 #[cfg(all(test, unix))]

@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use ignore::Match;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 
-use super::ignore_pattern::Glob;
+use super::ignore_pattern::{Glob, Scratch};
 
 /// One pattern line.
 #[derive(Debug, Clone)]
@@ -87,13 +87,14 @@ impl IgnoreFile {
 
     fn git_decision(&self, rel: &[u8], is_dir: bool) -> Option<bool> {
         let name = rel.rsplit(|&byte| byte == b'/').next().unwrap_or(rel);
+        let mut scratch = Scratch::default();
         self.patterns
             .iter()
             .rev()
             .filter(|pattern| is_dir || !pattern.dir_only)
             .find(|pattern| {
                 let text = if pattern.anchored { rel } else { name };
-                pattern.glob.matches(text)
+                pattern.glob.matches(text, &mut scratch)
             })
             .map(|pattern| !pattern.negated)
     }

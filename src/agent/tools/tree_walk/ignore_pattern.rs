@@ -99,6 +99,20 @@ enum Token {
 #[derive(Debug, Clone)]
 pub(super) struct Glob {
     tokens: Vec<Token>,
+    /// The bytes before the first wildcard, and after the last, as git's
+    /// literal fast paths use them: a text without both matches nothing.
+    prefix: Vec<u8>,
+    suffix: Vec<u8>,
+    /// The tokens that each take one byte: a shorter text matches nothing.
+    min_len: usize,
+}
+
+/// The position buffers of a match, kept across the matches of one
+/// decision so that each match allocates nothing.
+#[derive(Debug, Default)]
+pub(super) struct Scratch {
+    reached: Vec<bool>,
+    next: Vec<bool>,
 }
 
 impl Glob {
@@ -131,26 +145,95 @@ impl Glob {
                 }
             }
         }
-        Some(Self { tokens })
+        let (prefix, suffix) = literal_ends(&tokens);
+        let min_len = tokens
+            .iter()
+            .filter(|token| !matches!(token, Token::Star | Token::Dirs | Token::Any))
+            .count();
+        Some(Self {
+            tokens,
+            prefix,
+            suffix,
+            min_len,
+        })
     }
 
-    /// Whether the glob matches all of `text`. It walks the tokens once,
-    /// keeping the set of text positions reached so far, so time is the
-    /// product of the two lengths and the stack stays flat.
-    pub(super) fn matches(&self, text: &[u8]) -> bool {
-        let mut reached = vec![false; text.len() + 1];
+    /// Whether the glob matches all of `text`. A glob without wildcards
+    /// is compared as bytes, and a text shorter than the glob, or without
+    /// its literal prefix and suffix, is rejected at once; otherwise the match walks
+    /// the tokens once, keeping the set of text positions reached so far,
+    /// so time is the product of the two lengths and the stack stays flat.
+    pub(super) fn matches(&self, text: &[u8], scratch: &mut Scratch) -> bool {
+        if self.prefix.len() == self.tokens.len() {
+            return text == self.prefix;
+        }
+        text.len() >= self.min_len
+            && text.starts_with(&self.prefix)
+            && text.ends_with(&self.suffix)
+            && self.walk(text, scratch)
+    }
+
+    fn walk(&self, text: &[u8], scratch: &mut Scratch) -> bool {
+        let Scratch { reached, next } = scratch;
+        reached.clear();
+        reached.resize(text.len() + 1, false);
         reached[0] = true;
-        let mut next = vec![false; text.len() + 1];
+        next.clear();
+        next.resize(text.len() + 1, false);
         for token in &self.tokens {
-            step(token, text, &reached, &mut next);
-            std::mem::swap(&mut reached, &mut next);
-            if !reached.contains(&true) {
+            charge(text.len() + 1);
+            if !step(token, text, reached, next) {
                 return false;
             }
+            std::mem::swap(reached, next);
         }
         reached[text.len()]
     }
 }
+
+/// The bytes of the leading and the trailing `Byte` tokens of `tokens`;
+/// all of them as the prefix and none as the suffix when every token is
+/// a byte.
+fn literal_ends(tokens: &[Token]) -> (Vec<u8>, Vec<u8>) {
+    let byte = |token: &Token| match token {
+        Token::Byte(byte) => Some(*byte),
+        _ => None,
+    };
+    let prefix: Vec<u8> = tokens.iter().map_while(byte).collect();
+    let mut suffix: Vec<u8> = if prefix.len() == tokens.len() {
+        Vec::new()
+    } else {
+        tokens.iter().rev().map_while(byte).collect()
+    };
+    suffix.reverse();
+    (prefix, suffix)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The match steps left before a test's walk fails; none by default.
+    static TEST_STEP_BUDGET: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// Fail matching on this test thread once it takes more than `budget`
+/// steps in all, a step being one text position over one token.
+#[cfg(test)]
+pub(crate) fn set_test_step_budget(budget: Option<usize>) {
+    TEST_STEP_BUDGET.with(|left| left.set(budget));
+}
+
+#[cfg(test)]
+fn charge(steps: usize) {
+    TEST_STEP_BUDGET.with(|left| {
+        if let Some(budget) = left.get() {
+            assert!(steps <= budget, "matching went over its step budget");
+            left.set(Some(budget - steps));
+        }
+    });
+}
+
+#[cfg(not(test))]
+const fn charge(_steps: usize) {}
 
 /// For each index of `pattern`, the index of the first `]` at or after it.
 fn next_closes(pattern: &[u8]) -> Vec<Option<usize>> {
@@ -179,7 +262,10 @@ fn star(pattern: &[u8], at: usize, tokens: &mut Vec<Token>) -> usize {
     let after = (pattern.get(end), pattern.get(end + 1));
     match (run >= 2 && starts_part, after) {
         (true, (Some(b'/'), _)) => {
-            tokens.push(Token::Dirs);
+            // A run of `**/` is one: each matches zero or more directories.
+            if !matches!(tokens.last(), Some(Token::Dirs)) {
+                tokens.push(Token::Dirs);
+            }
             end + 1
         }
         (true, (None, _) | (Some(b'\\'), Some(b'/'))) => {
@@ -251,9 +337,11 @@ fn member_byte(pattern: &[u8], at: usize) -> Option<(u8, usize)> {
     }
 }
 
-/// Advance the positions `reached` in `text` over `token` into `next`.
-fn step(token: &Token, text: &[u8], reached: &[bool], next: &mut [bool]) {
+/// Advance the positions `reached` in `text` over `token` into `next`;
+/// whether any position is reached.
+fn step(token: &Token, text: &[u8], reached: &[bool], next: &mut [bool]) -> bool {
     next.fill(false);
+    let mut any = false;
     match token {
         Token::Star | Token::Any => {
             let crosses = matches!(token, Token::Any);
@@ -261,6 +349,7 @@ fn step(token: &Token, text: &[u8], reached: &[bool], next: &mut [bool]) {
             for at in 0..=text.len() {
                 open = open || reached[at];
                 next[at] = open;
+                any = any || open;
                 if !crosses && text.get(at) == Some(&b'/') {
                     open = false;
                 }
@@ -272,14 +361,17 @@ fn step(token: &Token, text: &[u8], reached: &[bool], next: &mut [bool]) {
                 let after_slash = at > 0 && text[at - 1] == b'/';
                 seen = seen || (at > 0 && reached[at - 1]);
                 next[at] = reached[at] || (seen && after_slash);
+                any = any || next[at];
             }
         }
         Token::One | Token::Byte { .. } | Token::Class { .. } => {
             for (at, &byte) in text.iter().enumerate() {
                 next[at + 1] = reached[at] && one(token, byte);
+                any = any || next[at + 1];
             }
         }
     }
+    any
 }
 
 /// Whether the single-byte token `token` matches `byte`.
@@ -296,10 +388,11 @@ fn one(token: &Token, byte: u8) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::Glob;
+    use super::{Glob, Scratch};
 
     fn hits(pattern: &str, text: &str) -> bool {
-        Glob::compile(pattern.as_bytes()).is_some_and(|glob| glob.matches(text.as_bytes()))
+        Glob::compile(pattern.as_bytes())
+            .is_some_and(|glob| glob.matches(text.as_bytes(), &mut Scratch::default()))
     }
 
     #[test]
@@ -378,7 +471,13 @@ mod tests {
         let glob = Glob::compile(pattern.as_bytes()).expect("compiles");
         let run = std::thread::Builder::new()
             .stack_size(64 * 1024)
-            .spawn(move || (glob.matches(b"a/zz"), glob.matches(b"a.txt")))
+            .spawn(move || {
+                let mut scratch = Scratch::default();
+                (
+                    glob.matches(b"a/zz", &mut scratch),
+                    glob.matches(b"a.txt", &mut scratch),
+                )
+            })
             .expect("thread")
             .join()
             .expect("no overflow");
@@ -396,7 +495,9 @@ mod tests {
         let mut closed = b"[".to_vec();
         closed.extend(b"[:x".repeat(1 << 18));
         closed.extend(b"]y");
-        assert!(Glob::compile(&closed).is_some_and(|glob| glob.matches(b"xy")));
+        assert!(
+            Glob::compile(&closed).is_some_and(|glob| glob.matches(b"xy", &mut Scratch::default()))
+        );
         assert!(start.elapsed() < std::time::Duration::from_secs(5));
     }
 }
