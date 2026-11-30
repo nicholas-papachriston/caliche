@@ -88,7 +88,7 @@ pub mod toolkit;
 #[cfg(any(feature = "tools-grep", feature = "tools-rag"))]
 pub(crate) mod tree_walk;
 #[cfg(any(feature = "tools-grep", feature = "tools-rag"))]
-pub use tree_walk::IgnoreFile;
+pub use tree_walk::{Fold, IgnoreFile, ignore_fold};
 pub mod validators;
 pub mod verify_integration;
 pub mod web;
