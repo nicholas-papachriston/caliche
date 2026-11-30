@@ -33,6 +33,10 @@ pub(super) enum Kind {
     Linked,
     /// A repository nested in another; the walks start in the outer one.
     Nested,
+    /// A directory in a repository with a `.git` directory that git does
+    /// not take as a git directory: it holds no `HEAD`, `objects` or
+    /// `refs`. The walks start in the repository.
+    StrayGit,
     /// A directory in no repository.
     Plain,
 }
@@ -84,8 +88,9 @@ fn init(layout: &Layout, dir: &Path) {
 
 /// The layout of `kind` below `top`: a repository at `top/repo`; for
 /// [`Kind::Linked`] the root is its linked work tree `top/wt`, for
-/// [`Kind::Nested`] the repository `top/repo/inner`; for [`Kind::Plain`]
-/// the root is `top/plain`, in no repository.
+/// [`Kind::Nested`] the repository `top/repo/inner`, for
+/// [`Kind::StrayGit`] the directory `top/repo/vendor/x` with a stray
+/// `.git`; for [`Kind::Plain`] the root is `top/plain`, in no repository.
 #[expect(clippy::expect_used, reason = "test helper panics with context")]
 fn layout(top: &Path, kind: Kind) -> Layout {
     let repo = top.join("repo");
@@ -128,6 +133,14 @@ fn layout(top: &Path, kind: Kind) -> Layout {
             layout.common = inner.join(".git");
             layout.git_dir = inner.join(".git");
         }
+        Kind::StrayGit => {
+            init(&layout, &repo);
+            let stray = repo.join("vendor/x");
+            std::fs::create_dir_all(stray.join(".git")).expect("stray .git");
+            std::fs::write(stray.join(".git/stray"), "x").expect("stray file");
+            layout.root = stray;
+            layout.prefix = "vendor/x/";
+        }
         Kind::Plain => {
             let plain = top.join("plain");
             std::fs::create_dir_all(&plain).expect("plain dir");
@@ -147,6 +160,7 @@ fn write_config(top: &Path, layout: &Layout, target: &str, text: &str) {
         "repo" => layout.common.join("config"),
         "outer" => layout.outer.join("config"),
         "worktree" => layout.git_dir.join("config.worktree"),
+        "stray" => layout.root.join(".git/config"),
         _ => top.join(target),
     };
     let text = text.replace("{top}", &top.display().to_string());
@@ -400,10 +414,13 @@ fn pattern_differences() -> Vec<ReferenceDifference> {
 /// writing a true value, a subsection, the last value winning; the global
 /// config alone and under the repository's; an included file, also under
 /// a condition; a linked work tree, with its own `config.worktree` read
-/// only when `extensions.worktreeConfig` is set; a nested repository,
-/// whose own config counts and not the outer one's; and a directory in no
-/// repository, where only the global config counts.
-pub(super) const CONFIGS: [(&str, Kind, &[(&str, &str)]); 39] = [
+/// only when `extensions.worktreeConfig` is set in the repository's own
+/// config, not in an include, a nested include or an `includeIf`; an
+/// include under `%(prefix)/`; a nested repository, whose own config
+/// counts and not the outer one's; a stray `.git` directory, which git
+/// walks past to the repository above; and a directory in no repository,
+/// where only the global config counts.
+pub(super) const CONFIGS: [(&str, Kind, &[(&str, &str)]); 52] = [
     ("unset", Kind::Repo, &[]),
     (
         "repo-true",
@@ -661,6 +678,146 @@ pub(super) const CONFIGS: [(&str, Kind, &[(&str, &str)]); 39] = [
         Kind::Repo,
         &[("repo", "[core]\n\tx = \"a#b\"\n\tignorecase = true\n")],
     ),
+    (
+        "repo-own-ext-false",
+        Kind::Repo,
+        &[
+            (
+                "repo",
+                "[core]\n\trepositoryformatversion = 1\n\tignorecase = true\n[extensions]\n\tworktreeConfig = true\n",
+            ),
+            ("worktree", "[core]\n\tignorecase = false\n"),
+        ],
+    ),
+    (
+        "repo-own-ext-true",
+        Kind::Repo,
+        &[
+            (
+                "repo",
+                "[core]\n\trepositoryformatversion = 1\n[extensions]\n\tworktreeConfig = true\n",
+            ),
+            ("worktree", "[core]\n\tignorecase = true\n"),
+        ],
+    ),
+    (
+        "repo-nested-include-ext-false",
+        Kind::Repo,
+        &[
+            ("inc2", "[extensions]\n\tworktreeConfig = true\n"),
+            ("inc", "[include]\n\tpath = {top}/inc2\n"),
+            (
+                "repo",
+                "[core]\n\trepositoryformatversion = 1\n\tignorecase = true\n[include]\n\tpath = {top}/inc\n",
+            ),
+            ("worktree", "[core]\n\tignorecase = false\n"),
+        ],
+    ),
+    (
+        "repo-nested-include-ext-true",
+        Kind::Repo,
+        &[
+            ("inc2", "[extensions]\n\tworktreeConfig = true\n"),
+            ("inc", "[include]\n\tpath = {top}/inc2\n"),
+            (
+                "repo",
+                "[core]\n\trepositoryformatversion = 1\n[include]\n\tpath = {top}/inc\n",
+            ),
+            ("worktree", "[core]\n\tignorecase = true\n"),
+        ],
+    ),
+    (
+        "repo-include-if-ext-false",
+        Kind::Repo,
+        &[
+            ("inc", "[extensions]\n\tworktreeConfig = true\n"),
+            (
+                "repo",
+                "[core]\n\trepositoryformatversion = 1\n\tignorecase = true\n[includeIf \"gitdir:{top}/\"]\n\tpath = {top}/inc\n",
+            ),
+            ("worktree", "[core]\n\tignorecase = false\n"),
+        ],
+    ),
+    (
+        "repo-include-if-ext-true",
+        Kind::Repo,
+        &[
+            ("inc", "[extensions]\n\tworktreeConfig = true\n"),
+            (
+                "repo",
+                "[core]\n\trepositoryformatversion = 1\n[includeIf \"gitdir:{top}/\"]\n\tpath = {top}/inc\n",
+            ),
+            ("worktree", "[core]\n\tignorecase = true\n"),
+        ],
+    ),
+    (
+        "linked-nested-include-ext-false",
+        Kind::Linked,
+        &[
+            ("inc2", "[extensions]\n\tworktreeConfig = true\n"),
+            ("inc", "[include]\n\tpath = {top}/inc2\n"),
+            (
+                "repo",
+                "[core]\n\trepositoryformatversion = 1\n\tignorecase = true\n[include]\n\tpath = {top}/inc\n",
+            ),
+            ("worktree", "[core]\n\tignorecase = false\n"),
+        ],
+    ),
+    (
+        "linked-nested-include-ext-true",
+        Kind::Linked,
+        &[
+            ("inc2", "[extensions]\n\tworktreeConfig = true\n"),
+            ("inc", "[include]\n\tpath = {top}/inc2\n"),
+            (
+                "repo",
+                "[core]\n\trepositoryformatversion = 1\n[include]\n\tpath = {top}/inc\n",
+            ),
+            ("worktree", "[core]\n\tignorecase = true\n"),
+        ],
+    ),
+    (
+        "linked-include-if-ext-false",
+        Kind::Linked,
+        &[
+            ("inc", "[extensions]\n\tworktreeConfig = true\n"),
+            (
+                "repo",
+                "[core]\n\trepositoryformatversion = 1\n\tignorecase = true\n[includeIf \"gitdir:{top}/\"]\n\tpath = {top}/inc\n",
+            ),
+            ("worktree", "[core]\n\tignorecase = false\n"),
+        ],
+    ),
+    (
+        "linked-include-if-ext-true",
+        Kind::Linked,
+        &[
+            ("inc", "[extensions]\n\tworktreeConfig = true\n"),
+            (
+                "repo",
+                "[core]\n\trepositoryformatversion = 1\n[includeIf \"gitdir:{top}/\"]\n\tpath = {top}/inc\n",
+            ),
+            ("worktree", "[core]\n\tignorecase = true\n"),
+        ],
+    ),
+    (
+        "include-prefix",
+        Kind::Repo,
+        &[("repo", "[include]\n\tpath = %(prefix)/inc\n")],
+    ),
+    (
+        "stray-git-outer-true",
+        Kind::StrayGit,
+        &[("repo", "[core]\n\tignorecase = true\n")],
+    ),
+    (
+        "stray-git-config-false",
+        Kind::StrayGit,
+        &[
+            ("repo", "[core]\n\tignorecase = true\n"),
+            ("stray", "[core]\n\tignorecase = false\n"),
+        ],
+    ),
     ("plain-unset", Kind::Plain, &[]),
     (
         "plain-global-true",
@@ -721,11 +878,17 @@ fn the_walks_fold_case_as_git_does() {
 /// The walks read `core.ignorecase` from every config in [`CONFIGS`] as
 /// git does.
 ///
-/// Known differences, each the walk hiding more: an `includeIf` whose
-/// file sets `core.ignorecase` makes the value unknown, since the walks
-/// do not evaluate its condition, so they lean toward hiding as
+/// Known differences, the walk hiding more: an `includeIf` whose file
+/// sets `core.ignorecase` makes the value unknown, since the walks do not
+/// evaluate its condition, so they lean toward hiding as
 /// [`an_unknown_ignorecase_leans_toward_hiding`] describes, whether or not
-/// git takes the include.
+/// git takes the include. An include under `%(prefix)/` is unknown too,
+/// since the walks do not know git's install prefix.
+///
+/// Known difference, the walk listing more, in the tools walk only: it
+/// counts any `.git` as a repository root, as the `ignore` crate does, so
+/// the outer `info/exclude` does not reach below a stray `.git`. This
+/// does not depend on case folding; the index walk matches git.
 #[test]
 fn the_walks_read_core_ignorecase_as_git_does() {
     assert_eq!(
@@ -798,6 +961,72 @@ fn the_walks_read_core_ignorecase_as_git_does() {
                 "index",
                 &[],
                 &["secret.env", "a.log", "keep.log"]
+            ),
+            (
+                "include-prefix global",
+                "tools",
+                &[],
+                &["secret.env", "a.log", "keep.log"]
+            ),
+            (
+                "include-prefix global",
+                "index",
+                &[],
+                &["secret.env", "a.log", "keep.log"]
+            ),
+            (
+                "include-prefix info/exclude",
+                "tools",
+                &[],
+                &["secret.env", "a.log", "keep.log"]
+            ),
+            (
+                "include-prefix info/exclude",
+                "index",
+                &[],
+                &["secret.env", "a.log", "keep.log"]
+            ),
+            (
+                "include-prefix .gitignore",
+                "tools",
+                &[],
+                &["secret.env", "a.log", "keep.log"]
+            ),
+            (
+                "include-prefix .gitignore",
+                "index",
+                &[],
+                &["secret.env", "a.log", "keep.log"]
+            ),
+            (
+                "include-prefix .ignore",
+                "tools",
+                &[],
+                &["secret.env", "a.log", "keep.log"]
+            ),
+            (
+                "include-prefix .ignore",
+                "index",
+                &[],
+                &["secret.env", "a.log", "keep.log"]
+            ),
+            (
+                "include-prefix .caliche_ignore",
+                "index",
+                &[],
+                &["secret.env", "a.log", "keep.log"]
+            ),
+            (
+                "stray-git-outer-true info/exclude",
+                "tools",
+                &["vendor/x/secret.env", "vendor/x/a.log"],
+                &[]
+            ),
+            (
+                "stray-git-config-false info/exclude",
+                "tools",
+                &["vendor/x/secret.env", "vendor/x/a.log"],
+                &[]
             ),
         ])
     );
