@@ -49,3 +49,6 @@ credentials.json
 secrets.json
 prod.env
 *.env
+
+# Written by ./caliche stack prometheus-web (development only)
+deploy/prometheus-web.yml

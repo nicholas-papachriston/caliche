@@ -29,6 +29,7 @@ cat <<'EOF'
   docs                 Build Rust documentation
   audit                Run cargo-audit
   check-features       Cargo-check the feature matrix
+  stack                Local compose stack setup (prometheus-web)
 EOF
 printf '\n'
 printf '%sRust%s\n' "${C_GREEN}" "${C_RESET}"
