@@ -57,6 +57,7 @@ const SPACE_MID: &str = "gitignore(5) PATTERN FORMAT does not cover a space insi
 const CFG_QUOTED: &str =
     "git-config(1) CONFIGURATION FILE, Syntax: a value may be quoted, and the quotes are removed.";
 const CFG_WT_V0: &str = "git-config(1) FILES names config.worktree only with extensions.worktreeConfig and does not cover repositoryformatversion 0; the git run decides, and it reads the file.";
+const CFG_WT_INCLUDE: &str = "git-config(1) does not say whether extensions.worktreeConfig may come from an included file; git reads the extension only from the repository's own config when it checks the repository format, so an included value does not enable config.worktree. The git run decides.";
 const CFG_UNKNOWN: &str = "git-config(1) does not say what a reader that cannot tell the value should do; when it cannot, a pattern hides what it matches with or without folding, and a negation un-hides only what it matches both ways.";
 const SLASH: &str = "gitignore(5) PATTERN FORMAT: a slash at the start or in the middle makes the pattern relative to the directory of its ignore file; otherwise it matches at any level.";
 const SOURCES: &str = "gitignore(5) DESCRIPTION: sources by precedence, highest first: .gitignore files, where a deeper file overrides a higher one, then $GIT_DIR/info/exclude, then core.excludesFile; within one source the last matching pattern decides.";
@@ -66,7 +67,7 @@ const TRAIL: &str =
 const TRAIL_SLASH: &str = "gitignore(5) PATTERN FORMAT: a trailing slash matches only a directory.";
 
 /// Every case as (table, case, rule).
-const RULES: [(&str, &str, &str); 226] = [
+const RULES: [(&str, &str, &str); 236] = [
     ("encodings", "bom", BOM),
     ("encodings", "bom-brace", BOM),
     ("encodings", "bad-after", BYTES),
@@ -269,6 +270,12 @@ const RULES: [(&str, &str, &str); 226] = [
     ("config", "repo-last-false", CFG_SYNTAX),
     ("config", "repo-subsection", CFG_SUB),
     ("config", "repo-inline", CFG_SYNTAX),
+    ("config", "repo-crlf", CFG_SYNTAX),
+    ("config", "repo-crlf-bare", CFG_SYNTAX),
+    ("config", "repo-crlf-continued", CFG_SYNTAX),
+    ("config", "repo-dash-key", CFG_SYNTAX),
+    ("config", "repo-dash-section", CFG_SYNTAX),
+    ("config", "repo-hash-in-quotes", CFG_SYNTAX),
     ("config", "global-true", CFG_FILES),
     ("config", "global-true-repo-false", CFG_FILES),
     ("config", "global-false-repo-true", CFG_FILES),
@@ -280,6 +287,10 @@ const RULES: [(&str, &str, &str); 226] = [
     ("config", "linked-worktree-v0", CFG_WT_V0),
     ("config", "linked-worktree-no-ext", CFG_WT),
     ("config", "linked-worktree-false", CFG_WT),
+    ("config", "linked-included-ext-false", CFG_WT_INCLUDE),
+    ("config", "linked-included-ext-true", CFG_WT_INCLUDE),
+    ("config", "repo-included-ext-false", CFG_WT_INCLUDE),
+    ("config", "repo-included-ext-true", CFG_WT_INCLUDE),
     ("config", "nested-inner-true", CFG_NESTED),
     ("config", "nested-outer-true", CFG_NESTED),
     ("config", "nested-inner-false", CFG_NESTED),

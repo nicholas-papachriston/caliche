@@ -403,7 +403,7 @@ fn pattern_differences() -> Vec<ReferenceDifference> {
 /// only when `extensions.worktreeConfig` is set; a nested repository,
 /// whose own config counts and not the outer one's; and a directory in no
 /// repository, where only the global config counts.
-pub(super) const CONFIGS: [(&str, Kind, &[(&str, &str)]); 29] = [
+pub(super) const CONFIGS: [(&str, Kind, &[(&str, &str)]); 39] = [
     ("unset", Kind::Repo, &[]),
     (
         "repo-true",
@@ -582,6 +582,84 @@ pub(super) const CONFIGS: [(&str, Kind, &[(&str, &str)]); 29] = [
             ("outer", "[core]\n\tignorecase = true\n"),
             ("repo", "[core]\n\tignorecase = false\n"),
         ],
+    ),
+    (
+        "linked-included-ext-false",
+        Kind::Linked,
+        &[
+            ("inc", "[extensions]\n\tworktreeConfig = true\n"),
+            (
+                "repo",
+                "[core]\n\trepositoryformatversion = 1\n\tignorecase = true\n[include]\n\tpath = {top}/inc\n",
+            ),
+            ("worktree", "[core]\n\tignorecase = false\n"),
+        ],
+    ),
+    (
+        "linked-included-ext-true",
+        Kind::Linked,
+        &[
+            ("inc", "[extensions]\n\tworktreeConfig = true\n"),
+            (
+                "repo",
+                "[core]\n\trepositoryformatversion = 1\n[include]\n\tpath = {top}/inc\n",
+            ),
+            ("worktree", "[core]\n\tignorecase = true\n"),
+        ],
+    ),
+    (
+        "repo-included-ext-false",
+        Kind::Repo,
+        &[
+            ("inc", "[extensions]\n\tworktreeConfig = true\n"),
+            (
+                "repo",
+                "[core]\n\trepositoryformatversion = 1\n\tignorecase = true\n[include]\n\tpath = {top}/inc\n",
+            ),
+            ("worktree", "[core]\n\tignorecase = false\n"),
+        ],
+    ),
+    (
+        "repo-included-ext-true",
+        Kind::Repo,
+        &[
+            ("inc", "[extensions]\n\tworktreeConfig = true\n"),
+            (
+                "repo",
+                "[core]\n\trepositoryformatversion = 1\n[include]\n\tpath = {top}/inc\n",
+            ),
+            ("worktree", "[core]\n\tignorecase = true\n"),
+        ],
+    ),
+    (
+        "repo-crlf",
+        Kind::Repo,
+        &[("repo", "[core]\r\n\tignorecase = true\r\n")],
+    ),
+    (
+        "repo-crlf-bare",
+        Kind::Repo,
+        &[("repo", "[core]\r\n\tignorecase\r\n")],
+    ),
+    (
+        "repo-crlf-continued",
+        Kind::Repo,
+        &[("repo", "[core]\r\n\tignorecase = tr\\\r\nue\r\n")],
+    ),
+    (
+        "repo-dash-key",
+        Kind::Repo,
+        &[("repo", "[core]\n\tfoo-bar = x\n\tignorecase = true\n")],
+    ),
+    (
+        "repo-dash-section",
+        Kind::Repo,
+        &[("repo", "[my-sec]\n\tx = 1\n[core]\n\tignorecase = true\n")],
+    ),
+    (
+        "repo-hash-in-quotes",
+        Kind::Repo,
+        &[("repo", "[core]\n\tx = \"a#b\"\n\tignorecase = true\n")],
     ),
     ("plain-unset", Kind::Plain, &[]),
     (

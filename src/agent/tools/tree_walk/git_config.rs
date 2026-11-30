@@ -61,8 +61,9 @@ struct Reading {
     ignorecase: Option<bool>,
     /// The last `extensions.worktreeConfig` of the repository's config.
     worktree_config: Option<bool>,
-    /// The repository's config is being read; git honours
-    /// `extensions.worktreeConfig` only there.
+    /// The repository's own config is being read; git honours
+    /// `extensions.worktreeConfig` only in that file, not in the files it
+    /// includes. `config.worktree` is read after the setting is decided.
     in_repo: bool,
     /// The home directory a `~/` include starts from.
     home: Option<PathBuf>,
@@ -84,7 +85,7 @@ impl Reading {
     fn user_from(env: &Env) -> Self {
         let mut reading = Self {
             home: env.var("HOME").map(PathBuf::from),
-            unknown: env.overrides(),
+            unknown: env.overrides() || env.global_unlocated(),
             ..Self::default()
         };
         for file in user_files(env) {
@@ -148,10 +149,12 @@ impl Reading {
                 Some(on) => self.ignorecase = Some(on),
                 None => self.unknown = true,
             },
-            ("extensions", None, "worktreeconfig") if self.in_repo => match boolean(value) {
-                Some(on) => self.worktree_config = Some(on),
-                None => self.unknown = true,
-            },
+            ("extensions", None, "worktreeconfig") if self.in_repo && depth == 0 => {
+                match boolean(value) {
+                    Some(on) => self.worktree_config = Some(on),
+                    None => self.unknown = true,
+                }
+            }
             ("include", None, "path") => {
                 match value.and_then(|value| include_path(value, dir, self.home.as_deref())) {
                     Some(path) => self.file(&path, depth + 1),
@@ -249,6 +252,12 @@ impl Env {
         self.raw(name).filter(|value| !value.is_empty())
     }
 
+    /// The global config cannot be located: no `GIT_CONFIG_GLOBAL` and no
+    /// home directory, as on Windows, where git finds it another way.
+    fn global_unlocated(&self) -> bool {
+        self.raw("GIT_CONFIG_GLOBAL").is_none() && self.var("HOME").is_none()
+    }
+
     /// Settings come from the environment, which the reader does not read.
     fn overrides(&self) -> bool {
         ["GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"]
@@ -324,7 +333,9 @@ fn include_path(value: &[u8], dir: &Path, home: Option<&Path>) -> Option<PathBuf
     if let Some(rest) = text.strip_prefix("~/") {
         return Some(home?.join(rest));
     }
-    if text.is_empty() || text.starts_with('~') {
+    // git expands `~user/` and `%(prefix)/` to places this reader does not
+    // know.
+    if text.is_empty() || text.starts_with('~') || text.starts_with("%(prefix)/") {
         return None;
     }
     Some(dir.join(text))
@@ -632,6 +643,22 @@ mod tests {
         assert_eq!(entries("[core]\n\tignore case = true\n"), None);
         assert_eq!(entries("[core]\n\tignorecase # note\n"), None);
         assert_eq!(entries("[core]\n\tignorecase = tru\\e\n"), None);
+        assert_eq!(entries("[core]\n\t!ignorecase = true\n"), None);
+        assert_eq!(entries("[]\n\tignorecase = true\n"), None);
+        assert_eq!(entries("[a \"b\nc\"]\n\tx = 1\n"), None);
+        assert_eq!(entries("[a \"b\"junk\n\tx = 1\n"), None);
+        assert_eq!(entries("[a b\"]\n\tx = 1\n"), None);
+    }
+
+    /// Spaces before a quote are kept, so `true ""` is the value `true `,
+    /// which git refuses as a boolean.
+    #[test]
+    fn spaces_before_a_quote_are_kept() {
+        let value = entries("[core]\n\tignorecase = true \"\"\n")
+            .and_then(|entries| entries.into_iter().next())
+            .and_then(|(_, _, _, value)| value);
+        assert_eq!(value.as_deref(), Some("true "));
+        assert_eq!(boolean(value.as_deref().map(str::as_bytes)), None);
     }
 
     /// git keeps `\b` as a backspace byte, and reads `[a.b "c"]` as the
@@ -666,6 +693,7 @@ mod tests {
         assert_eq!(read("0g"), Some(false));
         assert_eq!(read("99999999999"), None);
         assert_eq!(read("2g"), None);
+        assert_eq!(read("17179869184g"), None);
         assert_eq!(read("0x0"), None);
         assert_eq!(read("010"), None);
         assert_eq!(read("falsee\u{8}"), None);
@@ -683,6 +711,11 @@ mod tests {
         assert_eq!(include_path(b"~/inc", dir, None), None);
         assert_eq!(include_path(b"~other/inc", dir, home), None);
         assert_eq!(include_path(b"", dir, home), None);
+        assert_eq!(include_path(b"%(prefix)/inc", dir, home), None);
+        assert_eq!(
+            include_path(b"%(prefix)inc", dir, home),
+            Some(PathBuf::from("/c/%(prefix)inc"))
+        );
         assert_eq!(
             include_path(b"inc", dir, home),
             Some(PathBuf::from("/c/inc"))
@@ -725,6 +758,33 @@ mod tests {
                 ("HOME", "/h")
             ]),
             paths(&["/s", "/g"])
+        );
+    }
+
+    #[test]
+    fn a_global_config_that_cannot_be_located_is_unknown() {
+        let fold = |vars: &[(&'static str, &str)]| Reading::user_from(&env(vars)).fold();
+        assert_eq!(
+            (
+                fold(&[("GIT_CONFIG_NOSYSTEM", "1")]),
+                fold(&[("GIT_CONFIG_NOSYSTEM", "1"), ("HOME", "")]),
+                fold(&[
+                    ("GIT_CONFIG_NOSYSTEM", "1"),
+                    ("XDG_CONFIG_HOME", "/nonexistent-x")
+                ]),
+                fold(&[("GIT_CONFIG_NOSYSTEM", "1"), ("HOME", "/nonexistent-h")]),
+                fold(&[
+                    ("GIT_CONFIG_NOSYSTEM", "1"),
+                    ("GIT_CONFIG_GLOBAL", "/nonexistent-g")
+                ]),
+            ),
+            (
+                Fold::Unknown,
+                Fold::Unknown,
+                Fold::Unknown,
+                Fold::Off,
+                Fold::Off
+            )
         );
     }
 
@@ -924,6 +984,43 @@ mod tests {
             reading.fold()
         };
         assert_eq!((chain(10), chain(11)), (Fold::Off, Fold::Unknown));
+    }
+
+    /// The depth limit and the file cap count `includeIf` as they count
+    /// `include`: eleven deep is unknown, and a fan-out stops at the cap.
+    #[test]
+    fn include_if_counts_toward_the_depth_limit_and_file_cap() {
+        let chain = |depth: usize| {
+            let (_tmp, dir) = tree(&[]);
+            for level in 0..depth {
+                let line = format!("[includeIf \"gitdir:/x/\"]\n\tpath = c{}\n", level + 1);
+                std::fs::write(dir.join(format!("c{level}")), line).expect("include");
+            }
+            std::fs::write(dir.join(format!("c{depth}")), "[user]\n\tname = x\n").expect("last");
+            let mut reading = Reading::default();
+            reading.file(&dir.join("c0"), 0);
+            reading.fold()
+        };
+        assert_eq!((chain(10), chain(11)), (Fold::Off, Fold::Unknown));
+
+        let (_tmp, dir) = tree(&[]);
+        for level in 0..10 {
+            let next = format!("\tpath = f{}\n", level + 1);
+            let name = if level == 0 {
+                "config".to_owned()
+            } else {
+                format!("f{level}")
+            };
+            let text = format!("[includeIf \"gitdir:/x/\"]\n{}", next.repeat(3));
+            std::fs::write(dir.join(name), text).expect("f");
+        }
+        std::fs::write(dir.join("f10"), "[user]\n\tname = x\n").expect("last");
+        let mut reading = Reading::default();
+        reading.file(&dir.join("config"), 0);
+        assert_eq!(
+            (reading.unknown, reading.opened),
+            (true, super::MAX_CONFIG_FILES)
+        );
     }
 
     /// Two files that include each other loop, which git refuses.

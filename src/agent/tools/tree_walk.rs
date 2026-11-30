@@ -1118,6 +1118,20 @@ mod tests {
         assert_eq!(walk_files(&root, Ignores::Index), vec!["ok.rs"]);
     }
 
+    /// Outside any repository the fold is the global config's.
+    #[test]
+    fn a_directory_outside_any_repository_folds_as_the_global_config_says() {
+        let (_tmp, dir) = tree(&[
+            ("plain/ok.rs", b"x"),
+            ("gitconfig", b"[core]\n\tignorecase = true\n"),
+        ]);
+        let unset = ignore_fold(&dir.join("plain"));
+        set_test_global_config(Some(dir.join("gitconfig")));
+        let set = ignore_fold(&dir.join("plain"));
+        set_test_global_config(None);
+        assert_eq!((unset, set), (Fold::Off, Fold::On));
+    }
+
     /// A directory that does not resolve folds as unknown, so a pattern
     /// hides what it matches either way.
     #[test]

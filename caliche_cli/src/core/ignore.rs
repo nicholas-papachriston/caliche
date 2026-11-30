@@ -7,7 +7,7 @@
 
 use anyhow::Result;
 use caliche::agent::tools::{IgnoreFile, ignore_fold};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Check if a file should be ignored based on `.caliche_ignore` patterns.
 ///
@@ -25,7 +25,23 @@ pub fn should_ignore_file(path: &Path, project_root: &Path) -> bool {
         }
     };
     let matcher = IgnoreFile::parse(project_root, &bytes);
-    matcher.decide(path, path.is_dir(), ignore_fold(project_root)) == Some(true)
+    let is_dir = path.is_dir();
+    matcher.decide(
+        path,
+        is_dir,
+        ignore_fold(&fold_dir(path, is_dir, project_root)),
+    ) == Some(true)
+}
+
+/// The directory whose repository decides how `path` folds case: the
+/// innermost existing directory holding it, as the walks decide. A
+/// relative `path` is relative to `project_root`.
+fn fold_dir(path: &Path, is_dir: bool, project_root: &Path) -> PathBuf {
+    let full = project_root.join(path);
+    full.ancestors()
+        .skip(usize::from(!is_dir))
+        .find(|dir| dir.is_dir())
+        .map_or_else(|| project_root.to_path_buf(), Path::to_path_buf)
 }
 
 /// Load the raw pattern lines from `.caliche_ignore` for display/inspection.
@@ -317,9 +333,10 @@ mod tests {
         );
     }
 
-    /// Letters fold as the walks fold them: as the innermost `.git`'s
-    /// config says, a `.jj` alone not counting, else unset, which is no
-    /// folding.
+    /// Letters fold as the walks fold them: as the config of the innermost
+    /// `.git` above the path says, a `.jj` alone not counting, else unset,
+    /// which is no folding. A repository nested below the project root
+    /// folds its own paths.
     #[test]
     fn the_reader_folds_case_as_the_walks_do() {
         if rerun_without_git_config("core::ignore::tests::the_reader_folds_case_as_the_walks_do") {
@@ -345,6 +362,13 @@ mod tests {
             ("proj/.caliche_ignore", rule),
             ("proj/secret.env", "x"),
         ]);
+        let (_e, outer) = tree(&[
+            (".git/config", "[core]\n\tignorecase = false\n"),
+            (".caliche_ignore", rule),
+            ("secret.env", "x"),
+            ("vendor/x/.git/config", fold),
+            ("vendor/x/secret.env", "x"),
+        ]);
         let proj = top.join("proj");
         let inner = inner.join("proj");
         assert_eq!(
@@ -353,8 +377,11 @@ mod tests {
                 should_ignore_file(&proj.join("secret.env"), &proj),
                 should_ignore_file(&plain.join("secret.env"), &plain),
                 should_ignore_file(&inner.join("secret.env"), &inner),
+                should_ignore_file(&outer.join("secret.env"), &outer),
+                should_ignore_file(&outer.join("vendor/x/secret.env"), &outer),
+                should_ignore_file(Path::new("vendor/x/secret.env"), &outer),
             ),
-            (true, true, false, false)
+            (true, true, false, false, false, true, true)
         );
     }
 
