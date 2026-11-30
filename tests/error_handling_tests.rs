@@ -4,6 +4,21 @@ use caliche::templates::variables::TemplateVariables;
 use caliche::templates::{TemplateLoader, TemplateRegistry, TemplateValidator};
 use std::collections::HashMap;
 
+/// Builds the agent with a mock provider (no network, no API key) and
+/// returns the system prompt the built agent holds.
+async fn built_system_prompt(builder: caliche::AgentBuilder) -> anyhow::Result<String> {
+    let service = builder
+        .provider_instance(std::sync::Arc::new(caliche::testing::MockProvider::new(
+            vec![],
+        )))
+        .build()
+        .await?;
+    service
+        .snapshot_settings()
+        .system_prompt
+        .ok_or_else(|| anyhow::anyhow!("the built agent has no system prompt"))
+}
+
 #[tokio::test]
 async fn test_invalid_template_file() {
     let loader = TemplateLoader::new();
@@ -232,7 +247,13 @@ async fn test_interpolation_with_missing_variables() {
     let empty_values = HashMap::new();
     let builder = template
         .instantiate_with_variables(Some(empty_values))
-        .await;
-    // Should succeed even with missing variables (they'll be left as placeholders)
-    assert!(builder.is_ok() || true);
+        .await
+        .expect("instantiate with no variable values");
+    assert_eq!(
+        built_system_prompt(builder)
+            .await
+            .expect("a mock-provider agent builds without credentials"),
+        "Hello {name}",
+        "a variable with no value stays as its placeholder"
+    );
 }

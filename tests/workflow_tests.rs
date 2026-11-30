@@ -48,6 +48,33 @@ fn sample_template_variables(
     Some(values)
 }
 
+/// Builds the agent with a mock provider (no network, no API key) and
+/// returns the system prompt the built agent holds.
+async fn built_system_prompt(builder: AgentBuilder) -> anyhow::Result<String> {
+    let service = builder
+        .provider_instance(std::sync::Arc::new(caliche::testing::MockProvider::new(
+            vec![],
+        )))
+        .build()
+        .await?;
+    service
+        .snapshot_settings()
+        .system_prompt
+        .ok_or_else(|| anyhow::anyhow!("the built agent has no system prompt"))
+}
+
+/// The first line of `templates/rag_agent.yaml`'s system prompt, with the
+/// `collection_name` variable at its default.
+const RAG_PROMPT_START: &str =
+    "You are a research analyst grounded in a private corpus indexed under collection `default`.";
+
+fn assert_rag_prompt(prompt: &str) {
+    assert!(
+        prompt.starts_with(RAG_PROMPT_START),
+        "the built agent holds the RAG template's prompt, got: {prompt}"
+    );
+}
+
 #[tokio::test]
 #[ignore = "requires LM Studio; set CALICHE_RUN_LMSTUDIO_INTEGRATION=true and run with --ignored"]
 #[serial]
@@ -161,7 +188,11 @@ async fn test_template_to_agent_workflow() {
 
     // Test that template can be instantiated (without actually building agent)
     let builder = template.instantiate().await.expect("Failed to instantiate");
-    assert!(builder.build().await.is_ok() || true); // May fail without API keys
+    assert_rag_prompt(
+        &built_system_prompt(builder)
+            .await
+            .expect("a mock-provider agent builds without credentials"),
+    );
 }
 
 #[tokio::test]
@@ -181,46 +212,65 @@ async fn test_template_search_workflow() {
     };
 
     let results = registry.search(&filters);
-    assert!(!results.is_empty() || registry.count() == 0);
+    let mut ids: Vec<String> = results.iter().map(|template| template.id()).collect();
+    ids.sort();
+    assert_eq!(
+        ids,
+        ["coding_assistant:2.0.0", "rag_research_agent:2.0.0"],
+        "the bundled templates that match \"rag\""
+    );
 
-    // Get template and verify it can be used
-    if let Some(template) = results.first() {
-        let builder = template.instantiate().await.expect("Failed to instantiate");
-        // Builder created successfully
-        assert!(builder.build().await.is_ok() || true);
-    }
+    // A search result can be instantiated and built.
+    let template = results
+        .iter()
+        .find(|template| template.id() == "rag_research_agent:2.0.0")
+        .expect("the RAG template is a search result");
+    let builder = template.instantiate().await.expect("Failed to instantiate");
+    assert_rag_prompt(
+        &built_system_prompt(builder)
+            .await
+            .expect("a mock-provider agent builds without credentials"),
+    );
 }
 
 #[tokio::test]
 async fn test_template_variable_workflow() {
     let loader = TemplateLoader::new();
 
-    // Try to load a template with variables
-    if let Ok(template) = loader
+    let mut template = loader
         .load_template("templates/customer_support.yaml")
         .await
-    {
-        if template.variables.is_some() {
-            use std::collections::HashMap;
-            let mut values = HashMap::new();
-            values.insert(
-                "company_name".to_string(),
-                serde_json::Value::String("Test Corp".to_string()),
-            );
-            values.insert(
-                "tone".to_string(),
-                serde_json::Value::String("friendly".to_string()),
-            );
+        .expect("Failed to load the customer support template");
+    // This test covers variables only. The template's entity memory needs an
+    // embedding provider, and its OpenAI provider has none, so the agent
+    // would not build with it.
+    template.config.memory = None;
+    let mut values = std::collections::HashMap::new();
+    values.insert(
+        "company_name".to_string(),
+        serde_json::Value::String("Test Corp".to_string()),
+    );
+    values.insert(
+        "tone".to_string(),
+        serde_json::Value::String("friendly".to_string()),
+    );
 
-            let builder = template
-                .instantiate_with_variables(Some(values))
-                .await
-                .expect("Failed to instantiate with variables");
+    let builder = template
+        .instantiate_with_variables(Some(values))
+        .await
+        .expect("Failed to instantiate with variables");
 
-            // Verify builder was created
-            assert!(builder.build().await.is_ok() || true);
-        }
-    }
+    // The given values and the default for supported_languages are filled in.
+    let prompt = built_system_prompt(builder)
+        .await
+        .expect("a mock-provider agent builds without credentials");
+    assert_eq!(
+        prompt.lines().next(),
+        Some(
+            "You are a customer support agent for Test Corp. Your tone is friendly. You help customers in English and operate within stated SLAs."
+        ),
+        "the first prompt line with every variable filled in"
+    );
 }
 
 #[tokio::test]
@@ -232,26 +282,27 @@ async fn test_template_fork_workflow() {
         .await
         .expect("Failed to load templates");
 
-    if let Some(original) = registry.list().first() {
-        // Fork template
-        let forked = registry
-            .fork_template(
-                &original.id(),
-                Some("My Custom Template".to_string()),
-                Some("2.0.0".to_string()),
-            )
-            .expect("Failed to fork");
+    let forked = registry
+        .fork_template(
+            "rag_research_agent:2.0.0",
+            Some("My Custom Template".to_string()),
+            Some("2.0.0".to_string()),
+        )
+        .expect("Failed to fork");
 
-        assert_eq!(forked.name, "My Custom Template");
-        assert_eq!(forked.version, "2.0.0");
+    assert_eq!(forked.name, "My Custom Template");
+    assert_eq!(forked.version, "2.0.0");
 
-        // Forked template should be usable
-        let builder = forked
-            .instantiate_with_variables(sample_template_variables(&forked))
+    // The fork keeps the original's configuration and builds.
+    let builder = forked
+        .instantiate_with_variables(sample_template_variables(&forked))
+        .await
+        .expect("Failed to instantiate forked template");
+    assert_rag_prompt(
+        &built_system_prompt(builder)
             .await
-            .expect("Failed to instantiate forked template");
-        assert!(builder.build().await.is_ok() || true);
-    }
+            .expect("a mock-provider agent builds without credentials"),
+    );
 }
 
 #[tokio::test]

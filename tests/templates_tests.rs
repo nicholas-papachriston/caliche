@@ -86,7 +86,29 @@ async fn test_template_registry_search() {
 
     // Get categories
     let categories = registry.get_categories();
-    assert!(!categories.is_empty() || true); // Categories may be empty
+    assert_eq!(
+        categories,
+        [
+            "content",
+            "customer-service",
+            "data-analysis",
+            "data-engineering",
+            "devops",
+            "education",
+            "engineering",
+            "finance",
+            "healthcare",
+            "hr",
+            "legal",
+            "marketing",
+            "productivity",
+            "research",
+            "sales",
+            "security",
+            "translation",
+        ],
+        "every bundled template category, sorted and without duplicates"
+    );
 }
 
 #[tokio::test]

@@ -3,6 +3,21 @@
 use caliche::templates::TemplateRegistry;
 use std::collections::HashMap;
 
+/// Builds the agent with a mock provider (no network, no API key) and
+/// returns the system prompt the built agent holds.
+async fn built_system_prompt(builder: caliche::AgentBuilder) -> anyhow::Result<String> {
+    let service = builder
+        .provider_instance(std::sync::Arc::new(caliche::testing::MockProvider::new(
+            vec![],
+        )))
+        .build()
+        .await?;
+    service
+        .snapshot_settings()
+        .system_prompt
+        .ok_or_else(|| anyhow::anyhow!("the built agent has no system prompt"))
+}
+
 #[tokio::test]
 async fn test_empty_template_list() {
     let registry = TemplateRegistry::new();
@@ -116,9 +131,17 @@ async fn test_variable_interpolation_edge_cases() {
     );
 
     // Use instantiate_with_variables to test interpolation
-    let builder = template.instantiate_with_variables(Some(values)).await;
-    // Should succeed with variable values
-    assert!(builder.is_ok() || true);
+    let builder = template
+        .instantiate_with_variables(Some(values))
+        .await
+        .expect("instantiate with the name variable");
+    assert_eq!(
+        built_system_prompt(builder)
+            .await
+            .expect("a mock-provider agent builds without credentials"),
+        "Hello World and World again",
+        "every occurrence of a repeated variable is replaced"
+    );
 }
 
 #[tokio::test]
@@ -157,9 +180,17 @@ async fn test_variable_interpolation_special_characters() {
     );
 
     // Use instantiate_with_variables to test interpolation with special characters
-    let builder = template.instantiate_with_variables(Some(values)).await;
-    // Should succeed with special characters
-    assert!(builder.is_ok() || true);
+    let builder = template
+        .instantiate_with_variables(Some(values))
+        .await
+        .expect("instantiate with a multi-line value");
+    assert_eq!(
+        built_system_prompt(builder)
+            .await
+            .expect("a mock-provider agent builds without credentials"),
+        "Hello User\nWith\nNewlines",
+        "a value with newlines is inlined verbatim"
+    );
 }
 
 #[tokio::test]
