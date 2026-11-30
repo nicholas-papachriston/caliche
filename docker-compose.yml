@@ -481,6 +481,7 @@ services:
       - "127.0.0.1:9090:9090"
     volumes:
       - ./deploy/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      # Written by ./caliche stack prometheus-web (development only).
       - ./deploy/prometheus-web.yml:/etc/prometheus/web.yml:ro
       - prometheus-data:/prometheus
     command:

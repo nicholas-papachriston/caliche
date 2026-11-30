@@ -18,4 +18,4 @@ docker run --rm -p 127.0.0.1:3000:3000 \
 
 Setting `CALICHE_ALLOW_INSECURE_PRODUCTION=1` starts the image without these authentication settings. Use it only for a local test.
 
-`docker-compose.yml` publishes the ports of its development services on `127.0.0.1` only. The development passwords for those services are in `.env.example`, under the `STACK_*` variables.
+`docker-compose.yml` publishes the ports of its development services on `127.0.0.1` only. The development passwords for those services are in `.env.example`, under the `STACK_*` variables. Prometheus reads its basic auth user from `deploy/prometheus-web.yml`, which is not committed: write it with `./caliche stack prometheus-web` before `docker compose up prometheus`. That command needs `htpasswd`.
