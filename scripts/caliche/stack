@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+set -euo pipefail
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
+
+usage() {
+  cat <<'EOF'
+Usage: ./caliche stack prometheus-web [--out <path>]
+
+  Write the Prometheus web config for the local compose stack, for
+  development only. The basic auth user is STACK_PROMETHEUS_USER
+  (default stack). The password is STACK_PROMETHEUS_PASSWORD from the
+  environment, then from .env, then the compose default. The bcrypt
+  hash is made now with htpasswd, so no hash is committed. The default
+  output is deploy/prometheus-web.yml, which git ignores and compose
+  mounts. Run it before `docker compose up prometheus`.
+EOF
+}
+
+# The value of KEY in .env, read as text and never run.
+env_file_value() {
+  local key="$1" file="${ROOT}/.env"
+  [[ -f "$file" ]] || return 0
+  sed -n "s/^${key}=//p" "$file" | tail -n 1
+}
+
+prometheus_web() {
+  local out="${ROOT}/deploy/prometheus-web.yml"
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --out)
+        [[ $# -ge 2 ]] || die "--out needs a path"
+        out="$2"
+        shift 2
+        ;;
+      *) die "unknown option: $1 (try: ./caliche stack help)" ;;
+    esac
+  done
+  command -v htpasswd >/dev/null 2>&1 ||
+    die "htpasswd not found: install apache2-utils (Debian, Ubuntu) or httpd-tools (Fedora, RHEL); macOS includes it"
+
+  local user="${STACK_PROMETHEUS_USER:-$(env_file_value STACK_PROMETHEUS_USER)}"
+  local password="${STACK_PROMETHEUS_PASSWORD:-$(env_file_value STACK_PROMETHEUS_PASSWORD)}"
+  user="${user:-stack}"
+  # The same default as the grafana service in docker-compose.yml.
+  password="${password:-caliche_dev_prom}"
+
+  local entry hash
+  # -i reads the password from stdin, so it is not on a command line.
+  entry="$(printf '%s' "$password" | htpasswd -niBC 10 "$user")" ||
+    die "htpasswd could not hash the password"
+  hash="${entry#"${user}:"}"
+  [[ "$hash" == '$2'* ]] || die "htpasswd did not print a bcrypt hash"
+
+  mkdir -p "$(dirname "$out")"
+  local tmp="${out}.tmp.$$"
+  {
+    printf '# Prometheus web config for the local compose stack, for development only.\n'
+    printf '# Written by ./caliche stack prometheus-web; do not commit it.\n'
+    printf 'basic_auth_users:\n'
+    printf '  %s: %s\n' "$user" "$hash"
+  } >"$tmp"
+  chmod 644 "$tmp"
+  mv "$tmp" "$out"
+  ok "Wrote ${out} for user ${user}"
+}
+
+cmd="${1:-}"
+case "$cmd" in
+  "" | -h | --help | help) usage ;;
+  prometheus-web)
+    shift
+    prometheus_web "$@"
+    ;;
+  *) die "unknown stack subcommand: ${cmd} (try: ./caliche stack help)" ;;
+esac

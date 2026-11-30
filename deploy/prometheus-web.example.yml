@@ -1,0 +1,8 @@
+# Prometheus web config for the local compose stack, for development only.
+# The real file is deploy/prometheus-web.yml, which git ignores. Write it
+# with `./caliche stack prometheus-web` before `docker compose up
+# prometheus`: it hashes STACK_PROMETHEUS_PASSWORD with bcrypt at that
+# time, so no hash is committed. Its shape is:
+#
+# basic_auth_users:
+#   <STACK_PROMETHEUS_USER>: <bcrypt hash>
