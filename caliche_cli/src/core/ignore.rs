@@ -1,62 +1,36 @@
 //! File ignore patterns for context management.
 //!
-//! Delegates to the `ignore` crate (same engine ripgrep uses) so that
-//! `.caliche_ignore` files behave with full gitignore semantics rather
-//! than the hand-rolled subset that shipped previously.
+//! `.caliche_ignore` is read as the walks read it: as git reads an ignore
+//! file and as the `ignore` crate reads it, a path hidden when either
+//! reading hides it.
 
 use anyhow::Result;
-use ignore::gitignore::{Gitignore, GitignoreBuilder};
+use caliche::agent::tools::IgnoreFile;
 use std::path::Path;
-
-/// Build a `Gitignore` matcher for the project root's `.caliche_ignore`.
-///
-/// Returns `None` if the file does not exist, or if the matcher cannot be built
-/// (all errors are surfaced through the inner `Gitignore::matched` later on).
-fn build_matcher(project_root: &Path) -> Option<Gitignore> {
-    let ignore_file = project_root.join(".caliche_ignore");
-    if !ignore_file.exists() {
-        return None;
-    }
-
-    let mut builder = GitignoreBuilder::new(project_root);
-    if let Some(err) = builder.add(&ignore_file) {
-        tracing::warn!(
-            "Failed to load .caliche_ignore at {}: {}",
-            ignore_file.display(),
-            err
-        );
-        return None;
-    }
-    match builder.build() {
-        Ok(matcher) => Some(matcher),
-        Err(e) => {
-            tracing::warn!(
-                "Failed to compile .caliche_ignore matcher for {}: {}",
-                project_root.display(),
-                e
-            );
-            None
-        }
-    }
-}
 
 /// Check if a file should be ignored based on `.caliche_ignore` patterns.
 ///
 /// Uses gitignore semantics (wildcards, leading `/`, directory-only `trailing/`,
 /// negation with `!`, `**` recursive globs, comments with `#`).
 pub fn should_ignore_file(path: &Path, project_root: &Path) -> bool {
-    let Some(matcher) = build_matcher(project_root) else {
-        return false;
+    let ignore_file = project_root.join(".caliche_ignore");
+    let bytes = match std::fs::read(&ignore_file) {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                tracing::warn!("Failed to read {}: {err}", ignore_file.display());
+            }
+            return false;
+        }
     };
-
-    let is_dir = path.is_dir();
-    matcher.matched(path, is_dir).is_ignore()
+    let matcher = IgnoreFile::parse(project_root, &bytes);
+    matcher.decide(path, path.is_dir()) == Some(true)
 }
 
 /// Load the raw pattern lines from `.caliche_ignore` for display/inspection.
 ///
 /// This is intentionally lossy; the canonical matcher used at runtime is the
-/// gitignore-semantics matcher built by [`build_matcher`].
+/// one [`should_ignore_file`] reads.
 pub fn load_ignore_patterns(project_root: &Path) -> Result<Vec<String>> {
     let ignore_file = project_root.join(".caliche_ignore");
 
@@ -82,7 +56,7 @@ mod tests {
 
     /// `.caliche_ignore` content read in a way a plain text read does not,
     /// and the files each case adds next to `a.secret` and `ok.rs`.
-    const CASES: [(&str, &[u8], &[&str]); 25] = [
+    const CASES: [(&str, &[u8], &[&str]); 46] = [
         ("plain", b"*.secret\n", &[]),
         ("bad-pattern", b"[z-a]\n*.secret\n", &[]),
         ("bom", b"\xEF\xBB\xBF*.secret\n", &[]),
@@ -120,6 +94,59 @@ mod tests {
             &["a .env", "ab.env"],
         ),
         ("neg-unclosed", b"*.c\n!a[b.c\n", &["a[b.c"]),
+        ("bad-then-brace", b"\xff\nx{y,z}\n", &["xy", "x{y,z}"]),
+        ("bom-brace", b"\xEF\xBB\xBFx{y,z}\n", &["xy", "x{y,z}"]),
+        ("crlf-brace", b"x{y,z}\r\n", &["xy", "x{y,z}"]),
+        ("negated-tab", b"*.secret\n!a.secret\t\n", &["a.secret\t"]),
+        ("negation", b"*.c\n!keep.c\n", &["keep.c", "x.c"]),
+        ("negation-star", b"*\n!*.c\n", &["x.c", "x.h"]),
+        (
+            "negation-esc-class",
+            b"*.c\n!a[\\x]b.c\n",
+            &["axb.c", "ayb.c"],
+        ),
+        (
+            "negation-posix-dash",
+            b"*.c\n!a[[:digit:]-]b.c\n",
+            &["a1b.c", "a-b.c", "ayb.c"],
+        ),
+        ("negation-brace", b"*.c\n!{a}.c\n", &["{a}.c", "a.c"]),
+        ("negation-escape", b"*.c\n!\\k.c\n", &["k.c"]),
+        (
+            "negation-esc-dash",
+            b"*.env\n!a[\\-].env\n",
+            &["a-.env", "ab.env"],
+        ),
+        (
+            "negation-posix-unknown",
+            b"*.env\n!a[[:foo:]].env\n",
+            &["af.env", "ab.env"],
+        ),
+        (
+            "negation-posix-dash-end",
+            b"*.env\n!a[[:alpha:]-].env\n",
+            &["ab.env", "a-.env", "a1.env"],
+        ),
+        ("negation-brace-comma", b"x*\n!x{y,z}\n", &["x{y,z}", "xy"]),
+        ("negation-esc-close", b"a*\n!a[\\]]\n", &["a]", "a\\"]),
+        ("negation-trail-space", b"a*\n!a \n", &["a", "a "]),
+        ("negation-crlf", b"a*\r\n!ab\r\n", &["ab", "ab\r"]),
+        ("negation-nul", b"a*\n!ab\0c\n", &["ab", "abc"]),
+        (
+            "negation-brace-tab",
+            b"a*\n!a{b}\t\n",
+            &["a{b}\t", "ab", "a{b}"],
+        ),
+        (
+            "negation-posix-alpha",
+            b"a*\n!a[[:alpha:]]\n",
+            &["ab", "a1"],
+        ),
+        (
+            "negation-posix-space",
+            b"*.c\n!a[[:space:]]b.c\n",
+            &["a b.c", "ayb.c"],
+        ),
         ("posix-upper-name", b"x[[:alpha:]]y\n", &["xAy", "x1y"]),
         ("posix", b"a[[:alpha:]]b\n", &["axb", "a1b"]),
         ("posix-bad", b"a[[:alpha:]\xE9]b\n", &["axb", "a1b"]),
@@ -167,13 +194,23 @@ mod tests {
             .collect()
     }
 
+    /// One case where `should_ignore_file` and its references disagree.
+    #[derive(Debug, PartialEq, Eq)]
+    struct Difference {
+        case: &'static str,
+        /// Files a reference hides that `should_ignore_file` keeps.
+        leaks: Vec<String>,
+        /// Files `should_ignore_file` hides that no reference hides.
+        over: Vec<String>,
+    }
+
     /// For each case, with `content` as the `.caliche_ignore`: the files a
     /// reference hides that `should_ignore_file` keeps, and the files it
     /// hides that no reference hides. git never reads `.caliche_ignore`, so
     /// a file is hidden by the references when git hides it with the same
     /// content as a `.gitignore`, or when the `ignore` crate's own reader
     /// of the file hides it.
-    fn differences() -> Vec<(&'static str, Vec<String>, Vec<String>)> {
+    fn differences() -> Vec<Difference> {
         let mut rows = Vec::new();
         for (case, content, extra) in CASES {
             let mut files = vec!["a.secret", "ok.rs"];
@@ -207,57 +244,70 @@ mod tests {
                 .map(|name| (*name).to_owned())
                 .collect();
             if !leaks.is_empty() || !over.is_empty() {
-                rows.push((case, leaks, over));
+                rows.push(Difference { case, leaks, over });
             }
         }
         rows
     }
 
-    /// `.caliche_ignore` hides every file a reference hides.
+    /// `.caliche_ignore` hides exactly what its references hide, in every
+    /// case: patterns that do not parse, lines that are not UTF-8, NULs,
+    /// trailing whitespace, braces, unclosed classes, backslashes in
+    /// classes, POSIX classes and the negations of each.
     ///
-    /// Known differences, each a file a reference hides that the reader
-    /// keeps:
-    /// - a pattern that does not parse, or a line that is not UTF-8, drops
-    ///   the whole file;
-    /// - a NUL does not end the pattern;
-    /// - a trailing tab or ideographic space is trimmed, and an escaped
-    ///   trailing tab leaves a pattern that matches nothing;
-    /// - braces are read as alternatives, where git reads them literally,
-    ///   so a negation `!x{y}` un-hides `xy`;
-    /// - a class that is not closed is read literally, where git's pattern
-    ///   matches nothing, so a negation with one un-hides a file;
-    /// - a backslash in a class and POSIX classes such as `[:alpha:]` are
-    ///   not read as git reads them.
-    ///
-    /// Limit: the crate half of the reference is the engine under test,
-    /// so only the git half can show a file the reader hides wrongly.
+    /// Limit: the crate half of the reference is also half of the reader
+    /// under test, so only the git half can show a file the reader hides
+    /// wrongly.
     #[test]
     fn the_caliche_ignore_file_hides_what_its_references_hide() {
-        let strings = |items: &[&str]| -> Vec<String> {
-            items.iter().map(|item| (*item).to_owned()).collect()
-        };
-        let known: Vec<(&str, Vec<String>, Vec<String>)> = [
-            ("bad-pattern", &["a.secret"][..], &[][..]),
-            ("bad-before", &["a.secret"][..], &[][..]),
-            ("bad-after", &["a.secret"][..], &[][..]),
-            ("nul", &["a.secret"][..], &[][..]),
-            ("tab", &["a.secret\t"][..], &[][..]),
-            ("esc-tab", &["a.secret\t"][..], &[][..]),
-            ("ideo-space", &["a.secret\u{3000}"][..], &[][..]),
-            ("bad-negation", &["caf\u{FFFD}.txt"][..], &[][..]),
-            ("braces", &["a{b}.secret"][..], &[][..]),
-            ("braces-comma", &["x{y,z}"][..], &[][..]),
-            ("esc-in-class", &["a]b"][..], &[][..]),
-            ("neg-brace", &["xy"][..], &[][..]),
-            ("neg-unclosed", &["a[b.c"][..], &[][..]),
-            ("posix-upper-name", &["xAy"][..], &[][..]),
-            ("posix", &["axb"][..], &[][..]),
-            ("posix-bad", &["axb"][..], &[][..]),
-            ("mixed", &["a.secret", "caf\u{FFFD}.txt"][..], &[][..]),
-        ]
-        .into_iter()
-        .map(|(case, leaks, over)| (case, strings(leaks), strings(over)))
-        .collect();
-        assert_eq!(differences(), known);
+        assert_eq!(differences(), Vec::<Difference>::new());
+    }
+
+    /// Write `files` under a new directory and return it, canonical.
+    fn tree(files: &[(&str, &str)]) -> (tempfile::TempDir, std::path::PathBuf) {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let top = tmp.path().canonicalize().expect("top");
+        for (name, content) in files {
+            let path = top.join(name);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("dirs");
+            std::fs::write(path, content).expect("file");
+        }
+        (tmp, top)
+    }
+
+    /// A relative path, with or without `./`, is read below the project
+    /// root, as the `ignore` crate reads one; a glob that starts with `.`
+    /// yields such paths.
+    #[test]
+    fn relative_paths_are_read_below_the_root() {
+        let (_tmp, root) = tree(&[(".caliche_ignore", "*.secret\n"), ("a.secret", "x")]);
+        let hidden = |path: &str| should_ignore_file(Path::new(path), &root);
+        assert_eq!(
+            (
+                should_ignore_file(&root.join("a.secret"), &root),
+                hidden("a.secret"),
+                hidden("./a.secret"),
+                hidden("ok.rs"),
+            ),
+            (true, true, true, false)
+        );
+    }
+
+    /// A pattern that ends in `/` hides a directory and not a file of the
+    /// same name.
+    #[test]
+    fn a_directory_pattern_hides_only_directories() {
+        let (_tmp, root) = tree(&[
+            (".caliche_ignore", "build/\nout/\n"),
+            ("build/a.rs", "x"),
+            ("out", "x"),
+        ]);
+        assert_eq!(
+            (
+                should_ignore_file(&root.join("build"), &root),
+                should_ignore_file(&root.join("out"), &root),
+            ),
+            (true, false)
+        );
     }
 }
