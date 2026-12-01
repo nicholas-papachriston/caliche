@@ -303,7 +303,7 @@ pub fn ignore_fold(dir: &Path) -> Fold {
     )
 }
 
-/// The fold of the innermost directory with a `.git` among `folds`, each
+/// The fold of the innermost directory whose `.git` sets one among `folds`, each
 /// directory's [`Vcs::fold`] innermost first, else `plain`. The walks and
 /// [`ignore_fold`] both decide with it.
 fn innermost_fold(
@@ -334,8 +334,11 @@ struct Vcs {
     /// git dir.
     git_dir: Option<PathBuf>,
     /// The case folding of the git repository rooted here, from its
-    /// config; unknown when a `.git` is here but names no git directory.
-    /// `None` with no `.git`, a `.jj` alone among them.
+    /// config, chosen by git's discovery rule. `None` with no `.git`, a
+    /// `.jj` alone among them, or a `.git` directory git does not take as
+    /// a git directory, which git walks past. Unknown for any other `.git`
+    /// that names no git directory: a gitfile git stops at, or an entry
+    /// that cannot be read.
     fold: Option<Fold>,
 }
 
@@ -357,10 +360,17 @@ impl Vcs {
             Some((path, Some(_))) => gitfile_dirs(dir, path),
             Some((_, None)) | None => None,
         };
-        let fold = git.as_ref().map(|_| {
-            dirs.as_ref().map_or(Fold::Unknown, |(git_dir, common)| {
-                git_config::repo_fold(common, git_dir)
-            })
+        let fold = git.as_ref().and_then(|(_, kind)| match (kind, &dirs) {
+            // git walks past a `.git` directory that is not a git
+            // directory, so the repository above decides the fold.
+            (Some(EntryKind::Dir), Some((git_dir, common))) => {
+                crate::policy::is_git_dir(git_dir).then(|| git_config::repo_fold(common, git_dir))
+            }
+            // git stops at a gitfile that names no git directory.
+            (_, Some((git_dir, common))) if crate::policy::is_git_dir(git_dir) => {
+                Some(git_config::repo_fold(common, git_dir))
+            }
+            _ => Some(Fold::Unknown),
         });
         Self {
             is_repo: git.is_some() || entry(".jj", jj).is_some(),
@@ -1103,6 +1113,11 @@ mod tests {
 
     const HEAD: (&str, &[u8]) = (".git/HEAD", b"ref: refs/heads/main\n");
 
+    /// The entries that make `.git` a directory git takes as a git
+    /// directory: a `HEAD`, `objects` and `refs`.
+    const GIT_DIR: [(&str, &[u8]); 3] =
+        [HEAD, (".git/objects/.keep", b""), (".git/refs/.keep", b"")];
+
     /// A negation only one reading of a `.caliche_ignore` sees does not
     /// un-hide a file a `.gitignore` hides: the crate reading stops at the
     /// line that is not UTF-8.
@@ -1140,16 +1155,26 @@ mod tests {
         assert_eq!(ignore_fold(&dir.join("missing")), Fold::Unknown);
     }
 
-    /// The fold of a directory with a `.jj` alone is the outer
-    /// repository's, and a `.git` that names no git directory gives an
-    /// unknown fold, which hides what a pattern matches either way.
+    /// The fold of a directory with a `.jj` alone, or with a `.git`
+    /// directory git does not take as a git directory, is the outer
+    /// repository's, as git walks past it. A gitfile that names no git
+    /// directory, missing or not one git takes, gives an unknown fold,
+    /// which hides what a pattern matches either way.
     #[test]
     fn folds_come_from_the_innermost_git_entry() {
         let fold: &[u8] = b"[core]\n\tignorecase = true\n";
         let rule: &[u8] = b"SECRET.env\n";
         let (_tmp, top) = tree(&[
+            GIT_DIR[0],
+            GIT_DIR[1],
+            GIT_DIR[2],
             (".git/config", fold),
+            ("gitconfig", b""),
             ("jj/.jj/x", b""),
+            ("stray/.git/stray", b""),
+            ("stray/.caliche_ignore", rule),
+            ("stray/secret.env", b"x"),
+            ("stray/ok.rs", b"x"),
             ("jj/.caliche_ignore", rule),
             ("jj/secret.env", b"x"),
             ("jj/ok.rs", b"x"),
@@ -1163,20 +1188,36 @@ mod tests {
             ("bad/.caliche_ignore", rule),
             ("bad/secret.env", b"x"),
             ("bad/ok.rs", b"x"),
+            ("named/.git", b"gitdir: ../not-git\n"),
+            ("named/.caliche_ignore", rule),
+            ("named/secret.env", b"x"),
+            ("named/ok.rs", b"x"),
+            ("not-git/x", b""),
         ]);
+        set_test_global_config(Some(top.join("gitconfig")));
+        let found = (
+            walk_files(&top.join("jj"), Ignores::Index),
+            walk_files(&top.join("stray"), Ignores::Index),
+            walk_files(&top.join("bad"), Ignores::Index),
+            walk_files(&plain.join("bad"), Ignores::Index),
+            walk_files(&plain.join("named"), Ignores::Index),
+            ignore_fold(&top.join("jj")),
+            ignore_fold(&top.join("stray")),
+            ignore_fold(&plain.join("bad")),
+            ignore_fold(&plain.join("named")),
+        );
+        set_test_global_config(None);
         assert_eq!(
+            found,
             (
-                walk_files(&top.join("jj"), Ignores::Index),
-                walk_files(&top.join("bad"), Ignores::Index),
-                walk_files(&plain.join("bad"), Ignores::Index),
-                ignore_fold(&top.join("jj")),
-                ignore_fold(&plain.join("bad")),
-            ),
-            (
+                vec!["ok.rs".to_owned()],
+                vec!["ok.rs".to_owned()],
                 vec!["ok.rs".to_owned()],
                 vec!["ok.rs".to_owned()],
                 vec!["ok.rs".to_owned()],
                 Fold::On,
+                Fold::On,
+                Fold::Unknown,
                 Fold::Unknown,
             )
         );
@@ -1274,7 +1315,8 @@ mod tests {
                 .iter()
                 .map(|name| (name.as_str(), &b"x"[..]))
                 .collect();
-            files.extend([HEAD, (".gitignore", gitignore.as_slice()), (*hidden, b"x")]);
+            files.extend(GIT_DIR);
+            files.extend([(".gitignore", gitignore.as_slice()), (*hidden, b"x")]);
             if fold {
                 files.push((".git/config", folding));
             }
@@ -1299,6 +1341,9 @@ mod tests {
     fn a_self_including_nested_config_does_not_stall_a_walk() {
         let config = "[include]\n".to_owned() + &"\tpath = config\n".repeat(10);
         let (_tmp, root) = tree(&[
+            ("vendor/x/.git/HEAD", b"ref: refs/heads/main\n"),
+            ("vendor/x/.git/objects/.keep", b""),
+            ("vendor/x/.git/refs/.keep", b""),
             ("vendor/x/.git/config", config.as_bytes()),
             ("vendor/x/a.txt", b"x"),
         ]);

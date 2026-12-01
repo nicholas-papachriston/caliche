@@ -58,6 +58,7 @@ const CFG_QUOTED: &str =
     "git-config(1) CONFIGURATION FILE, Syntax: a value may be quoted, and the quotes are removed.";
 const CFG_WT_V0: &str = "git-config(1) FILES names config.worktree only with extensions.worktreeConfig and does not cover repositoryformatversion 0; the git run decides, and it reads the file.";
 const CFG_WT_INCLUDE: &str = "git-config(1) does not say whether extensions.worktreeConfig may come from an included file; git reads the extension only from the repository's own config when it checks the repository format, so an included value does not enable config.worktree. The git run decides.";
+const CFG_PREFIX: &str = "git-config(1) Includes: a path that starts with %(prefix)/ is relative to the prefix git was installed under. The walks do not know that prefix, so they cannot tell whether git folds case, and they lean toward hiding as CFG_UNKNOWN says; the git run here reads no file there.";
 const CFG_UNKNOWN: &str = "git-config(1) does not say what a reader that cannot tell the value should do; when it cannot, a pattern hides what it matches with or without folding, and a negation un-hides only what it matches both ways.";
 const SLASH: &str = "gitignore(5) PATTERN FORMAT: a slash at the start or in the middle makes the pattern relative to the directory of its ignore file; otherwise it matches at any level.";
 const SOURCES: &str = "gitignore(5) DESCRIPTION: sources by precedence, highest first: .gitignore files, where a deeper file overrides a higher one, then $GIT_DIR/info/exclude, then core.excludesFile; within one source the last matching pattern decides.";
@@ -67,7 +68,7 @@ const TRAIL: &str =
 const TRAIL_SLASH: &str = "gitignore(5) PATTERN FORMAT: a trailing slash matches only a directory.";
 
 /// Every case as (table, case, rule).
-const RULES: [(&str, &str, &str); 236] = [
+const RULES: [(&str, &str, &str); 247] = [
     ("encodings", "bom", BOM),
     ("encodings", "bom-brace", BOM),
     ("encodings", "bad-after", BYTES),
@@ -294,6 +295,17 @@ const RULES: [(&str, &str, &str); 236] = [
     ("config", "nested-inner-true", CFG_NESTED),
     ("config", "nested-outer-true", CFG_NESTED),
     ("config", "nested-inner-false", CFG_NESTED),
+    ("config", "repo-own-ext-false", CFG_WT),
+    ("config", "repo-own-ext-true", CFG_WT),
+    ("config", "repo-nested-include-ext-false", CFG_WT_INCLUDE),
+    ("config", "repo-nested-include-ext-true", CFG_WT_INCLUDE),
+    ("config", "repo-include-if-ext-false", CFG_WT_INCLUDE),
+    ("config", "repo-include-if-ext-true", CFG_WT_INCLUDE),
+    ("config", "linked-nested-include-ext-false", CFG_WT_INCLUDE),
+    ("config", "linked-nested-include-ext-true", CFG_WT_INCLUDE),
+    ("config", "linked-include-if-ext-false", CFG_WT_INCLUDE),
+    ("config", "linked-include-if-ext-true", CFG_WT_INCLUDE),
+    ("config", "include-prefix", CFG_PREFIX),
     ("config", "plain-unset", CFG_PLAIN),
     ("config", "plain-global-true", CFG_PLAIN),
     ("unknown", "bad-value", CFG_UNKNOWN),
