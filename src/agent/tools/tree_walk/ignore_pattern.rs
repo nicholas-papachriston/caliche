@@ -5,6 +5,20 @@
 //! byte. Where gitignore(5) and glob(7) say nothing, the behavior follows
 //! what the git binary does, as the parity tests check.
 
+/// How a pattern compares letters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Case {
+    /// Byte for byte.
+    Exact,
+    /// ASCII letters without regard to case, as git does with
+    /// `core.ignorecase`: the name is lowered, a plain pattern letter
+    /// matches either case, a range matches a letter when either case of
+    /// it is in the range, and `[:upper:]` and `[:lower:]` match every
+    /// letter. A bracket member or an escaped letter is compared with the
+    /// lowered name as written, as git does.
+    Folded,
+}
+
 /// A POSIX character class inside brackets, ASCII only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Posix {
@@ -41,7 +55,7 @@ impl Posix {
         })
     }
 
-    fn matches(self, byte: u8) -> bool {
+    fn matches(self, byte: u8, case: Case) -> bool {
         match self {
             Self::Alnum => byte.is_ascii_alphanumeric(),
             Self::Alpha => byte.is_ascii_alphabetic(),
@@ -49,6 +63,7 @@ impl Posix {
             Self::Cntrl => byte.is_ascii_control(),
             Self::Digit => byte.is_ascii_digit(),
             Self::Graph => byte.is_ascii_graphic(),
+            Self::Lower | Self::Upper if case == Case::Folded => byte.is_ascii_alphabetic(),
             Self::Lower => byte.is_ascii_lowercase(),
             Self::Print => byte.is_ascii_graphic() || byte == b' ',
             Self::Punct => byte.is_ascii_punctuation(),
@@ -68,11 +83,16 @@ enum Member {
 }
 
 impl Member {
-    fn matches(self, byte: u8) -> bool {
+    fn matches(self, byte: u8, case: Case) -> bool {
         match self {
             Self::Byte(member) => member == byte,
-            Self::Range(low, high) => (low..=high).contains(&byte),
-            Self::Posix(class) => class.matches(byte),
+            Self::Range(low, high) => {
+                (low..=high).contains(&byte)
+                    || (case == Case::Folded
+                        && byte.is_ascii_lowercase()
+                        && (low..=high).contains(&byte.to_ascii_uppercase()))
+            }
+            Self::Posix(class) => class.matches(byte, case),
         }
     }
 }
@@ -80,8 +100,8 @@ impl Member {
 /// One element of a compiled pattern.
 #[derive(Debug, Clone)]
 enum Token {
-    /// One byte.
-    Byte(u8),
+    /// One byte; `escaped` when a backslash quoted it.
+    Byte { byte: u8, escaped: bool },
     /// `?`: one byte other than `/`.
     One,
     /// `*`: any run of bytes without a `/`.
@@ -99,10 +119,12 @@ enum Token {
 #[derive(Debug, Clone)]
 pub(super) struct Glob {
     tokens: Vec<Token>,
-    /// The bytes before the first wildcard, and after the last, as git's
-    /// literal fast paths use them: a text without both matches nothing.
-    prefix: Vec<u8>,
-    suffix: Vec<u8>,
+    /// How many tokens lead, and how many end, the glob as plain bytes, as
+    /// git's literal fast paths use them: a text whose bytes there do not
+    /// match those tokens matches nothing. All tokens are the prefix, and
+    /// none the suffix, when every token is a byte.
+    prefix: usize,
+    suffix: usize,
     /// The tokens that each take one byte: a shorter text matches nothing.
     min_len: usize,
 }
@@ -126,7 +148,10 @@ impl Glob {
         while let Some(&byte) = pattern.get(at) {
             match byte {
                 b'\\' => {
-                    tokens.push(Token::Byte(*pattern.get(at + 1)?));
+                    tokens.push(Token::Byte {
+                        byte: *pattern.get(at + 1)?,
+                        escaped: true,
+                    });
                     at += 2;
                 }
                 b'?' => {
@@ -140,7 +165,10 @@ impl Glob {
                     at = next;
                 }
                 _ => {
-                    tokens.push(Token::Byte(byte));
+                    tokens.push(Token::Byte {
+                        byte,
+                        escaped: false,
+                    });
                     at += 1;
                 }
             }
@@ -159,21 +187,28 @@ impl Glob {
     }
 
     /// Whether the glob matches all of `text`. A glob without wildcards
-    /// is compared as bytes, and a text shorter than the glob, or without
-    /// its literal prefix and suffix, is rejected at once; otherwise the match walks
-    /// the tokens once, keeping the set of text positions reached so far,
-    /// so time is the product of the two lengths and the stack stays flat.
-    pub(super) fn matches(&self, text: &[u8], scratch: &mut Scratch) -> bool {
-        if self.prefix.len() == self.tokens.len() {
-            return text == self.prefix;
+    /// is compared byte by byte, and a text shorter than the glob, or whose
+    /// bytes do not match its literal prefix and suffix, is rejected at
+    /// once; both compare each byte as a `Byte` token does under `case`.
+    /// Otherwise the match walks the tokens once, keeping the set of text
+    /// positions reached so far, so time is the product of the two lengths
+    /// and the stack stays flat.
+    pub(super) fn matches(&self, text: &[u8], case: Case, scratch: &mut Scratch) -> bool {
+        if self.prefix == self.tokens.len() {
+            return text.len() == self.prefix && literal(&self.tokens, text, case);
         }
+        let (head, tail) = (self.prefix, self.suffix);
         text.len() >= self.min_len
-            && text.starts_with(&self.prefix)
-            && text.ends_with(&self.suffix)
-            && self.walk(text, scratch)
+            && literal(&self.tokens[..head], &text[..head], case)
+            && literal(
+                &self.tokens[self.tokens.len() - tail..],
+                &text[text.len() - tail..],
+                case,
+            )
+            && self.walk(text, case, scratch)
     }
 
-    fn walk(&self, text: &[u8], scratch: &mut Scratch) -> bool {
+    fn walk(&self, text: &[u8], case: Case, scratch: &mut Scratch) -> bool {
         let Scratch { reached, next } = scratch;
         reached.clear();
         reached.resize(text.len() + 1, false);
@@ -182,7 +217,7 @@ impl Glob {
         next.resize(text.len() + 1, false);
         for token in &self.tokens {
             charge(text.len() + 1);
-            if !step(token, text, reached, next) {
+            if !step(token, text, case, reached, next) {
                 return false;
             }
             std::mem::swap(reached, next);
@@ -191,21 +226,25 @@ impl Glob {
     }
 }
 
-/// The bytes of the leading and the trailing `Byte` tokens of `tokens`;
-/// all of them as the prefix and none as the suffix when every token is
-/// a byte.
-fn literal_ends(tokens: &[Token]) -> (Vec<u8>, Vec<u8>) {
-    let byte = |token: &Token| match token {
-        Token::Byte(byte) => Some(*byte),
-        _ => None,
-    };
-    let prefix: Vec<u8> = tokens.iter().map_while(byte).collect();
-    let mut suffix: Vec<u8> = if prefix.len() == tokens.len() {
-        Vec::new()
+/// Whether each byte of `text` matches the token at its place, as `one`
+/// reads them; `tokens` and `text` have the same length.
+fn literal(tokens: &[Token], text: &[u8], case: Case) -> bool {
+    tokens
+        .iter()
+        .zip(text)
+        .all(|(token, &byte)| one(token, byte, case))
+}
+
+/// How many `Byte` tokens lead `tokens`, and how many end it; all of them
+/// lead and none end when every token is a byte.
+fn literal_ends(tokens: &[Token]) -> (usize, usize) {
+    let byte = |token: &&Token| matches!(token, Token::Byte { .. });
+    let prefix = tokens.iter().take_while(byte).count();
+    let suffix = if prefix == tokens.len() {
+        0
     } else {
-        tokens.iter().rev().map_while(byte).collect()
+        tokens.iter().rev().take_while(byte).count()
     };
-    suffix.reverse();
     (prefix, suffix)
 }
 
@@ -339,7 +378,7 @@ fn member_byte(pattern: &[u8], at: usize) -> Option<(u8, usize)> {
 
 /// Advance the positions `reached` in `text` over `token` into `next`;
 /// whether any position is reached.
-fn step(token: &Token, text: &[u8], reached: &[bool], next: &mut [bool]) -> bool {
+fn step(token: &Token, text: &[u8], case: Case, reached: &[bool], next: &mut [bool]) -> bool {
     next.fill(false);
     let mut any = false;
     match token {
@@ -366,7 +405,7 @@ fn step(token: &Token, text: &[u8], reached: &[bool], next: &mut [bool]) -> bool
         }
         Token::One | Token::Byte { .. } | Token::Class { .. } => {
             for (at, &byte) in text.iter().enumerate() {
-                next[at + 1] = reached[at] && one(token, byte);
+                next[at + 1] = reached[at] && one(token, byte, case);
                 any = any || next[at + 1];
             }
         }
@@ -375,12 +414,27 @@ fn step(token: &Token, text: &[u8], reached: &[bool], next: &mut [bool]) -> bool
 }
 
 /// Whether the single-byte token `token` matches `byte`.
-fn one(token: &Token, byte: u8) -> bool {
+fn one(token: &Token, byte: u8, case: Case) -> bool {
+    let folded = case == Case::Folded;
+    let byte = if folded {
+        byte.to_ascii_lowercase()
+    } else {
+        byte
+    };
     match token {
         Token::One => byte != b'/',
-        Token::Byte(wanted) => *wanted == byte,
+        Token::Byte {
+            byte: wanted,
+            escaped,
+        } => {
+            if folded && !escaped {
+                wanted.to_ascii_lowercase() == byte
+            } else {
+                *wanted == byte
+            }
+        }
         Token::Class { negated, members } => {
-            byte != b'/' && members.iter().any(|member| member.matches(byte)) != *negated
+            byte != b'/' && members.iter().any(|member| member.matches(byte, case)) != *negated
         }
         Token::Star | Token::Dirs | Token::Any => false,
     }
@@ -388,79 +442,110 @@ fn one(token: &Token, byte: u8) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Glob, Scratch};
+    use super::{Case, Glob, Scratch};
 
-    fn hits(pattern: &str, text: &str) -> bool {
+    fn hits(pattern: &str, text: &str, case: Case) -> bool {
         Glob::compile(pattern.as_bytes())
-            .is_some_and(|glob| glob.matches(text.as_bytes(), &mut Scratch::default()))
+            .is_some_and(|glob| glob.matches(text.as_bytes(), case, &mut Scratch::default()))
     }
 
     #[test]
     fn double_stars_match_whole_directories_only() {
-        assert!(hits("a/**/b", "a/b"));
-        assert!(hits("a/**/b", "a/x/y/b"));
-        assert!(!hits("a/**/b", "a/xb"));
-        assert!(hits("**/b", "x/y/b"));
-        assert!(hits("a/**", "a/x/y"));
-        assert!(!hits("a/**", "a"));
-        assert!(hits("a/***/b", "a/x/y/b"));
-        assert!(hits("a/***/b", "a/b"));
-        assert!(!hits("a**b", "a/b"));
+        let exact = Case::Exact;
+        assert!(hits("a/**/b", "a/b", exact));
+        assert!(hits("a/**/b", "a/x/y/b", exact));
+        assert!(!hits("a/**/b", "a/xb", exact));
+        assert!(hits("**/b", "x/y/b", exact));
+        assert!(hits("a/**", "a/x/y", exact));
+        assert!(!hits("a/**", "a", exact));
+        assert!(hits("a/***/b", "a/x/y/b", exact));
+        assert!(hits("a/***/b", "a/b", exact));
+        assert!(!hits("a**b", "a/b", exact));
     }
 
     #[test]
     fn many_stars_stay_fast() {
         let pattern = format!("{}b", "*a".repeat(40));
         let text = "a".repeat(400);
-        assert!(!hits(&pattern, &text));
+        assert!(!hits(&pattern, &text, Case::Exact));
+    }
+
+    #[test]
+    fn folding_keeps_gits_member_and_escape_reading() {
+        let folded = Case::Folded;
+        assert!(hits("secret.env", "Secret.ENV", folded));
+        assert!(hits("[q]x", "Qx", folded));
+        assert!(!hits("[Q]x", "Qx", folded));
+        assert!(!hits("\\Secret", "Secret", folded));
+        assert!(hits("[A-Z]x", "qx", folded));
+        assert!(hits("x[[:upper:]]y", "xay", folded));
+        assert!(!hits("x[[:upper:]]y", "xay", Case::Exact));
+    }
+
+    /// The literal fast paths compare as the walk does under folding: a
+    /// plain letter in either case, an escaped one as written.
+    #[test]
+    fn literal_fast_paths_fold_as_the_walk_does() {
+        let folded = Case::Folded;
+        assert!(hits("SECRET", "secret", folded));
+        assert!(hits("Abc*", "abcd", folded));
+        assert!(hits("*.ENV", "x.env", folded));
+        assert!(!hits("\\Ab*", "ab", folded));
+        assert!(!hits("a*\\Q", "aq", folded));
+        assert!(!hits("SECRET", "secret", Case::Exact));
+        assert!(!hits("Abc*", "abcd", Case::Exact));
     }
 
     /// A POSIX name runs to the first `]`; with no `:` right before it,
     /// the `[` is a plain member, as git reads it.
     #[test]
     fn a_posix_name_ends_at_the_first_bracket() {
-        assert!(hits("[[:a]b:]", "ab:]"));
-        assert!(hits("[[:a]b:]", "[b:]"));
-        assert!(!hits("[[:a]b:]", "bb:]"));
-        assert!(hits("a[[:b]x", "a[x"));
-        assert!(hits("a[[:b]x", "a:x"));
-        assert!(hits("a[[:b]x", "abx"));
-        assert!(!hits("a[[:b]x", "acx"));
-        assert!(hits("x[[:]y", "x[y"));
-        assert!(hits("x[[:]y", "x:y"));
-        assert!(!hits("x[[:]y", "x]y"));
-        assert!(!hits("x[[::]]y", "x:y"));
-        assert!(!hits("x[[:a", "x["));
+        let exact = Case::Exact;
+        assert!(hits("[[:a]b:]", "ab:]", exact));
+        assert!(hits("[[:a]b:]", "[b:]", exact));
+        assert!(!hits("[[:a]b:]", "bb:]", exact));
+        assert!(hits("a[[:b]x", "a[x", exact));
+        assert!(hits("a[[:b]x", "a:x", exact));
+        assert!(hits("a[[:b]x", "abx", exact));
+        assert!(!hits("a[[:b]x", "acx", exact));
+        assert!(hits("x[[:]y", "x[y", exact));
+        assert!(hits("x[[:]y", "x:y", exact));
+        assert!(!hits("x[[:]y", "x]y", exact));
+        assert!(!hits("x[[::]]y", "x:y", exact));
+        assert!(!hits("x[[:a", "x[", exact));
     }
 
     /// `?` never matches a `/`, and `**` inside a name is one `*`.
     #[test]
     fn single_wildcards_stay_in_one_name() {
-        assert!(!hits("a?b", "a/b"));
-        assert!(hits("a?b", "axb"));
-        assert!(!hits("a**/b", "ab"));
-        assert!(hits("a**/b", "ax/b"));
-        assert!(!hits("a**/b", "a/x/b"));
+        let exact = Case::Exact;
+        assert!(!hits("a?b", "a/b", exact));
+        assert!(hits("a?b", "axb", exact));
+        assert!(!hits("a**/b", "ab", exact));
+        assert!(hits("a**/b", "ax/b", exact));
+        assert!(!hits("a**/b", "a/x/b", exact));
     }
 
     /// `**` before an escaped `/` crosses directories but needs at least
     /// one, as git reads it.
     #[test]
     fn double_stars_before_an_escaped_slash_cross_directories() {
-        assert!(hits("a/**\\/b", "a/x/b"));
-        assert!(hits("a/**\\/b", "a/x/y/b"));
-        assert!(!hits("a/**\\/b", "a/b"));
-        assert!(hits("**\\/b", "x/y/b"));
-        assert!(!hits("**\\/b", "b"));
+        let exact = Case::Exact;
+        assert!(hits("a/**\\/b", "a/x/b", exact));
+        assert!(hits("a/**\\/b", "a/x/y/b", exact));
+        assert!(!hits("a/**\\/b", "a/b", exact));
+        assert!(hits("**\\/b", "x/y/b", exact));
+        assert!(!hits("**\\/b", "b", exact));
     }
 
     /// git's `[:space:]` is space, tab, newline and carriage return only.
     #[test]
     fn the_space_class_is_gits() {
-        assert!(hits("x[[:space:]]y", "x\ty"));
-        assert!(hits("x[[:space:]]y", "x\ry"));
-        assert!(!hits("x[[:space:]]y", "x\x0by"));
-        assert!(!hits("x[[:space:]]y", "x\x0cy"));
+        let exact = Case::Exact;
+        assert!(hits("x[[:space:]]y", "x\ty", exact));
+        assert!(hits("x[[:space:]]y", "x\ry", exact));
+        assert!(!hits("x[[:space:]]y", "x\x0by", exact));
+        assert!(!hits("x[[:space:]]y", "x\x0cy", exact));
     }
 
     /// A pattern of a million `**/` matches without deep recursion.
@@ -474,8 +559,8 @@ mod tests {
             .spawn(move || {
                 let mut scratch = Scratch::default();
                 (
-                    glob.matches(b"a/zz", &mut scratch),
-                    glob.matches(b"a.txt", &mut scratch),
+                    glob.matches(b"a/zz", Case::Exact, &mut scratch),
+                    glob.matches(b"a.txt", Case::Exact, &mut scratch),
                 )
             })
             .expect("thread")
@@ -495,9 +580,11 @@ mod tests {
         let mut closed = b"[".to_vec();
         closed.extend(b"[:x".repeat(1 << 18));
         closed.extend(b"]y");
-        assert!(
-            Glob::compile(&closed).is_some_and(|glob| glob.matches(b"xy", &mut Scratch::default()))
-        );
+        assert!(Glob::compile(&closed).is_some_and(|glob| glob.matches(
+            b"xy",
+            Case::Exact,
+            &mut Scratch::default()
+        )));
         assert!(start.elapsed() < std::time::Duration::from_secs(5));
     }
 }

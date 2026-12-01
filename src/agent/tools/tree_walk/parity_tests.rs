@@ -38,7 +38,11 @@ const FIXTURE: &[(&str, &str)] = &[
     ("outer/top.rs", "t"),
     ("outer/outer_git.txt", "g"),
     ("outer/outer_ign.txt", "i"),
+    ("outer/repo/.git/HEAD", "ref: refs/heads/main\n"),
+    ("outer/repo/.git/objects/.keep", ""),
+    ("outer/repo/.git/refs/.keep", ""),
     ("outer/repo/.git/info/exclude", "excluded.txt\n"),
+    ("outer/repo/.git/worktrees/wt/HEAD", "ref: refs/heads/wt\n"),
     ("outer/repo/.git/worktrees/wt/commondir", "../..\n"),
     ("outer/repo/.gitignore", "*.log\n!keep.log\nbuild/\n"),
     ("outer/repo/.ignore", "ign.txt\n"),
@@ -65,6 +69,9 @@ const FIXTURE: &[(&str, &str)] = &[
     ("outer/repo/app/z.txt", "z"),
     ("outer/repo/app/ign.txt", "i"),
     ("outer/repo/app/excluded.txt", "e"),
+    ("outer/repo/sub/.git/HEAD", "ref: refs/heads/main\n"),
+    ("outer/repo/sub/.git/objects/.keep", ""),
+    ("outer/repo/sub/.git/refs/.keep", ""),
     ("outer/repo/sub/.git/info/exclude", "subex.txt\n"),
     ("outer/repo/sub/.gitignore", "subgit.txt\n"),
     ("outer/repo/sub/d.rs", "d"),
@@ -342,7 +349,7 @@ pub(super) fn oracle_git() -> std::process::Command {
 /// lists them, and so is a nested repository, which git lists as a
 /// directory and does not enter.
 #[expect(clippy::expect_used, reason = "test helper panics with context")]
-fn git_listed(repo: &Path, global: &Path) -> BTreeSet<String> {
+pub(super) fn git_listed(repo: &Path, global: &Path) -> BTreeSet<String> {
     let output = oracle_git()
         .arg("-c")
         .arg(format!("core.excludesFile={}", global.display()))
@@ -364,7 +371,7 @@ fn git_listed(repo: &Path, global: &Path) -> BTreeSet<String> {
 /// The files the walk with `ignores` lists in `repo`, with the global
 /// excludes file `global`. Read errors are not checked here; the unit
 /// tests pin them.
-fn walk_listed(repo: &Path, global: &Path, ignores: Ignores) -> BTreeSet<String> {
+pub(super) fn walk_listed(repo: &Path, global: &Path, ignores: Ignores) -> BTreeSet<String> {
     set_test_global_excludes(Some(global.to_path_buf()));
     let mut files = BTreeSet::new();
     let options = WalkOptions {
@@ -384,7 +391,7 @@ fn walk_listed(repo: &Path, global: &Path, ignores: Ignores) -> BTreeSet<String>
 /// A fresh git repository at `top/repo`; the global excludes file is
 /// `top/global`, empty until a case writes it.
 #[expect(clippy::expect_used, reason = "test helper panics with context")]
-fn git_repo(top: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
+pub(super) fn git_repo(top: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
     let repo = top.join("repo");
     std::fs::create_dir_all(&repo).expect("repo dir");
     let status = oracle_git()
@@ -1202,12 +1209,22 @@ fn drawn_cases(seed: u64, count: usize) -> Vec<(String, Vec<String>)> {
 /// For drawn patterns and paths, each case a `.gitignore` in its own
 /// directory, the cases where the index walk lists other files than git:
 /// the pattern, the files only git lists and the files only the walk
-/// lists.
+/// lists. With `fold`, the repository sets `core.ignorecase`.
 #[expect(clippy::expect_used, reason = "test helper panics with context")]
-fn drawn_differences(seed: u64) -> Vec<(String, Vec<String>, Vec<String>)> {
+fn drawn_differences(seed: u64, fold: bool) -> Vec<(String, Vec<String>, Vec<String>)> {
     let tmp = tempfile::tempdir().expect("tmp");
     let top = tmp.path().canonicalize().expect("top");
     let (repo, global) = git_repo(&top);
+    let status = oracle_git()
+        .args([
+            "config",
+            "core.ignorecase",
+            if fold { "true" } else { "false" },
+        ])
+        .current_dir(&repo)
+        .status()
+        .expect("git config");
+    assert!(status.success());
     let cases = drawn_cases(seed, 800);
     for (index, (pattern, paths)) in cases.iter().enumerate() {
         let dir = repo.join(format!("c{index}"));
@@ -1222,7 +1239,6 @@ fn drawn_differences(seed: u64) -> Vec<(String, Vec<String>, Vec<String>)> {
     let output = oracle_git()
         .arg("-c")
         .arg(format!("core.excludesFile={}", global.display()))
-        .args(["-c", "core.ignorecase=false"])
         .args(["ls-files", "--others", "--exclude-standard", "-z"])
         .current_dir(&repo)
         .output()
@@ -1286,10 +1302,11 @@ fn drawn_differences(seed: u64) -> Vec<(String, Vec<String>, Vec<String>)> {
 
 /// Patterns and paths drawn from the bytes a matcher reads specially are
 /// listed as git lists them, less what the `ignore` crate's own reader of
-/// the same file hides. The draw is seeded, so a difference names a case
-/// to replay.
+/// the same file hides, with and without case folding. The draw is
+/// seeded, so a difference names a case to replay.
 #[test]
 fn drawn_patterns_list_what_git_and_the_crate_list() {
     let none = Vec::<(String, Vec<String>, Vec<String>)>::new();
-    assert_eq!(drawn_differences(0x5eed_0001), none);
+    assert_eq!(drawn_differences(0x5eed_0001, false), none);
+    assert_eq!(drawn_differences(0x5eed_0002, true), none);
 }

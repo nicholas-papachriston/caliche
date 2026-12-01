@@ -2,11 +2,12 @@
 //!
 //! `.caliche_ignore` is read as the walks read it: as git reads an ignore
 //! file and as the `ignore` crate reads it, a path hidden when either
-//! reading hides it.
+//! reading hides it, with case folding as the repository's git config
+//! says.
 
 use anyhow::Result;
-use caliche::agent::tools::IgnoreFile;
-use std::path::Path;
+use caliche::agent::tools::{IgnoreFile, ignore_fold};
+use std::path::{Path, PathBuf};
 
 /// Check if a file should be ignored based on `.caliche_ignore` patterns.
 ///
@@ -24,7 +25,20 @@ pub fn should_ignore_file(path: &Path, project_root: &Path) -> bool {
         }
     };
     let matcher = IgnoreFile::parse(project_root, &bytes);
-    matcher.decide(path, path.is_dir()) == Some(true)
+    let is_dir = project_root.join(path).is_dir();
+    matcher.decide(path, is_dir, ignore_fold(&fold_dir(path, project_root))) == Some(true)
+}
+
+/// The directory whose repository decides how `path` folds case: the
+/// innermost existing directory above it. The walks check an entry, a
+/// repository's own root among them, with its parent's rules, as git
+/// does. A relative `path` is relative to `project_root`.
+fn fold_dir(path: &Path, project_root: &Path) -> PathBuf {
+    let full = project_root.join(path);
+    full.ancestors()
+        .skip(1)
+        .find(|dir| dir.is_dir())
+        .map_or_else(|| project_root.to_path_buf(), Path::to_path_buf)
 }
 
 /// Load the raw pattern lines from `.caliche_ignore` for display/inspection.
@@ -260,6 +274,11 @@ mod tests {
     /// wrongly.
     #[test]
     fn the_caliche_ignore_file_hides_what_its_references_hide() {
+        if rerun_without_git_config(
+            "core::ignore::tests::the_caliche_ignore_file_hides_what_its_references_hide",
+        ) {
+            return;
+        }
         assert_eq!(differences(), Vec::<Difference>::new());
     }
 
@@ -309,5 +328,212 @@ mod tests {
             ),
             (true, false)
         );
+    }
+
+    /// Letters fold as the walks fold them: as the config of the innermost
+    /// `.git` above the path says, a `.jj` alone not counting, else unset,
+    /// which is no folding. A repository nested below the project root
+    /// folds its own paths.
+    #[test]
+    fn the_reader_folds_case_as_the_walks_do() {
+        if rerun_without_git_config("core::ignore::tests::the_reader_folds_case_as_the_walks_do") {
+            return;
+        }
+        let fold = "[core]\n\tignorecase = true\n";
+        let rule = "SECRET.env\n";
+        let (_a, repo) = tree(&[
+            GIT_DIR[0],
+            GIT_DIR[1],
+            GIT_DIR[2],
+            (".git/config", fold),
+            (".caliche_ignore", rule),
+            ("secret.env", "x"),
+        ]);
+        let (_b, top) = tree(&[
+            GIT_DIR[0],
+            GIT_DIR[1],
+            GIT_DIR[2],
+            (".git/config", fold),
+            ("proj/.jj/x", ""),
+            ("proj/.caliche_ignore", rule),
+            ("proj/secret.env", "x"),
+        ]);
+        let (_c, plain) = tree(&[(".caliche_ignore", rule), ("secret.env", "x")]);
+        let (_d, inner) = tree(&[
+            GIT_DIR[0],
+            GIT_DIR[1],
+            GIT_DIR[2],
+            (".git/config", fold),
+            ("proj/.git/HEAD", GIT_DIR[0].1),
+            ("proj/.git/objects/.keep", ""),
+            ("proj/.git/refs/.keep", ""),
+            ("proj/.git/config", "[core]\n\tignorecase = false\n"),
+            ("proj/.caliche_ignore", rule),
+            ("proj/secret.env", "x"),
+        ]);
+        let (_e, outer) = tree(&[
+            GIT_DIR[0],
+            GIT_DIR[1],
+            GIT_DIR[2],
+            (".git/config", "[core]\n\tignorecase = false\n"),
+            (".caliche_ignore", rule),
+            ("secret.env", "x"),
+            ("vendor/x/.git/HEAD", GIT_DIR[0].1),
+            ("vendor/x/.git/objects/.keep", ""),
+            ("vendor/x/.git/refs/.keep", ""),
+            ("vendor/x/.git/config", fold),
+            ("vendor/x/secret.env", "x"),
+        ]);
+        let proj = top.join("proj");
+        let inner = inner.join("proj");
+        assert_eq!(
+            (
+                should_ignore_file(&repo.join("secret.env"), &repo),
+                should_ignore_file(&proj.join("secret.env"), &proj),
+                should_ignore_file(&plain.join("secret.env"), &plain),
+                should_ignore_file(&inner.join("secret.env"), &inner),
+                should_ignore_file(&outer.join("secret.env"), &outer),
+                should_ignore_file(&outer.join("vendor/x/secret.env"), &outer),
+                should_ignore_file(Path::new("vendor/x/secret.env"), &outer),
+            ),
+            (true, true, false, false, false, true, true)
+        );
+    }
+
+    /// The entries that make `.git` a directory git takes as a git
+    /// directory: a `HEAD`, `objects` and `refs`.
+    const GIT_DIR: [(&str, &str); 3] = [
+        (".git/HEAD", "ref: refs/heads/main\n"),
+        (".git/objects/.keep", ""),
+        (".git/refs/.keep", ""),
+    ];
+
+    /// A repository made by `git init` at `dir`, with `core.ignorecase`
+    /// set to `fold`.
+    fn git_repo(dir: &Path, fold: bool) {
+        std::fs::create_dir_all(dir).expect("repo dir");
+        for args in [
+            vec!["init", "-q"],
+            vec![
+                "config",
+                "core.ignorecase",
+                if fold { "true" } else { "false" },
+            ],
+        ] {
+            let status = oracle_git()
+                .args(&args)
+                .current_dir(dir)
+                .status()
+                .expect("git");
+            assert!(status.success(), "git {args:?}");
+        }
+    }
+
+    /// Whether git ignores `path` below `root`, with `root`'s
+    /// `.gitignore`.
+    fn git_ignores(root: &Path, path: &str) -> bool {
+        let output = oracle_git()
+            .args(["-c", "core.excludesFile=", "check-ignore", "-q", path])
+            .current_dir(root)
+            .output()
+            .expect("git check-ignore");
+        match output.status.code() {
+            Some(0) => true,
+            Some(1) => false,
+            _ => panic!("{output:?}"),
+        }
+    }
+
+    /// The reader folds case by the repository git discovers for a path:
+    /// a `.git` directory that git does not take as a git directory is
+    /// walked past to the repository above, and a nested repository's own
+    /// root is checked with the rules above it, as git checks it. Each row
+    /// is (case, path, git ignores it, the reader ignores it), with the
+    /// same patterns in `.gitignore` and `.caliche_ignore`.
+    #[test]
+    fn the_reader_folds_as_git_discovers_repositories() {
+        if rerun_without_git_config(
+            "core::ignore::tests::the_reader_folds_as_git_discovers_repositories",
+        ) {
+            return;
+        }
+        let tmp = tempfile::tempdir().expect("tmp");
+        let top = tmp.path().canonicalize().expect("top");
+        let stray = top.join("stray");
+        git_repo(&stray, true);
+        std::fs::create_dir_all(stray.join("vendor/x/.git")).expect("stray .git");
+        for (name, content) in [
+            ("vendor/x/.git/stray", "x"),
+            ("vendor/x/secret.env", "x"),
+            ("vendor/x/Exact.env", "x"),
+        ] {
+            std::fs::write(stray.join(name), content).expect("file");
+        }
+        let nested = top.join("nested");
+        git_repo(&nested, true);
+        git_repo(&nested.join("vendor/x"), false);
+        let reverse = top.join("reverse");
+        git_repo(&reverse, false);
+        git_repo(&reverse.join("vendor/x"), true);
+        let cases: [(&str, &Path, &str, &[&str]); 3] = [
+            (
+                "stray",
+                &stray,
+                "SECRET.env\nExact.env\n",
+                &["vendor/x/secret.env", "vendor/x/Exact.env"],
+            ),
+            ("nested-root", &nested, "X/\n", &["vendor/x"]),
+            ("nested-root-reverse", &reverse, "X/\n", &["vendor/x"]),
+        ];
+        let mut rows = Vec::new();
+        for (case, root, rules, paths) in cases {
+            std::fs::write(root.join(".gitignore"), rules).expect(".gitignore");
+            std::fs::write(root.join(".caliche_ignore"), rules).expect(".caliche_ignore");
+            for path in paths {
+                rows.push((
+                    case,
+                    *path,
+                    git_ignores(root, path),
+                    should_ignore_file(&root.join(path), root),
+                    should_ignore_file(Path::new(path), root),
+                ));
+            }
+        }
+        assert_eq!(
+            rows,
+            [
+                ("stray", "vendor/x/secret.env", true, true, true),
+                ("stray", "vendor/x/Exact.env", true, true, true),
+                ("nested-root", "vendor/x", true, true, true),
+                ("nested-root-reverse", "vendor/x", false, false, false),
+            ]
+        );
+    }
+
+    /// Set in the child of [`rerun_without_git_config`].
+    const ISOLATED: &str = "CALICHE_IGNORE_TEST_ISOLATED";
+
+    /// Re-runs `test` in a child test process with git's global and system
+    /// config turned off, so neither git nor the reader's case folding
+    /// depends on a developer's config. True in the parent, which then
+    /// returns.
+    fn rerun_without_git_config(test: &str) -> bool {
+        if std::env::var_os(ISOLATED).is_some() {
+            return false;
+        }
+        let mut command =
+            caliche::policy::program_command(std::env::current_exe().expect("test binary"));
+        let output = caliche::policy::clear_git_config(&mut command)
+            .args(["--exact", test, "--nocapture", "--test-threads=1"])
+            .env(ISOLATED, "1")
+            .output()
+            .expect("re-run test");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        true
     }
 }

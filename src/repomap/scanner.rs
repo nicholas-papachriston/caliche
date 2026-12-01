@@ -56,8 +56,11 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tmp");
         let top = tmp.path().canonicalize().expect("top");
         let repo = top.join("repo");
-        std::fs::create_dir_all(repo.join(".git")).expect("git dir");
+        for dir in ["objects", "refs"] {
+            std::fs::create_dir_all(repo.join(".git").join(dir)).expect("git dir");
+        }
         for (path, text) in [
+            (repo.join(".git/HEAD"), "ref: refs/heads/main\n"),
             (top.join(".gitignore"), "above.rs\n"),
             (repo.join(".caliche_ignore"), "hidden.rs\n"),
             (repo.join("a.rs"), "a"),
