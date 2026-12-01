@@ -1224,7 +1224,7 @@ fn drawn_differences(seed: u64, fold: bool) -> Vec<(String, Vec<String>, Vec<Str
         .current_dir(&repo)
         .status()
         .expect("git config");
-    assert!(status.success());
+    assert!(status.success(), "git config core.ignorecase: {status}");
     let cases = drawn_cases(seed, 800);
     for (index, (pattern, paths)) in cases.iter().enumerate() {
         let dir = repo.join(format!("c{index}"));
