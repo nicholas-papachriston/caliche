@@ -27,6 +27,10 @@ pub enum AdapterTransport {
 
 /// Adapter capability metadata used for routing and policy selection.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "what one adapter supports; each capability is independent"
+)]
 pub struct AdapterCapabilities {
     pub supports_text: bool,
     pub supports_files: bool,

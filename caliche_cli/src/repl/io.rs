@@ -146,46 +146,52 @@ impl ReedlineInput {
     fn drain_pending_stdin_bytes() -> usize {
         use std::io;
         let fd = libc::STDIN_FILENO;
-        // SAFETY: fcntl/read operate on the process stdin file descriptor only.
-        // We temporarily set O_NONBLOCK and restore the original flags before return.
-        unsafe {
-            let original_flags = libc::fcntl(fd, libc::F_GETFL);
-            if original_flags < 0 {
-                return 0;
-            }
+        // SAFETY: F_GETFL takes no pointer and only reads the flags of stdin.
+        let original_flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        if original_flags < 0 {
+            return 0;
+        }
 
-            let mut switched_nonblocking = false;
-            if (original_flags & libc::O_NONBLOCK) == 0
-                && libc::fcntl(fd, libc::F_SETFL, original_flags | libc::O_NONBLOCK) >= 0
-            {
+        // stdin is switched to O_NONBLOCK for the drain and the original
+        // flags are restored before return.
+        let mut switched_nonblocking = false;
+        if (original_flags & libc::O_NONBLOCK) == 0 {
+            // SAFETY: F_SETFL takes no pointer; it sets stdin's flags, which
+            // are restored below.
+            let rc = unsafe { libc::fcntl(fd, libc::F_SETFL, original_flags | libc::O_NONBLOCK) };
+            if rc >= 0 {
                 switched_nonblocking = true;
             }
+        }
 
-            let mut drained = 0usize;
-            let mut buf = [0_u8; 512];
-            loop {
-                let n = libc::read(fd, buf.as_mut_ptr().cast(), buf.len());
-                if n > 0 {
-                    drained += n as usize;
-                    continue;
-                }
-                if n == 0 {
-                    break;
-                }
-                let errno = io::Error::last_os_error()
-                    .raw_os_error()
-                    .unwrap_or_default();
-                if errno == libc::EAGAIN || errno == libc::EWOULDBLOCK {
-                    break;
-                }
+        let mut drained = 0usize;
+        let mut buf = [0_u8; 512];
+        loop {
+            // SAFETY: `buf` is a live local buffer of `buf.len()` bytes, and
+            // read writes at most that many.
+            let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
+            if n > 0 {
+                drained += n.unsigned_abs();
+                continue;
+            }
+            if n == 0 {
                 break;
             }
-
-            if switched_nonblocking {
-                let _ = libc::fcntl(fd, libc::F_SETFL, original_flags);
+            let errno = io::Error::last_os_error()
+                .raw_os_error()
+                .unwrap_or_default();
+            if errno == libc::EAGAIN || errno == libc::EWOULDBLOCK {
+                break;
             }
-            drained
+            break;
         }
+
+        if switched_nonblocking {
+            // SAFETY: F_SETFL takes no pointer; it restores stdin's original
+            // flags.
+            let _ = unsafe { libc::fcntl(fd, libc::F_SETFL, original_flags) };
+        }
+        drained
     }
 
     /// Non-Unix stub: reedline handles buffered stdin natively on Windows, so

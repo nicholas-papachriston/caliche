@@ -707,7 +707,7 @@ fn relevance_search(
     let avg_doc_len: f64 =
         chunks.iter().map(|c| c.lines.len()).sum::<usize>() as f64 / num_docs.max(1) as f64;
 
-    let mut scored_chunks: Vec<(usize, f64, &Chunk)> = chunks
+    let mut scored_chunks: Vec<(usize, f64, &Chunk<'_>)> = chunks
         .iter()
         .enumerate()
         .map(|(idx, chunk)| {

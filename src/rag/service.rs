@@ -917,7 +917,6 @@ impl RagService {
 
     /// Enhanced query with Dripstone-backed dense, hybrid, or full-text retrieval,
     /// plus reranking, metadata filtering, MMR, and temporal decay.
-    #[allow(clippy::too_many_arguments)]
     pub async fn enhanced_query(
         &self,
         query: &str,

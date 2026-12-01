@@ -40,7 +40,7 @@ pub async fn setup_credentials_if_needed(
         configured
             .iter()
             .find(|p| p.name == provider)
-            .map(|p| p.is_configured)
+            .map(|p| p.is_configured())
             .unwrap_or(false)
     } else {
         false

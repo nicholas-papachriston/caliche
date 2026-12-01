@@ -22,8 +22,6 @@ pub async fn resolve_azure_auth_header(auth: &AzureAuth) -> anyhow::Result<Strin
         AzureAuth::ApiKey(key) => Ok(format!("Bearer {key}")),
         #[cfg(feature = "azure-openai")]
         AzureAuth::AzureAD(credential) => {
-            #[allow(unused_imports)]
-            use azure_core::auth::TokenCredential;
             let cred = credential.lock().await;
             let token = cred
                 .get_token(&["https://cognitiveservices.azure.com/.default"])
@@ -35,7 +33,6 @@ pub async fn resolve_azure_auth_header(auth: &AzureAuth) -> anyhow::Result<Strin
         }
         #[cfg(feature = "azure-openai")]
         AzureAuth::ManagedIdentity(credential) => {
-            #[allow(unused_imports)]
             use azure_core::auth::TokenCredential;
             let cred = credential.lock().await;
             let token = cred

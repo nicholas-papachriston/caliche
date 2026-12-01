@@ -90,7 +90,7 @@ impl CronService {
 
                 let (sleep_until_instant, job_id) = match next_run {
                     Some((id, dt)) => {
-                        let secs = (dt - now).num_seconds().max(0) as u64;
+                        let secs = (dt - now).num_seconds().max(0).unsigned_abs();
                         (Instant::now() + Duration::from_secs(secs), Some(id))
                     }
                     None => (Instant::now() + Duration::from_secs(60), None),

@@ -244,6 +244,10 @@ impl TokenBudget {
 
     /// Format as a progress bar
     pub fn format_bar(&self, width: usize) -> String {
+        #[expect(
+            clippy::cast_sign_loss,
+            reason = "usage_percent is never negative, and a float-to-integer `as` saturates"
+        )]
         let filled = ((self.usage_percent() / 100.0) * width as f64) as usize;
         let empty = width.saturating_sub(filled);
 

@@ -1,7 +1,7 @@
 //! CLI handlers for chain operations.
 
 use caliche::agent::service::AgentService;
-use caliche::chains::*;
+use caliche::chains::{Chain, CompositionSequentialChain, LLMChain, MapReduceChain};
 use caliche::prompts::PromptTemplate;
 use serde::Deserialize;
 use std::path::Path;

@@ -76,7 +76,9 @@ impl super::Agent {
             return;
         }
 
-        let warning_threshold = (max_tokens as f32 * CONTEXT_WARNING_THRESHOLD) as usize;
+        let warning_threshold = crate::utils::math::float_to_usize(f64::from(
+            max_tokens as f32 * CONTEXT_WARNING_THRESHOLD,
+        ));
         if current_tokens > warning_threshold {
             tracing::warn!(
                 "Context approaching limit: {} tokens (max: {}). Pruning history.",

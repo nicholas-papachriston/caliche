@@ -160,6 +160,10 @@ impl super::Agent {
 
     /// Legacy context management: compaction guard or plain binary-search pruning.
     /// Extracted so the context-engine path can delegate to it as a fallback.
+    #[expect(
+        clippy::rc_buffer,
+        reason = "copy-on-write conversation history: Arc::make_mut appends in place, where Arc<[Message]> would copy it on every append"
+    )]
     async fn legacy_context_management(
         &self,
         messages: &mut Arc<Vec<Message>>,
@@ -267,6 +271,10 @@ async fn resolve_phase_allowed_tools(
     Ok(current_phase_allowed_tools(phased_enabled, &agent.tool_intelligence).await)
 }
 
+#[expect(
+    clippy::rc_buffer,
+    reason = "the same Arc as a public field or API (CompletionRequest, MessageContent, ConversionCache, OpenAICompatRequest, ToolCallInfo::arguments_json_arc), kept as is"
+)]
 async fn resolve_step_tool_schemas(
     agent: &super::Agent,
     tool_cfg: &ToolCallingConfig,
@@ -293,6 +301,10 @@ async fn resolve_step_tool_schemas(
     filter_schemas_by_phase(ordered, phase_allowed_tools)
 }
 
+#[expect(
+    clippy::rc_buffer,
+    reason = "the same Arc as a public field or API (CompletionRequest, MessageContent, ConversionCache, OpenAICompatRequest, ToolCallInfo::arguments_json_arc), kept as is"
+)]
 fn filter_schemas_by_phase(
     ordered: Arc<Vec<crate::messages::ToolSchema>>,
     phase_allowed_tools: Option<&HashSet<String>>,
@@ -314,6 +326,10 @@ fn filter_schemas_by_phase(
 
 const BUDGET_PRUNING_MESSAGE_THRESHOLD: usize = 10;
 
+#[expect(
+    clippy::rc_buffer,
+    reason = "copy-on-write conversation history: Arc::make_mut appends in place, where Arc<[Message]> would copy it on every append"
+)]
 async fn apply_step_context_budget(
     agent: &super::Agent,
     mut messages: Arc<Vec<Message>>,
@@ -358,6 +374,10 @@ async fn apply_step_context_budget(
     }
 }
 
+#[expect(
+    clippy::rc_buffer,
+    reason = "the same Arc as a public field or API (CompletionRequest, MessageContent, ConversionCache, OpenAICompatRequest, ToolCallInfo::arguments_json_arc), kept as is"
+)]
 fn rewrite_phased_tool_descriptions(
     agent: &super::Agent,
     messages: Arc<Vec<Message>>,
@@ -397,6 +417,10 @@ fn rewrite_phased_tool_descriptions(
     Arc::new(out)
 }
 
+#[expect(
+    clippy::rc_buffer,
+    reason = "the same Arc as a public field or API (CompletionRequest, MessageContent, ConversionCache, OpenAICompatRequest, ToolCallInfo::arguments_json_arc), kept as is"
+)]
 async fn complete_step_llm_call(
     agent: &super::Agent,
     messages: &Arc<Vec<Message>>,
@@ -474,6 +498,10 @@ fn collect_step_tool_calls(
     (tool_calls, recovered_from_text)
 }
 
+#[expect(
+    clippy::rc_buffer,
+    reason = "the same Arc as a public field or API (CompletionRequest, MessageContent, ConversionCache, OpenAICompatRequest, ToolCallInfo::arguments_json_arc), kept as is"
+)]
 fn push_assistant_history(
     history: &mut Vec<Message>,
     use_native: bool,

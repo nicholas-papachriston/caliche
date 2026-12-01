@@ -66,10 +66,17 @@ impl ContextBudget {
         rag_pct: f32,
         tools_pct: f32,
     ) -> Self {
-        let system_tokens = (total_tokens as f32 * system_pct).floor() as usize;
-        let history_tokens = (total_tokens as f32 * history_pct).floor() as usize;
-        let rag_tokens = (total_tokens as f32 * rag_pct).floor() as usize;
-        let tools_tokens = (total_tokens as f32 * tools_pct).floor() as usize;
+        let system_tokens = crate::utils::math::float_to_usize(f64::from(
+            (total_tokens as f32 * system_pct).floor(),
+        ));
+        let history_tokens = crate::utils::math::float_to_usize(f64::from(
+            (total_tokens as f32 * history_pct).floor(),
+        ));
+        let rag_tokens =
+            crate::utils::math::float_to_usize(f64::from((total_tokens as f32 * rag_pct).floor()));
+        let tools_tokens = crate::utils::math::float_to_usize(f64::from(
+            (total_tokens as f32 * tools_pct).floor(),
+        ));
         let allocated = system_tokens + history_tokens + rag_tokens + tools_tokens;
         let remaining_tokens = total_tokens.saturating_sub(allocated);
 
@@ -104,8 +111,12 @@ impl ContextBudget {
             QueryComplexity::VeryComplex => (0.2, 0.7),
         };
 
-        let history_extra = (available as f32 * history_multiplier).floor() as usize;
-        let rag_extra = (available as f32 * rag_multiplier).floor() as usize;
+        let history_extra = crate::utils::math::float_to_usize(f64::from(
+            (available as f32 * history_multiplier).floor(),
+        ));
+        let rag_extra = crate::utils::math::float_to_usize(f64::from(
+            (available as f32 * rag_multiplier).floor(),
+        ));
 
         let system_tokens = min_system;
         let history_tokens = min_history + history_extra;
