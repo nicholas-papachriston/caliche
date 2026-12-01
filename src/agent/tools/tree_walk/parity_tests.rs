@@ -38,7 +38,11 @@ const FIXTURE: &[(&str, &str)] = &[
     ("outer/top.rs", "t"),
     ("outer/outer_git.txt", "g"),
     ("outer/outer_ign.txt", "i"),
+    ("outer/repo/.git/HEAD", "ref: refs/heads/main\n"),
+    ("outer/repo/.git/objects/.keep", ""),
+    ("outer/repo/.git/refs/.keep", ""),
     ("outer/repo/.git/info/exclude", "excluded.txt\n"),
+    ("outer/repo/.git/worktrees/wt/HEAD", "ref: refs/heads/wt\n"),
     ("outer/repo/.git/worktrees/wt/commondir", "../..\n"),
     ("outer/repo/.gitignore", "*.log\n!keep.log\nbuild/\n"),
     ("outer/repo/.ignore", "ign.txt\n"),
@@ -65,6 +69,9 @@ const FIXTURE: &[(&str, &str)] = &[
     ("outer/repo/app/z.txt", "z"),
     ("outer/repo/app/ign.txt", "i"),
     ("outer/repo/app/excluded.txt", "e"),
+    ("outer/repo/sub/.git/HEAD", "ref: refs/heads/main\n"),
+    ("outer/repo/sub/.git/objects/.keep", ""),
+    ("outer/repo/sub/.git/refs/.keep", ""),
     ("outer/repo/sub/.git/info/exclude", "subex.txt\n"),
     ("outer/repo/sub/.gitignore", "subgit.txt\n"),
     ("outer/repo/sub/d.rs", "d"),
@@ -339,7 +346,7 @@ pub(super) fn oracle_git() -> std::process::Command {
 /// lists them, and so is a nested repository, which git lists as a
 /// directory and does not enter.
 #[expect(clippy::expect_used, reason = "test helper panics with context")]
-fn git_listed(repo: &Path, global: &Path) -> BTreeSet<String> {
+pub(super) fn git_listed(repo: &Path, global: &Path) -> BTreeSet<String> {
     let output = oracle_git()
         .arg("-c")
         .arg(format!("core.excludesFile={}", global.display()))
@@ -361,7 +368,7 @@ fn git_listed(repo: &Path, global: &Path) -> BTreeSet<String> {
 /// The files the walk with `ignores` lists in `repo`, with the global
 /// excludes file `global`. Read errors are not checked here; the unit
 /// tests pin them.
-fn walk_listed(repo: &Path, global: &Path, ignores: Ignores) -> BTreeSet<String> {
+pub(super) fn walk_listed(repo: &Path, global: &Path, ignores: Ignores) -> BTreeSet<String> {
     set_test_global_excludes(Some(global.to_path_buf()));
     let mut files = BTreeSet::new();
     let options = WalkOptions {
@@ -381,7 +388,7 @@ fn walk_listed(repo: &Path, global: &Path, ignores: Ignores) -> BTreeSet<String>
 /// A fresh git repository at `top/repo`; the global excludes file is
 /// `top/global`, empty until a case writes it.
 #[expect(clippy::expect_used, reason = "test helper panics with context")]
-fn git_repo(top: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
+pub(super) fn git_repo(top: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
     let repo = top.join("repo");
     std::fs::create_dir_all(&repo).expect("repo dir");
     let status = oracle_git()

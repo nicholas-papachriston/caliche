@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 
 use super::case_fold_tests::{CONFIGS, PATTERNS, UNKNOWN};
 use super::parity_tests::{ENCODINGS, LAYERED, SYNTAX};
+use super::root_tests::{ROOTS, WORKSPACES};
 
 const BLANK: &str = "gitignore(5) PATTERN FORMAT: a blank line matches no file.";
 const BOM: &str = "gitignore(5) does not cover a byte order mark; the git oracle skips a UTF-8 one at the start of the file.";
@@ -58,7 +59,12 @@ const CFG_QUOTED: &str =
     "git-config(1) CONFIGURATION FILE, Syntax: a value may be quoted, and the quotes are removed.";
 const CFG_WT_V0: &str = "git-config(1) FILES names config.worktree only with extensions.worktreeConfig and does not cover repositoryformatversion 0; the git run decides, and it reads the file.";
 const CFG_WT_INCLUDE: &str = "git-config(1) does not say whether extensions.worktreeConfig may come from an included file; git reads the extension only from the repository's own config when it checks the repository format, so an included value does not enable config.worktree. The git run decides.";
+const CFG_DISCOVERY: &str = "git-config(1) FILES names the config of the repository git runs in, and git(1) GIT_DIR describes discovery: git walks past a .git directory that is not a git directory (with a HEAD, objects and refs), so the repository above is the one git runs in. The git run decides.";
 const CFG_PREFIX: &str = "git-config(1) Includes: a path that starts with %(prefix)/ is relative to the prefix git was installed under. The walks do not know that prefix, so they cannot tell whether git folds case, and they lean toward hiding as CFG_UNKNOWN says; the git run here reads no file there.";
+const ROOT_DISCOVERY: &str = "gitignore(5) DESCRIPTION reads the .gitignore files and $GIT_DIR/info/exclude of the repository git runs in, and git(1) GIT_DIR describes discovery: git walks past a .git that is not a git directory (with a HEAD, objects and refs) or that names none, so the rules of the repository above apply below it. The git run decides.";
+const ROOT_JJ: &str = "git(1) GIT_DIR: discovery looks for .git only, so to git a .jj directory is a plain directory, and the rules of the repository above apply below it. The git run decides.";
+const ROOT_JJ_ALONE: &str = "gitignore(5) covers a repository only, and git refuses to list a directory outside one. A .jj workspace keeps its .gitignore files, and the walks apply the git rules there as in a repository, so they hide more than git's rules alone would; the git run here lists nothing.";
+const ROOT_PLAIN: &str = "gitignore(5) covers a repository only, and git refuses to list a directory outside one; with no .git or .jj there, the walks apply no git rules.";
 const CFG_UNKNOWN: &str = "git-config(1) does not say what a reader that cannot tell the value should do; when it cannot, a pattern hides what it matches with or without folding, and a negation un-hides only what it matches both ways.";
 const SLASH: &str = "gitignore(5) PATTERN FORMAT: a slash at the start or in the middle makes the pattern relative to the directory of its ignore file; otherwise it matches at any level.";
 const SOURCES: &str = "gitignore(5) DESCRIPTION: sources by precedence, highest first: .gitignore files, where a deeper file overrides a higher one, then $GIT_DIR/info/exclude, then core.excludesFile; within one source the last matching pattern decides.";
@@ -68,7 +74,7 @@ const TRAIL: &str =
 const TRAIL_SLASH: &str = "gitignore(5) PATTERN FORMAT: a trailing slash matches only a directory.";
 
 /// Every case as (table, case, rule).
-const RULES: [(&str, &str, &str); 247] = [
+const RULES: [(&str, &str, &str); 254] = [
     ("encodings", "bom", BOM),
     ("encodings", "bom-brace", BOM),
     ("encodings", "bad-after", BYTES),
@@ -306,6 +312,8 @@ const RULES: [(&str, &str, &str); 247] = [
     ("config", "linked-include-if-ext-false", CFG_WT_INCLUDE),
     ("config", "linked-include-if-ext-true", CFG_WT_INCLUDE),
     ("config", "include-prefix", CFG_PREFIX),
+    ("config", "stray-git-outer-true", CFG_DISCOVERY),
+    ("config", "stray-git-config-false", CFG_DISCOVERY),
     ("config", "plain-unset", CFG_PLAIN),
     ("config", "plain-global-true", CFG_PLAIN),
     ("unknown", "bad-value", CFG_UNKNOWN),
@@ -316,6 +324,11 @@ const RULES: [(&str, &str, &str); 247] = [
     ("unknown", "include-if-onbranch", CFG_UNKNOWN),
     ("unknown", "include-if-hasconfig", CFG_UNKNOWN),
     ("unknown", "include-unreadable", CFG_UNKNOWN),
+    ("roots", "stray-git-dir", ROOT_DISCOVERY),
+    ("roots", "invalid-gitfile", ROOT_DISCOVERY),
+    ("roots", "tracked-jj-dir", ROOT_JJ),
+    ("workspaces", "jj-workspace", ROOT_JJ_ALONE),
+    ("workspaces", "plain-dir", ROOT_PLAIN),
 ];
 
 /// Every case in the matrix, as (table, case).
@@ -327,6 +340,8 @@ fn cases() -> BTreeSet<(&'static str, &'static str)> {
     all.extend(PATTERNS.iter().map(|case| ("fold", case.0)));
     all.extend(CONFIGS.iter().map(|case| ("config", case.0)));
     all.extend(UNKNOWN.iter().map(|case| ("unknown", case.0)));
+    all.extend(ROOTS.iter().map(|case| ("roots", case.0)));
+    all.extend(WORKSPACES.iter().map(|case| ("workspaces", case.0)));
     all
 }
 
