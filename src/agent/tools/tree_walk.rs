@@ -367,7 +367,7 @@ impl Vcs {
         };
         let git = entry(".git", git);
         let dirs = match &git {
-            Some((path, Some(EntryKind::Dir))) => Some((path.clone(), path.clone())),
+            Some((path, Some(EntryKind::Dir))) => git_dirs(path.clone()),
             Some((path, Some(_))) => gitfile_dirs(dir, path),
             Some((_, None)) | None => None,
         }
@@ -530,6 +530,15 @@ fn test_global_config() -> Option<PathBuf> {
 
 /// The canonical git directory a `.git` file in `dir` points to, and the
 /// canonical common git directory it uses.
+fn gitfile_dirs(dir: &Path, dot_git: &Path) -> Option<(PathBuf, PathBuf)> {
+    git_dirs(dir.join(crate::policy::gitfile_path(&read_head(dot_git)?)?))
+}
+
+/// The git directory `git_dir` and its common directory, which its
+/// `commondir` names (relative to it) or which is `git_dir` itself, both
+/// resolved. git reads the config and `info/exclude` from the common
+/// directory, whether `git_dir` is a `.git` directory or named by a
+/// gitfile. `None` when either does not resolve.
 #[cfg_attr(
     tool_file_lint,
     expect(
@@ -537,8 +546,7 @@ fn test_global_config() -> Option<PathBuf> {
         reason = "a git directory pointer, resolved as git resolves it; it only locates info/exclude, read with no link followed"
     )
 )]
-fn gitfile_dirs(dir: &Path, dot_git: &Path) -> Option<(PathBuf, PathBuf)> {
-    let git_dir = dir.join(crate::policy::gitfile_path(&read_head(dot_git)?)?);
+fn git_dirs(git_dir: PathBuf) -> Option<(PathBuf, PathBuf)> {
     let common = match read_head(&git_dir.join("commondir")) {
         Some(text) => git_dir.join(crate::policy::common_dir_path(&text)),
         None => git_dir.clone(),
