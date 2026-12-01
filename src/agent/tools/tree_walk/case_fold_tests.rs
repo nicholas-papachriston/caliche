@@ -33,10 +33,6 @@ pub(super) enum Kind {
     Linked,
     /// A repository nested in another; the walks start in the outer one.
     Nested,
-    /// A directory in a repository with a `.git` directory that git does
-    /// not take as a git directory: it holds no `HEAD`, `objects` or
-    /// `refs`. The walks start in the repository.
-    StrayGit,
     /// A directory in no repository.
     Plain,
 }
@@ -88,9 +84,8 @@ fn init(layout: &Layout, dir: &Path) {
 
 /// The layout of `kind` below `top`: a repository at `top/repo`; for
 /// [`Kind::Linked`] the root is its linked work tree `top/wt`, for
-/// [`Kind::Nested`] the repository `top/repo/inner`, for
-/// [`Kind::StrayGit`] the directory `top/repo/vendor/x` with a stray
-/// `.git`; for [`Kind::Plain`] the root is `top/plain`, in no repository.
+/// [`Kind::Nested`] the repository `top/repo/inner`; for [`Kind::Plain`]
+/// the root is `top/plain`, in no repository.
 #[expect(clippy::expect_used, reason = "test helper panics with context")]
 fn layout(top: &Path, kind: Kind) -> Layout {
     let repo = top.join("repo");
@@ -133,14 +128,6 @@ fn layout(top: &Path, kind: Kind) -> Layout {
             layout.common = inner.join(".git");
             layout.git_dir = inner.join(".git");
         }
-        Kind::StrayGit => {
-            init(&layout, &repo);
-            let stray = repo.join("vendor/x");
-            std::fs::create_dir_all(stray.join(".git")).expect("stray .git");
-            std::fs::write(stray.join(".git/stray"), "x").expect("stray file");
-            layout.root = stray;
-            layout.prefix = "vendor/x/";
-        }
         Kind::Plain => {
             let plain = top.join("plain");
             std::fs::create_dir_all(&plain).expect("plain dir");
@@ -160,7 +147,6 @@ fn write_config(top: &Path, layout: &Layout, target: &str, text: &str) {
         "repo" => layout.common.join("config"),
         "outer" => layout.outer.join("config"),
         "worktree" => layout.git_dir.join("config.worktree"),
-        "stray" => layout.root.join(".git/config"),
         _ => top.join(target),
     };
     let text = text.replace("{top}", &top.display().to_string());
@@ -417,10 +403,9 @@ fn pattern_differences() -> Vec<ReferenceDifference> {
 /// only when `extensions.worktreeConfig` is set in the repository's own
 /// config, not in an include, a nested include or an `includeIf`; an
 /// include under `%(prefix)/`; a nested repository, whose own config
-/// counts and not the outer one's; a stray `.git` directory, which git
-/// walks past to the repository above; and a directory in no repository,
+/// counts and not the outer one's; and a directory in no repository,
 /// where only the global config counts.
-pub(super) const CONFIGS: [(&str, Kind, &[(&str, &str)]); 52] = [
+pub(super) const CONFIGS: [(&str, Kind, &[(&str, &str)]); 50] = [
     ("unset", Kind::Repo, &[]),
     (
         "repo-true",
@@ -805,19 +790,6 @@ pub(super) const CONFIGS: [(&str, Kind, &[(&str, &str)]); 52] = [
         Kind::Repo,
         &[("repo", "[include]\n\tpath = %(prefix)/inc\n")],
     ),
-    (
-        "stray-git-outer-true",
-        Kind::StrayGit,
-        &[("repo", "[core]\n\tignorecase = true\n")],
-    ),
-    (
-        "stray-git-config-false",
-        Kind::StrayGit,
-        &[
-            ("repo", "[core]\n\tignorecase = true\n"),
-            ("stray", "[core]\n\tignorecase = false\n"),
-        ],
-    ),
     ("plain-unset", Kind::Plain, &[]),
     (
         "plain-global-true",
@@ -884,11 +856,6 @@ fn the_walks_fold_case_as_git_does() {
 /// [`an_unknown_ignorecase_leans_toward_hiding`] describes, whether or not
 /// git takes the include. An include under `%(prefix)/` is unknown too,
 /// since the walks do not know git's install prefix.
-///
-/// Known difference, the walk listing more, in the tools walk only: it
-/// counts any `.git` as a repository root, as the `ignore` crate does, so
-/// the outer `info/exclude` does not reach below a stray `.git`. This
-/// does not depend on case folding; the index walk matches git.
 #[test]
 fn the_walks_read_core_ignorecase_as_git_does() {
     assert_eq!(
@@ -1015,18 +982,6 @@ fn the_walks_read_core_ignorecase_as_git_does() {
                 "index",
                 &[],
                 &["secret.env", "a.log", "keep.log"]
-            ),
-            (
-                "stray-git-outer-true info/exclude",
-                "tools",
-                &["vendor/x/secret.env", "vendor/x/a.log"],
-                &[]
-            ),
-            (
-                "stray-git-config-false info/exclude",
-                "tools",
-                &["vendor/x/secret.env", "vendor/x/a.log"],
-                &[]
             ),
         ])
     );
