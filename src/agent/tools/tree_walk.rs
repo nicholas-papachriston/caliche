@@ -66,8 +66,9 @@ pub enum Ignores {
     /// No ignore rules.
     Off,
     /// The rules the search and listing tools apply: the git sources count
-    /// only inside a repository and stop at the nearest repository root
-    /// going up, as in git (`require_git`); `.caliche_ignore` is not read.
+    /// only inside a repository (`require_git`) and stop at the nearest
+    /// git repository root going up, a `.git` git takes as one, as in git;
+    /// `.caliche_ignore` is not read.
     Tools,
     /// The rules the repository map applies: those of [`Ignores::Tools`]
     /// and `.caliche_ignore`.
@@ -327,11 +328,20 @@ fn kind_of(path: &Path) -> Option<EntryKind> {
 
 /// What a directory's `.git` and `.jj` entries make it.
 struct Vcs {
-    /// It is a repository root: its `.git` or `.jj` exists after a link is
-    /// followed, of any type, as the `ignore` crate counts one.
+    /// It is a git repository root as git discovers one: its `.git` is a
+    /// git directory, or a gitfile that names one. git walks past a `.git`
+    /// directory that is not a git directory, so the rules above it still
+    /// count.
+    is_git_root: bool,
+    /// The git sources count here and below: a `.git` or `.jj` entry
+    /// exists after a link is followed, of any type, as the `ignore` crate
+    /// counts a repository. Only a git root stops the rules above it. A
+    /// jj workspace with no git repository keeps its `.gitignore` files
+    /// this way, so the walks hide more there than git, which refuses to
+    /// list it.
     is_repo: bool,
     /// The git directory whose `info/exclude` applies here: the common
-    /// git dir.
+    /// git dir of a git root.
     git_dir: Option<PathBuf>,
     /// The case folding of the git repository rooted here, from its
     /// config, chosen by git's discovery rule. `None` with no `.git`, a
@@ -348,7 +358,8 @@ impl Vcs {
     /// A link is followed as git follows it. Any entry that exists after
     /// that makes a repository; a dangling link makes none. A `.git`
     /// directory is the git directory, and a `.git` regular file points to
-    /// one; a FIFO or a device names no git directory.
+    /// one; a FIFO or a device names no git directory. A `.git` makes a git
+    /// root only when git takes the git directory it names as one.
     fn of(dir: &Path, git: Option<EntryKind>, jj: Option<EntryKind>) -> Self {
         let entry = |name: &str, kind: Option<EntryKind>| match kind? {
             EntryKind::Other => follow_link(&dir.join(name)),
@@ -359,20 +370,19 @@ impl Vcs {
             Some((path, Some(EntryKind::Dir))) => Some((path.clone(), path.clone())),
             Some((path, Some(_))) => gitfile_dirs(dir, path),
             Some((_, None)) | None => None,
-        };
+        }
+        .filter(|(git_dir, _)| crate::policy::is_git_dir(git_dir));
         let fold = git.as_ref().and_then(|(_, kind)| match (kind, &dirs) {
+            (_, Some((git_dir, common))) => Some(git_config::repo_fold(common, git_dir)),
             // git walks past a `.git` directory that is not a git
             // directory, so the repository above decides the fold.
-            (Some(EntryKind::Dir), Some((git_dir, common))) => {
-                crate::policy::is_git_dir(git_dir).then(|| git_config::repo_fold(common, git_dir))
-            }
+            (Some(EntryKind::Dir), None) => None,
             // git stops at a gitfile that names no git directory.
-            (_, Some((git_dir, common))) if crate::policy::is_git_dir(git_dir) => {
-                Some(git_config::repo_fold(common, git_dir))
-            }
             _ => Some(Fold::Unknown),
         });
+        let is_git_root = dirs.is_some();
         Self {
+            is_git_root,
             is_repo: git.is_some() || entry(".jj", jj).is_some(),
             fold,
             git_dir: dirs.map(|(_, common)| common),
@@ -413,9 +423,12 @@ struct DirIgnores {
     exclude: Option<IgnoreFile>,
     /// The case folding of a git repository rooted at this directory.
     fold: Option<Fold>,
-    /// This directory is a repository root, counted only for
-    /// [`Ignores::Tools`].
+    /// This directory is a git repository root, where the git sources of
+    /// the directories above stop counting; only with `require_git`.
     has_git: bool,
+    /// The git sources count at this directory and below: it has a `.git`
+    /// or `.jj` entry; only with `require_git`.
+    has_repo: bool,
 }
 
 /// Read the ignore rules of `dir`. `listed` says which ignore file names to
@@ -444,7 +457,8 @@ fn dir_ignores(
         git,
         exclude,
         fold: vcs.fold,
-        has_git: rules.require_git() && vcs.is_repo,
+        has_git: rules.require_git() && vcs.is_git_root,
+        has_repo: rules.require_git() && vcs.is_repo,
     }
 }
 
@@ -582,7 +596,8 @@ fn read_ignore(root: &Path, file: &Path, errors: &mut Vec<String>) -> Option<Ign
 /// first source with a match wins, in the order `.caliche_ignore`,
 /// `.ignore`, `.gitignore`, `info/exclude`, global excludes; within a
 /// source, the deepest directory wins. With `require_git`, the git sources
-/// count only inside a repository and only up to its root. Patterns fold
+/// count only inside a repository and only up to the nearest git
+/// repository root, as git discovers one. Patterns fold
 /// case as the config of the innermost git repository holding `path`
 /// says, else as `plain_fold`.
 fn is_ignored(
@@ -594,7 +609,7 @@ fn is_ignored(
 ) -> bool {
     let fold = innermost_fold(stack.iter().rev().map(|dir| dir.fold), || plain_fold);
     let decide = |matcher: Option<&IgnoreFile>| matcher?.decide(path, is_dir, fold);
-    let any_git = !require_git || stack.iter().any(|dir| dir.has_git);
+    let any_git = !require_git || stack.iter().any(|dir| dir.has_repo);
     let mut found: [Option<bool>; 4] = [None; 4];
     let mut saw_git = false;
     for dir in stack.iter().rev() {
@@ -629,7 +644,10 @@ fn is_ignored(
 pub(crate) fn tool_rules_fixture(top: &Path) -> PathBuf {
     let top = top.canonicalize().expect("top");
     let repo = top.join("repo");
-    std::fs::create_dir_all(repo.join(".git")).expect("git dir");
+    for dir in ["objects", "refs"] {
+        std::fs::create_dir_all(repo.join(".git").join(dir)).expect("git dir");
+    }
+    std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").expect("git head");
     std::fs::write(top.join(".gitignore"), "above.rs\n").expect("outer ignore");
     std::fs::write(repo.join(".caliche_ignore"), "hidden.rs\n").expect("caliche ignore");
     for name in ["a.rs", "above.rs", "hidden.rs"] {
@@ -641,6 +659,16 @@ pub(crate) fn tool_rules_fixture(top: &Path) -> PathBuf {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    /// Make `dir/.git` a git directory git accepts: a `HEAD`, `objects`
+    /// and `refs`.
+    #[expect(clippy::expect_used, reason = "test helper panics with context")]
+    fn git_dir_at(dir: &Path) {
+        for sub in ["objects", "refs"] {
+            std::fs::create_dir_all(dir.join(".git").join(sub)).expect("git dir");
+        }
+        std::fs::write(dir.join(".git/HEAD"), "ref: refs/heads/main\n").expect("git head");
+    }
 
     fn walk_names(root: &Path, options: WalkOptions) -> Vec<String> {
         let mut names = Vec::new();
@@ -778,6 +806,7 @@ mod tests {
             let repo = top.join(format!("r{index}"));
             write_all(&repo, &files);
             std::fs::create_dir_all(repo.join(".git/info")).expect("git dir");
+            git_dir_at(&repo);
             let global = repo.join(".git/global");
             let file = match source {
                 "global" => global.clone(),
@@ -808,6 +837,7 @@ mod tests {
                 ("ok.rs", "o"),
             ],
         );
+        git_dir_at(&root);
 
         assert_eq!(walk_names(&root, WalkOptions::default()), vec!["ok.rs"]);
     }
@@ -826,6 +856,7 @@ mod tests {
                 ("app/ok.rs", "o"),
             ],
         );
+        git_dir_at(&repo);
 
         assert_eq!(
             walk_names(&repo.join("app"), WalkOptions::default()),
@@ -843,6 +874,7 @@ mod tests {
             &[
                 ("main/.git/info/exclude", "secret.env\n"),
                 ("main/.git/worktrees/wt/commondir", "../..\n"),
+                ("main/.git/worktrees/wt/HEAD", "ref: refs/heads/wt\n"),
                 ("wt/secret.env", "s"),
                 ("wt/ok.rs", "o"),
             ],
@@ -853,6 +885,7 @@ mod tests {
             format!("gitdir: {}\n", gitdir.display()),
         )
         .expect("gitfile");
+        git_dir_at(&top.join("main"));
 
         assert_eq!(
             walk_names(&top.join("wt"), WalkOptions::default()),
@@ -866,7 +899,7 @@ mod tests {
     fn git_ignore_files_above_the_repo_root_apply_only_to_the_index_walk() {
         let tmp = tempfile::tempdir().expect("tmp");
         let top = tmp.path().canonicalize().expect("top");
-        std::fs::create_dir_all(top.join("repo/.git")).expect("git dir");
+        git_dir_at(&top.join("repo"));
         write_all(
             &top,
             &[
@@ -974,6 +1007,9 @@ mod tests {
             &top,
             &[
                 ("global", "*.secret\n"),
+                ("store/HEAD", "ref: refs/heads/main\n"),
+                ("store/objects/.keep", ""),
+                ("store/refs/.keep", ""),
                 ("store/info/exclude", "ex.txt\n"),
                 ("repo/.gitignore", "gi.txt\n"),
                 ("repo/a.rs", "a"),
@@ -1017,10 +1053,10 @@ mod tests {
         assert_eq!(walk_files(&repo, Ignores::Tools), vec!["d/ok.rs"]);
     }
 
-    /// A `.git` or `.jj` of any kind makes a repository, as git and the old
-    /// walker count one: a FIFO, a link to a device, or a `.git` file that
-    /// points at one. The repository's `.gitignore` then applies, both at
-    /// the walk root and above it, and the walk reports no error.
+    /// A `.git` or `.jj` of any kind makes the git rules count, as the old
+    /// walker counted one: a FIFO, a link to a device, or a `.git` file
+    /// that points at one. The `.gitignore` there then applies, both at the
+    /// walk root and above it, and the walk reports no error.
     #[test]
     fn a_vcs_entry_of_any_kind_makes_a_repository() {
         let tmp = tempfile::tempdir().expect("tmp");
@@ -1365,3 +1401,6 @@ mod case_fold_tests;
 
 #[cfg(all(test, unix))]
 mod rule_tests;
+
+#[cfg(all(test, unix))]
+mod root_tests;
