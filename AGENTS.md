@@ -224,7 +224,7 @@ cd caliche_js && bun test
 
 Latency and throughput bounds do not belong in merge-gate tests. Mark them `#[ignore = "wall-clock bound; run with ./caliche rust bench"]`, add them to `./caliche rust bench`, and record the numbers in [BENCHMARKS.md](BENCHMARKS.md).
 
-The merge gate runs with no network. A test that downloads data is marked `#[ignore = "downloads <what>; run with ./caliche rust dataset-tests"]` and added to `./caliche rust dataset-tests`.
+The Rust test stages of the merge gate need no network beyond a loopback test server; dependencies come from the local Cargo cache. The Python stage (`uv`) and the Linux lane (Docker) may fetch packages. A test that downloads data is marked `#[ignore = "downloads <what>; run with ./caliche rust dataset-tests"]` and added to `./caliche rust dataset-tests`.
 
 - Tests are in `tests/` (workspace integration tests), in each crate's `tests/` folder, and in inline `#[cfg(test)]` modules.
 - Use `#[tokio::test]` for async Rust tests, and `serial_test` where tests cannot run in parallel.
