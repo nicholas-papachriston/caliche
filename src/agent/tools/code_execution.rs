@@ -1,3 +1,4 @@
+#[cfg(feature = "sandbox")]
 use crate::agent::tools::common::params;
 use crate::agent::tools::{Tool, ToolMeta, ToolResult};
 #[cfg(feature = "sandbox")]

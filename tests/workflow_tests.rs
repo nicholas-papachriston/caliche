@@ -63,6 +63,19 @@ async fn built_system_prompt(builder: AgentBuilder) -> anyhow::Result<String> {
         .ok_or_else(|| anyhow::anyhow!("the built agent has no system prompt"))
 }
 
+/// Builds `builder` with its configured provider and a placeholder API key,
+/// as a caller with credentials would.
+async fn built_with_test_key(builder: AgentBuilder) -> anyhow::Result<caliche::AgentService> {
+    builder
+        .credential_provider(std::sync::Arc::new(
+            caliche::traits::credentials::StaticCredentialProvider::new(
+                caliche::traits::credentials::Credentials::ApiKey("test-key".to_string()),
+            ),
+        ))
+        .build()
+        .await
+}
+
 /// The first line of `templates/rag_agent.yaml`'s system prompt, with the
 /// `collection_name` variable at its default.
 const RAG_PROMPT_START: &str =
@@ -237,14 +250,10 @@ async fn test_template_search_workflow() {
 async fn test_template_variable_workflow() {
     let loader = TemplateLoader::new();
 
-    let mut template = loader
+    let template = loader
         .load_template("templates/customer_support.yaml")
         .await
         .expect("Failed to load the customer support template");
-    // This test covers variables only. The template's entity memory needs an
-    // embedding provider, and its OpenAI provider has none, so the agent
-    // would not build with it.
-    template.config.memory = None;
     let mut values = std::collections::HashMap::new();
     values.insert(
         "company_name".to_string(),
@@ -261,9 +270,12 @@ async fn test_template_variable_workflow() {
         .expect("Failed to instantiate with variables");
 
     // The given values and the default for supported_languages are filled in.
-    let prompt = built_system_prompt(builder)
+    let prompt = built_with_test_key(builder)
         .await
-        .expect("a mock-provider agent builds without credentials");
+        .expect("the template builds with its entity memory")
+        .snapshot_settings()
+        .system_prompt
+        .expect("the built agent has a system prompt");
     assert_eq!(
         prompt.lines().next(),
         Some(
@@ -353,4 +365,70 @@ async fn test_registry_tags_workflow() {
         // Should find templates with that tag
         let _ = results.len(); // Verify function works
     }
+}
+
+/// A value for each required string variable of `template`.
+fn required_values(
+    template: &caliche::templates::AgentTemplate,
+) -> std::collections::HashMap<String, serde_json::Value> {
+    let Some(variables) = &template.variables else {
+        return std::collections::HashMap::new();
+    };
+    variables
+        .variables
+        .iter()
+        .filter(|(_, definition)| {
+            matches!(
+                definition,
+                VariableDefinition::String {
+                    required: Some(true),
+                    ..
+                }
+            )
+        })
+        .map(|(name, _)| (name.clone(), json!("Test")))
+        .collect()
+}
+
+#[tokio::test]
+async fn every_bundled_template_builds_an_agent() {
+    let mut registry = TemplateRegistry::new();
+    registry.add_template_dir("templates");
+    registry
+        .load_templates()
+        .await
+        .expect("Failed to load templates");
+    let templates = registry.list();
+    assert_eq!(templates.len(), 31, "the bundled templates");
+
+    let mut with_sql_tools = Vec::new();
+    let mut failures = Vec::new();
+    for template in templates {
+        let mut template = (*template).clone();
+        // SQL tools connect to a live Postgres and index its schema through
+        // the embedding provider while the agent builds, so this offline
+        // test builds the rest of such a template without them.
+        if template.config.sql_tools.take().is_some() {
+            with_sql_tools.push(template.id());
+        }
+        let builder = template
+            .instantiate_with_variables(Some(required_values(&template)))
+            .await
+            .expect("each bundled template instantiates");
+        if let Err(err) = built_with_test_key(builder).await {
+            failures.push(format!("{}: {err:#}", template.id()));
+        }
+    }
+    with_sql_tools.sort();
+    assert_eq!(
+        with_sql_tools,
+        ["data_analyst_enhanced:2.0.0", "sql_query_agent:2.0.0"],
+        "the templates built without their SQL tools"
+    );
+    failures.sort();
+    assert_eq!(
+        failures,
+        Vec::<String>::new(),
+        "templates that fail to build"
+    );
 }

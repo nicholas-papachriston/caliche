@@ -377,6 +377,18 @@ impl ToolRegistryBuilder {
             .or_else(|| Some(Arc::new(crate::lsp::LspManager::default())))
     }
 
+    #[cfg_attr(
+        not(any(
+            feature = "tools-document",
+            feature = "session-tools",
+            feature = "tools-git",
+            feature = "lsp"
+        )),
+        expect(
+            unused_variables,
+            reason = "every optional tool is behind a feature this build leaves out"
+        )
+    )]
     fn append_optional_tools(&self, all_tools: &mut Vec<(String, Arc<dyn Tool>)>) {
         #[cfg(feature = "tools-document")]
         all_tools.push((

@@ -500,7 +500,10 @@ async fn execute_read_or_list(
 }
 
 #[cfg(not(feature = "sandbox"))]
-async fn execute_read_or_list(arguments: serde_json::Value) -> ToolResult {
+async fn execute_read_or_list(
+    arguments: serde_json::Value,
+    permit: &crate::agent::tools::ToolPermit<'_>,
+) -> ToolResult {
     let path_str = match params::extract_string(&arguments, "path", None) {
         Ok(v) => v,
         Err(e) => return ToolResult::error(enhance_path_error("", &e)),
@@ -513,11 +516,11 @@ async fn execute_read_or_list(arguments: serde_json::Value) -> ToolResult {
 
     if is_directory {
         let tool = ListDirectoryTool;
-        return tool.execute(arguments).await;
+        return tool.execute(arguments, permit).await;
     }
 
     let tool = ReadFileTool;
-    tool.execute(arguments).await
+    tool.execute(arguments, permit).await
 }
 
 /// Suggest similar paths when a path is not found.
@@ -657,7 +660,7 @@ impl Tool for FsTool {
                 }
                 #[cfg(not(feature = "sandbox"))]
                 {
-                    execute_read_or_list(arguments).await
+                    execute_read_or_list(arguments, permit).await
                 }
             }
             "list" => {
