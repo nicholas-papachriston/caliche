@@ -878,19 +878,27 @@ mod service_embedding_tests {
         .expect("ollama service");
         let embedding = service.embedding_provider().expect("embedding provider");
 
-        let embedded = embedding
-            .embed(EmbeddingRequest {
-                texts: vec!["hello".to_string()],
-                model: None,
-            })
-            .await;
-        // Bound the wait: if the request never reaches the server, fail with the
-        // embed error. The panic drops the env guard, so other env tests go on.
-        let Ok(served) = tokio::time::timeout(std::time::Duration::from_secs(10), server).await
-        else {
+        // One bound covers the embed call and the server wait. The embed result
+        // is not asserted (the test server's reply need not parse); its error is
+        // kept to explain a timeout. The panic drops the env guard, so other env
+        // tests go on.
+        let mut embed_error = None;
+        let exchange = async {
+            if let Err(error) = embedding
+                .embed(EmbeddingRequest {
+                    texts: vec!["hello".to_string()],
+                    model: None,
+                })
+                .await
+            {
+                embed_error = Some(error.to_string());
+            }
+            server.await
+        };
+        let outcome = tokio::time::timeout(std::time::Duration::from_secs(10), exchange).await;
+        let Ok(served) = outcome else {
             panic!(
-                "the embedding request never reached the test server; embed returned: {:?}",
-                embedded.err().map(|error| error.to_string())
+                "the embedding request never reached the test server; embed returned: {embed_error:?}"
             );
         };
         let body: serde_json::Value =
