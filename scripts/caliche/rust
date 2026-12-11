@@ -29,7 +29,7 @@ Usage: ./caliche rust <subcommand>
   test-features      Root crate tests with --features ${ROOT_TEST_FEATURES}, then dripstone --lib with postgres-backend (macOS; no CUDA; no ONNX runtime download)
   bench              dripstone wall-clock benchmarks: release, ignored tests, one thread
   check              cargo check on root, ACP client, CLI, and server
-  clippy             Clippy with -D warnings on root, ACP client, CLI, server, sandbox, and dripstone
+  clippy             Clippy with -D warnings on root, ACP client, CLI, server, the feature presets, sandbox, and dripstone
   clippy-strict      Opt-in pedantic/nursery/cargo Clippy
   fmt / fmt-check    Format Rust or check formatting
   complexity         McCabe CCN via uvx lizard (--gate is CCN-only deny in ./caliche ci)
@@ -557,6 +557,11 @@ EOF
       cargo clippy -p caliche_server --lib --features "app,${SERVER_ROUTE_FEATURES}" -- "${tool_file_lint[@]}"
     CLIPPY_CONF_DIR="$ROOT/clippy/tool-file-access" \
       cargo clippy -p caliche_cli --lib -- "${tool_file_lint[@]}"
+    for preset in "${CALICHE_PRESET_BUILDS[@]}"; do
+      read -r package features <<<"$preset"
+      step "Running Clippy on ${package} with only ${features}"
+      cargo clippy -p "$package" --no-default-features --features "$features" -- -D warnings
+    done
     step "Running Clippy on sandbox crate ($SANDBOX_FEATURES)"
     cargo clippy -p caliche_sandbox --all-targets --features "$SANDBOX_FEATURES" -- -D warnings
     # Dripstone has no standalone GitHub Actions; gate it here explicitly.

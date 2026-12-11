@@ -3,6 +3,7 @@
 //! The coordinator keeps provider / MCP credentials. The worker (typically a
 //! sandbox process) receives only versioned [`Operation`] JSON.
 
+#[cfg(feature = "sandbox")]
 use super::codec::{DecodedOperation, decode_operation, sandbox_allows};
 use super::store::OperationStore;
 use super::{
@@ -10,7 +11,9 @@ use super::{
     OperationStatus,
 };
 use crate::agent::tools::ToolPermit;
-use anyhow::{Result, bail};
+use anyhow::Result;
+#[cfg(feature = "sandbox")]
+use anyhow::bail;
 use async_trait::async_trait;
 use std::sync::Arc;
 
@@ -379,7 +382,7 @@ mod tests {
         #[async_trait]
         impl RemoteOperationTransport for BoomTransport {
             async fn dispatch(&self, _spec: &Operation) -> Result<OperationExecution> {
-                bail!("transport exploded");
+                anyhow::bail!("transport exploded");
             }
         }
 
