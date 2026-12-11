@@ -134,7 +134,10 @@ fn reference(top: &Path, root: &Path, require_git: bool, caliche: bool) -> BTree
     if caliche {
         builder.add_custom_ignore_filename(".caliche_ignore");
     }
-    assert!(builder.add_ignore(top.join("global-excludes")).is_none());
+    assert!(
+        builder.add_ignore(top.join("global-excludes")).is_none(),
+        "the global excludes file loads"
+    );
     builder
         .build()
         .map(|entry| entry.expect("entry"))
@@ -396,7 +399,7 @@ pub(super) fn git_repo(top: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
         .current_dir(&repo)
         .status()
         .expect("git init");
-    assert!(status.success());
+    assert!(status.success(), "git init: {status}");
     // git init turns folding on where the file system folds case; these
     // cases compare syntax only, so the walks read it off as git is run.
     let status = oracle_git()
@@ -404,7 +407,7 @@ pub(super) fn git_repo(top: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
         .current_dir(&repo)
         .status()
         .expect("git config");
-    assert!(status.success());
+    assert!(status.success(), "git config: {status}");
     let global = top.join("global");
     std::fs::write(&global, "").expect("global");
     (repo, global)
@@ -1221,7 +1224,7 @@ fn drawn_differences(seed: u64, fold: bool) -> Vec<(String, Vec<String>, Vec<Str
         .current_dir(&repo)
         .status()
         .expect("git config");
-    assert!(status.success());
+    assert!(status.success(), "git config core.ignorecase: {status}");
     let cases = drawn_cases(seed, 800);
     for (index, (pattern, paths)) in cases.iter().enumerate() {
         let dir = repo.join(format!("c{index}"));

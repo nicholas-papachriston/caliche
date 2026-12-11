@@ -171,7 +171,9 @@ impl SummaryMemory {
         }
 
         let fraction = self.config.summarize_threshold_pct.clamp(0.1, 1.0).max(0.1);
-        ((self.config.max_tokens as f32) * fraction).floor() as usize
+        crate::utils::math::float_to_usize(f64::from(
+            ((self.config.max_tokens as f32) * fraction).floor(),
+        ))
     }
 
     fn total_token_estimate(&self) -> usize {

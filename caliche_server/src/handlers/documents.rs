@@ -1,11 +1,19 @@
 //! Document processing API handlers.
 
 use crate::AppState;
-use crate::models::*;
+use crate::models::{
+    ApiFusionMode, ApiSearchMode, ChunkDto, CollectionInfo, CollectionsResponse,
+    DocumentBatchIndexRequest, DocumentBatchIndexResponse, DocumentDto, DocumentIndexRequest,
+    DocumentIndexResponse, DocumentLoadRequest, DocumentLoadResponse, DocumentLocation,
+    DocumentSearchRequest, DocumentSearchResponse, DocumentSource, DocumentSplitRequest,
+    DocumentSplitResponse, SearchResult,
+};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::Json;
-use caliche::loaders::*;
+use caliche::loaders::{
+    CsvLoader, Document, DocumentLoader, HtmlLoader, JsonLoader, MarkdownLoader, TextSplitter,
+};
 use caliche::rag::{RagFusionMode, RagSearchMode, filter_dto::filter_from_value};
 use tracing::Instrument;
 use uuid::Uuid;

@@ -42,7 +42,9 @@ impl CommandHandler for TemplateHandler {
 
 /// Handle template subcommands
 pub async fn handle_template_command(action: TemplateAction) -> Result<()> {
-    use crate::templates::*;
+    use crate::templates::{
+        create_template, list_templates, show_template, use_template, validate_template,
+    };
 
     match action {
         TemplateAction::List { dir } => {
@@ -104,7 +106,7 @@ pub async fn handle_template_command(action: TemplateAction) -> Result<()> {
 
 /// Handle prompt subcommands (alias for template commands)
 pub async fn handle_prompt_command(action: PromptAction) -> Result<()> {
-    use crate::templates::*;
+    use crate::templates::{list_templates, show_template};
     use anyhow::Context;
     use caliche::templates::TemplateRegistry;
 

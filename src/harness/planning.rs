@@ -174,7 +174,10 @@ impl TaskPlan {
             .iter()
             .filter(|s| s.status == StepStatus::Completed)
             .count();
-        ((completed as f64 / self.steps.len() as f64) * 100.0) as u8
+        u8::try_from(crate::utils::math::float_to_usize(
+            (completed as f64 / self.steps.len() as f64) * 100.0,
+        ))
+        .unwrap_or(u8::MAX)
     }
 
     /// Get step descriptions as a list

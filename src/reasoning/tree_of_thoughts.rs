@@ -14,6 +14,10 @@ use std::sync::Arc;
 
 /// A node in the search tree representing a reasoning state
 #[derive(Debug, Clone)]
+#[expect(
+    clippy::rc_buffer,
+    reason = "the same Arc as a public field or API (CompletionRequest, MessageContent, ConversionCache, OpenAICompatRequest, ToolCallInfo::arguments_json_arc), kept as is"
+)]
 struct SearchNode {
     /// Message history leading to this state
     history: Arc<Vec<Message>>,
@@ -26,6 +30,10 @@ struct SearchNode {
 }
 
 impl SearchNode {
+    #[expect(
+        clippy::rc_buffer,
+        reason = "the same Arc as a public field or API (CompletionRequest, MessageContent, ConversionCache, OpenAICompatRequest, ToolCallInfo::arguments_json_arc), kept as is"
+    )]
     fn new(history: Arc<Vec<Message>>, response: String, depth: usize) -> Self {
         Self {
             history,

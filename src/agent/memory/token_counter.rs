@@ -123,7 +123,9 @@ impl TokenCounter for ApproximateTokenCounter {
             return 0;
         }
 
-        let raw = (text.len() as f32 / self.characters_per_token).ceil() as usize;
+        let raw = crate::utils::math::float_to_usize(f64::from(
+            (text.len() as f32 / self.characters_per_token).ceil(),
+        ));
         raw.max(self.minimum_tokens)
     }
 }
@@ -150,20 +152,20 @@ impl TokenCounterFactory {
     /// Create a factory that attempts to use a specific model encoding (when `token-tiktoken` is enabled).
     /// The returned counter is model-specific: use it only with the same model name for accurate counts.
     pub fn with_model(model: Option<String>) -> Self {
-        #[allow(unused_mut)]
-        let mut factory = Self::new();
-
         #[cfg(feature = "token-tiktoken")]
         {
+            let mut factory = Self::new();
             if let Some(model_name) = model {
                 factory.exact = TiktokenCounter::for_model(&model_name).ok().map(Arc::new);
             }
+            factory
         }
 
         #[cfg(not(feature = "token-tiktoken"))]
-        let _ = model;
-
-        factory
+        {
+            let _ = model;
+            Self::new()
+        }
     }
 
     /// Return the best available token counter.

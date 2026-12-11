@@ -54,7 +54,7 @@ fn listed(
             .current_dir(&repo)
             .status()
             .expect("git add");
-        assert!(status.success());
+        assert!(status.success(), "git add: {status}");
     }
     let sorted = |set: BTreeSet<String>| set.into_iter().collect::<Vec<_>>();
     let mut rows = vec![("git", "", sorted(git_listed(&repo, &global)))];

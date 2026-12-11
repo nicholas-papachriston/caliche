@@ -4,6 +4,10 @@ use beef::lean::Cow;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
+#[expect(
+    clippy::rc_buffer,
+    reason = "the same Arc as a public field or API (CompletionRequest, MessageContent, ConversionCache, OpenAICompatRequest, ToolCallInfo::arguments_json_arc), kept as is"
+)]
 fn serialize_arc_str<S>(v: &Arc<String>, s: S) -> Result<S::Ok, S::Error>
 where
     S: serde::Serializer,
@@ -11,6 +15,10 @@ where
     s.serialize_str(v.as_str())
 }
 
+#[expect(
+    clippy::rc_buffer,
+    reason = "the same Arc as a public field or API (CompletionRequest, MessageContent, ConversionCache, OpenAICompatRequest, ToolCallInfo::arguments_json_arc), kept as is"
+)]
 fn deserialize_arc_str<'de, D>(d: D) -> Result<Arc<String>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -46,6 +54,10 @@ pub struct OpenAICompatMessage {
     clippy::ref_option,
     reason = "serde serialize_with callback ABI requires a reference to the field type"
 )]
+#[expect(
+    clippy::rc_buffer,
+    reason = "the same Arc as a public field or API (CompletionRequest, MessageContent, ConversionCache, OpenAICompatRequest, ToolCallInfo::arguments_json_arc), kept as is"
+)]
 fn serialize_option_arc_str<S>(v: &Option<Arc<String>>, s: S) -> Result<S::Ok, S::Error>
 where
     S: serde::Serializer,
@@ -56,6 +68,10 @@ where
     }
 }
 
+#[expect(
+    clippy::rc_buffer,
+    reason = "the same Arc as a public field or API (CompletionRequest, MessageContent, ConversionCache, OpenAICompatRequest, ToolCallInfo::arguments_json_arc), kept as is"
+)]
 fn deserialize_option_arc_str<'de, D>(d: D) -> Result<Option<Arc<String>>, D::Error>
 where
     D: serde::Deserializer<'de>,

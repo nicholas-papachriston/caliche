@@ -224,7 +224,6 @@ impl<R: DeserializeOwned + 'static> ModelDiscoveryBuilder<R> {
 }
 
 /// Internal function that performs the actual model fetching.
-#[allow(clippy::too_many_arguments)]
 async fn fetch_models_internal<R: DeserializeOwned>(
     client: &reqwest::Client,
     url: &str,

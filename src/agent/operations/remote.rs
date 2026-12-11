@@ -195,7 +195,9 @@ impl RemoteOperationTransport for SandboxOperationTransport {
                     .map_err(|err| anyhow::anyhow!("sandbox exec: {err:#}"))?;
                 let note = crate::agent::tools::common::sandbox_exec::truncation_note(&result);
                 if result.exit_code == 0 {
-                    Ok(OperationExecution::completed(id, result.stdout + &note))
+                    let mut stdout = result.stdout;
+                    stdout.push_str(&note);
+                    Ok(OperationExecution::completed(id, stdout))
                 } else {
                     Ok(OperationExecution::failed(
                         id,

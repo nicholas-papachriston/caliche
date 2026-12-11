@@ -33,6 +33,8 @@ unsafe_code = "warn"
 unused_must_use = "warn"
 # Large facade crates re-export many `pub` items for bindings; keep off by default.
 unreachable_pub = "allow"
+unsafe_op_in_unsafe_fn = "deny"
+rust_2018_idioms = { level = "warn", priority = -1 }
 # Set by the tool file-access clippy step (clippy/tool-file-access).
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(tool_file_lint)"] }
 
@@ -40,7 +42,8 @@ unexpected_cfgs = { level = "warn", check-cfg = ["cfg(tool_file_lint)"] }
 # Groups (low priority so named lints below can override).
 # Default merge gate is restriction footguns + disallowed-* (the high-signal set).
 # Style groups stay off until cleaned; enable with `./caliche rust clippy-strict`.
-all = { level = "allow", priority = -1 }
+all = { level = "allow", priority = -2 }
+correctness = { level = "deny", priority = -1 }
 pedantic = { level = "allow", priority = -1 }
 nursery = { level = "allow", priority = -1 }
 cargo = { level = "allow", priority = -1 }
@@ -95,6 +98,21 @@ blanket_clippy_restriction_lints = "allow"
 # preference via crate-level `#![warn(clippy::std_instead_of_core)]`.
 std_instead_of_core = "allow"
 std_instead_of_alloc = "allow"
+
+# Strict lint set: unsafe hygiene, reviewed exceptions, and the named
+# style lints. Exceptions use #[expect(..., reason = "...")].
+undocumented_unsafe_blocks = "warn"
+multiple_unsafe_ops_per_block = "warn"
+missing_safety_doc = "warn"
+allow_attributes_without_reason = "warn"
+allow_attributes = "warn"
+wildcard_imports = "warn"
+string_add = "warn"
+missing_assert_message = "warn"
+rc_buffer = "warn"
+cast_sign_loss = "warn"
+fn_params_excessive_bools = "warn"
+struct_excessive_bools = "warn"
 
 [workspace.dependencies]
 # The one process environment guard for tests (dev-dependency only).

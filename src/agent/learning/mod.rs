@@ -29,6 +29,10 @@ use tokio::sync::RwLock;
 
 /// Configuration for the learning loop checkpoint system.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent learning checkpoint settings from configuration"
+)]
 pub struct CheckpointConfig {
     /// Number of tool calls between self-evaluation checkpoints. Default: 15.
     pub interval_tool_calls: usize,

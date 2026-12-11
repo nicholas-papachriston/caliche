@@ -8,6 +8,10 @@ use std::net::{IpAddr, SocketAddr};
 
 /// Resolved authentication posture for the API process.
 #[derive(Debug, Clone)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each bool comes from its own environment setting and is checked on its own"
+)]
 pub struct SecurityPolicy {
     /// `JWT_ENABLED` was true and JWT validation initialized successfully.
     pub jwt_enabled: bool,

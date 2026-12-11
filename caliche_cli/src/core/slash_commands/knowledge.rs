@@ -1,4 +1,4 @@
-use super::helpers::*;
+use super::helpers::{prompt_select_index, supports_interactive_selection};
 use super::{SlashCommandExecutor, SlashCommandResult};
 use crate::core::state::InteractiveState;
 use anyhow::Result;

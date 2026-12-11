@@ -171,7 +171,6 @@ pub fn build_system_message(
 /// as plain text only. The types in [`crate::messages::MessageContent`] (e.g. `Multimodal`,
 /// `ImageUrl`, `VideoUrl`) and related runners are in place so that callers can add
 /// media/URL handling or preprocessing in a later layer without changing this function.
-#[allow(clippy::too_many_arguments)]
 pub fn build_messages(
     system_prompt: &str,
     current_dir: &str,

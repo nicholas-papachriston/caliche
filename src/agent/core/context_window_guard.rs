@@ -87,7 +87,8 @@ impl ContextWindowGuard {
         let estimated_tokens = token_counter.estimate_messages_tokens(messages);
         tracing::Span::current().record("compaction.estimated_tokens", estimated_tokens);
 
-        let trigger_limit = (budget as f64 * self.trigger_threshold) as usize;
+        let trigger_limit =
+            crate::utils::math::float_to_usize(budget as f64 * self.trigger_threshold);
         if estimated_tokens <= trigger_limit {
             return Ok(GuardResult::WithinBudget);
         }
@@ -99,7 +100,8 @@ impl ContextWindowGuard {
             "context window guard triggered compaction"
         );
 
-        let target_tokens = (budget as f64 * self.target_threshold) as usize;
+        let target_tokens =
+            crate::utils::math::float_to_usize(budget as f64 * self.target_threshold);
         let mut current = messages.to_vec();
         let mut attempts = 0u32;
 
@@ -129,7 +131,7 @@ impl ContextWindowGuard {
         }
 
         // Final fallback: try one more time with a more aggressive target so the agent loop can continue
-        let aggressive_target = (budget as f64 * 0.5) as usize;
+        let aggressive_target = crate::utils::math::float_to_usize(budget as f64 * 0.5);
         if aggressive_target < target_tokens {
             let result = self
                 .strategy

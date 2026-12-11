@@ -10,14 +10,30 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::PersistMemory;
-use super::history::*;
-use super::llm::*;
-use super::tools::*;
+use super::history::persist_stream_memory;
+use super::llm::{
+    LlmStreamAcc, LlmTurnItem, add_acc_llm_duration, add_stream_usage, consume_llm_turn,
+};
+use super::tools::{
+    ExecutedTool, NoToolsAction, assistant_history_content, build_stream_request,
+    cache_fresh_exec_results, compact_emit, executed_tool_result_event, indexed_calls_from_infos,
+    init_phase_event, inject_soft_wrap, invalid_tool_events, iteration_limit_events,
+    no_tools_action, recover_text_tool_calls, split_fresh_and_cached_calls, stream_request_schemas,
+    summarize_history_tool_output, text_tool_start_events, truncated_refusal_events,
+};
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "per-run switches for the stream loop, each read on its own"
+)]
 pub(crate) struct StreamLoopCtx<'a> {
     pub(crate) agent: &'a Agent,
     pub(crate) persist_memory: &'a PersistMemory,
     pub(crate) cancellation_flag: Option<&'a std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    #[expect(
+        clippy::rc_buffer,
+        reason = "copy-on-write conversation history: Arc::make_mut appends in place, where Arc<[Message]> would copy it on every append"
+    )]
     pub(crate) conversation_history: Arc<Vec<Message>>,
     pub(crate) limiter: IterationLimiter,
     pub(crate) iteration_count: u32,
@@ -37,12 +53,24 @@ pub(crate) struct StreamLoopCtx<'a> {
     pub(crate) phased_enabled: bool,
     pub(crate) tool_schema_tokens: usize,
     pub(crate) query: String,
+    #[expect(
+        clippy::rc_buffer,
+        reason = "the same Arc as a public field or API (CompletionRequest, MessageContent, ConversionCache, OpenAICompatRequest, ToolCallInfo::arguments_json_arc), kept as is"
+    )]
     pub(crate) ordered_for_planning: Arc<Vec<crate::messages::ToolSchema>>,
+    #[expect(
+        clippy::rc_buffer,
+        reason = "the same Arc as a public field or API (CompletionRequest, MessageContent, ConversionCache, OpenAICompatRequest, ToolCallInfo::arguments_json_arc), kept as is"
+    )]
     pub(crate) ordered_for_filtering: Arc<Vec<crate::messages::ToolSchema>>,
     pub(crate) request_start: std::time::Instant,
     pub(crate) readonly_filter_hits: Arc<std::sync::atomic::AtomicUsize>,
 }
 
+#[expect(
+    clippy::rc_buffer,
+    reason = "the same Arc as a public field or API (CompletionRequest, MessageContent, ConversionCache, OpenAICompatRequest, ToolCallInfo::arguments_json_arc), kept as is"
+)]
 pub(crate) enum PrepTurn {
     Ready {
         events: Vec<crate::messages::StreamEvent>,
@@ -163,6 +191,10 @@ pub(crate) async fn prepare_stream_turn(ctx: &mut StreamLoopCtx<'_>) -> PrepTurn
     PrepTurn::Ready { events, schemas }
 }
 
+#[expect(
+    clippy::rc_buffer,
+    reason = "copy-on-write conversation history: Arc::make_mut appends in place, where Arc<[Message]> would copy it on every append"
+)]
 pub(crate) fn append_invalid_stream_events(
     use_native: bool,
     invalid: &[(usize, String, String, beef::lean::Cow<'static, str>)],
@@ -178,6 +210,10 @@ pub(crate) fn append_invalid_stream_events(
     append_invalid_tool_messages_native(history, invalid);
 }
 
+#[expect(
+    clippy::rc_buffer,
+    reason = "copy-on-write conversation history: Arc::make_mut appends in place, where Arc<[Message]> would copy it on every append"
+)]
 pub(crate) fn truncated_stream_turn(
     conversation_history: &mut Arc<Vec<Message>>,
     use_native: bool,
@@ -270,6 +306,10 @@ fn ensure_action_ids(infos: &mut [crate::messages::ToolCallInfo]) {
     }
 }
 
+#[expect(
+    clippy::rc_buffer,
+    reason = "copy-on-write conversation history: Arc::make_mut appends in place, where Arc<[Message]> would copy it on every append"
+)]
 pub(crate) fn append_executed_history(
     conversation_history: &mut Arc<Vec<Message>>,
     use_native: bool,
@@ -463,6 +503,10 @@ pub(crate) async fn execute_stream_tools(
     }
 }
 
+#[expect(
+    clippy::rc_buffer,
+    reason = "copy-on-write conversation history: Arc::make_mut appends in place, where Arc<[Message]> would copy it on every append"
+)]
 pub(crate) fn push_assistant_history(
     conversation_history: &mut Arc<Vec<Message>>,
     use_native: bool,

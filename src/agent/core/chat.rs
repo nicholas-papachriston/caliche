@@ -61,10 +61,9 @@ impl super::Agent {
             reason = "same signature as the async feature build"
         )
     )]
-    pub(crate) async fn get_workspace_context(
-        &self,
-        #[cfg_attr(not(feature = "tools-rag"), allow(unused_variables))] query: &str,
-    ) -> Option<String> {
+    pub(crate) async fn get_workspace_context(&self, query: &str) -> Option<String> {
+        #[cfg(not(feature = "tools-rag"))]
+        let _ = query;
         #[cfg(feature = "tools-rag")]
         {
             let query_opts = self.workspace_context_query();

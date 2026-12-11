@@ -188,13 +188,14 @@ impl RetryStrategy for ExponentialBackoffStrategy {
         let base_backoff =
             self.initial_backoff_ms as f64 * self.backoff_multiplier.powi(attempt as i32);
 
-        let mut backoff_ms = base_backoff.min(self.max_backoff_ms as f64) as u64;
+        let mut backoff_ms =
+            crate::utils::math::float_to_u64(base_backoff.min(self.max_backoff_ms as f64));
 
         // Add jitter if enabled (±25% randomization)
         if self.jitter {
             let mut rng = fastrand::Rng::new();
             let jitter_factor = 0.75 + (rng.f64() * 0.5);
-            backoff_ms = (backoff_ms as f64 * jitter_factor) as u64;
+            backoff_ms = crate::utils::math::float_to_u64(backoff_ms as f64 * jitter_factor);
         }
 
         Duration::from_millis(backoff_ms)

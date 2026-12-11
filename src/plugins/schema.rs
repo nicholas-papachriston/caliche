@@ -123,6 +123,10 @@ pub struct ResponseMapping {
 /// Backend capabilities for schema-defined vector backends.
 /// Mirrors dripstone::core::Capabilities for serialization.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "what one backend supports; each capability is independent"
+)]
 pub struct BackendCapabilities {
     #[serde(default)]
     pub native_hybrid: bool,
