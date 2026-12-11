@@ -128,8 +128,8 @@ pub struct WalkReport {
     /// link, or a permission or I/O error, `root` included. Nothing below
     /// them was seen, so a caller must not treat their content as gone.
     #[cfg_attr(
-        not(feature = "tools-rag"),
-        expect(dead_code, reason = "only the workspace indexer reads it")
+        all(not(feature = "tools-rag"), not(test)),
+        expect(dead_code, reason = "only the workspace indexer and the tests read it")
     )]
     pub unlisted: Vec<PathBuf>,
 }
@@ -543,7 +543,7 @@ fn gitfile_dirs(dir: &Path, dot_git: &Path) -> Option<(PathBuf, PathBuf)> {
     tool_file_lint,
     expect(
         clippy::disallowed_methods,
-        reason = "a git directory pointer, resolved as git resolves it; it only locates info/exclude, read with no link followed"
+        reason = "a git directory pointer, resolved as git resolves it; it only locates the config and info/exclude, both read with no link followed"
     )
 )]
 fn git_dirs(git_dir: PathBuf) -> Option<(PathBuf, PathBuf)> {

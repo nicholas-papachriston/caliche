@@ -239,12 +239,13 @@ fn a_jj_workspace_without_git_applies_its_gitignore() {
 }
 
 /// What git and each walk list in a work tree whose `.git` directory
-/// holds a `HEAD` and a `commondir` naming the git directory `store`.
+/// holds a `HEAD` and a `commondir` naming the git directory `store`, in
+/// the form `kind` picks.
 /// `store` folds case and its `info/exclude` hides `a.log`; the `.git`
 /// directory's own `info/exclude` hides `b.log`. The work tree's
 /// `.gitignore` hides `secret.env`.
 #[expect(clippy::expect_used, reason = "test helper panics with context")]
-fn common_dir_listed() -> Vec<(&'static str, &'static str, Vec<String>)> {
+fn common_dir_listed(kind: CommonDirPath) -> Vec<(&'static str, &'static str, Vec<String>)> {
     let tmp = tempfile::tempdir().expect("tmp");
     let top = tmp.path().canonicalize().expect("top");
     let global = top.join("global-excludes");
@@ -262,9 +263,17 @@ fn common_dir_listed() -> Vec<(&'static str, &'static str, Vec<String>)> {
     git(&["config", "core.bare", "false"], &store);
     git(&["config", "core.ignorecase", "true"], &store);
     let work = top.join("work");
+    let commondir = match kind {
+        CommonDirPath::Relative => "../../store\n".to_owned(),
+        CommonDirPath::Absolute => format!("{}\n", store.display()),
+        CommonDirPath::Linked => {
+            std::os::unix::fs::symlink(&store, top.join("store-link")).expect("link");
+            "../../store-link\n".to_owned()
+        }
+    };
     for (path, text) in [
         (".git/HEAD", "ref: refs/heads/main\n"),
-        (".git/commondir", "../../store\n"),
+        (".git/commondir", commondir.as_str()),
         (".git/info/exclude", "b.log\n"),
         (".gitignore", "secret.env\n"),
         ("ok.rs", "o"),
@@ -312,8 +321,20 @@ fn common_dir_listed() -> Vec<(&'static str, &'static str, Vec<String>)> {
     rows
 }
 
+/// How a fixture's `commondir` names the common directory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CommonDirPath {
+    /// Relative to the `.git` directory.
+    Relative,
+    /// An absolute path.
+    Absolute,
+    /// Relative, through a symbolic link to the common directory.
+    Linked,
+}
+
 /// A `.git` directory with a `commondir`: git reads the config and
-/// `info/exclude` of the common directory, not of the `.git` directory.
+/// `info/exclude` of the common directory, not of the `.git` directory,
+/// whether `commondir` names it relatively, absolutely, or through a link.
 #[test]
 fn a_git_dir_with_a_commondir_reads_the_common_dir() {
     let names = |names: &[&str]| {
@@ -324,14 +345,29 @@ fn a_git_dir_with_a_commondir_reads_the_common_dir() {
     };
     let top = || names(&["b.log", "ok.rs", "sub/b.log", "sub/ok.rs"]);
     let sub = || names(&["b.log", "ok.rs"]);
-    assert_eq!(
-        common_dir_listed(),
-        vec![
-            ("git", "", top()),
-            ("tools", "", top()),
-            ("tools", "sub", sub()),
-            ("repo-map", "", top()),
-            ("repo-map", "sub", sub()),
-        ]
-    );
+    let kinds = [
+        CommonDirPath::Relative,
+        CommonDirPath::Absolute,
+        CommonDirPath::Linked,
+    ];
+    let listed = kinds
+        .iter()
+        .map(|&kind| (kind, common_dir_listed(kind)))
+        .collect::<Vec<_>>();
+    let expected = kinds
+        .iter()
+        .map(|&kind| {
+            (
+                kind,
+                vec![
+                    ("git", "", top()),
+                    ("tools", "", top()),
+                    ("tools", "sub", sub()),
+                    ("repo-map", "", top()),
+                    ("repo-map", "sub", sub()),
+                ],
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(listed, expected);
 }
