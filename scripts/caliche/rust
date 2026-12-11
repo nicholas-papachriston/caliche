@@ -538,6 +538,11 @@ EOF
     #   cargo clippy --all-targets --features full,plugins,learning-loop -- -D warnings
     # --all-targets also lints the lib tests, integration tests, and examples.
     cargo clippy --all-targets --features "$ROOT_GATE_FEATURES" -- -D warnings
+    # The gate features turn on code a default build leaves out, so a lint
+    # expectation that holds only without them (one gated on tools-rag, say)
+    # is checked here, for the lib and its tests.
+    step "Running Clippy on the root crate with default features (lib and tests)"
+    cargo clippy -p caliche --lib --tests -- -D warnings
     step "Running Clippy on ACP client crate"
     cargo clippy -p caliche_acp_client --all-targets -- -D warnings
     step "Running Clippy on the test env crate"
