@@ -128,8 +128,8 @@ pub struct WalkReport {
     /// link, or a permission or I/O error, `root` included. Nothing below
     /// them was seen, so a caller must not treat their content as gone.
     #[cfg_attr(
-        not(feature = "tools-rag"),
-        expect(dead_code, reason = "only the workspace indexer reads it")
+        all(not(feature = "tools-rag"), not(test)),
+        expect(dead_code, reason = "only the workspace indexer and the tests read it")
     )]
     pub unlisted: Vec<PathBuf>,
 }
