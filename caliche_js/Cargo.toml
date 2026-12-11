@@ -18,8 +18,6 @@ crate-type = ["cdylib"]
 default = ["bindings"]
 # The default native build tracks root `bindings` (= `bindings-app`).
 bindings = ["caliche/bindings"]
-minimal = ["caliche/bindings-minimal"]
-agent = ["caliche/bindings-agent"]
 app = ["caliche/bindings-app"]
 # Fat opt-in for specialized builds / CI.
 full = ["caliche/full", "durable-streams-redis"]
