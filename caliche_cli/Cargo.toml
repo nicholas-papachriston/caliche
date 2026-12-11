@@ -39,7 +39,8 @@ azure-openai = ["caliche/azure-openai"]
 # surface (`/local-model`, the provider, doctor) keys on it.
 local-inference-base = []
 local-inference = ["local-inference-base", "caliche/local-inference"]
-# The pure-Rust Candle backend alone; it builds with no network access.
+# The Candle backend alone. It needs no prebuilt native inference library
+# and builds with no network access; some dependencies compile bundled C.
 local-inference-candle = ["local-inference-base", "caliche/local-inference-candle"]
 # Opt-in GGUF / llama.cpp (native compile cost; keep out of default CLI features)
 local-inference-llamacpp = ["local-inference-base", "caliche/local-inference-llamacpp"]
