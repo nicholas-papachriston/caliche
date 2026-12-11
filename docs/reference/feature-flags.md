@@ -2,19 +2,21 @@
 
 The `caliche` crate uses Cargo features to control which providers, tools, backends, and server components are compiled into a build. Enable only the features that your build needs.
 
-The crates are not published to crates.io, so the examples depend on a local checkout by path. Features that you list are added to the default `agent` preset unless you also set `default-features = false`. The smallest useful build enables one provider:
+The crates are not published to crates.io, so the examples depend on a local checkout by path. Features that you list are added to the default `agent` preset:
 
 ```toml
 [dependencies]
-caliche = { path = "/home/user/caliche", default-features = false, features = ["openai"] }
+caliche = { path = "/home/user/caliche", features = ["tools-rag"] }
 ```
 
-To add tools to that build, list them as well:
+With `default-features = false`, start from a preset. The smallest supported build is `bindings-minimal`:
 
 ```toml
 [dependencies]
-caliche = { path = "/home/user/caliche", default-features = false, features = ["openai", "tools-rag"] }
+caliche = { path = "/home/user/caliche", default-features = false, features = ["bindings-minimal"] }
 ```
+
+The presets below are the supported builds. A build with no features, or with single features and no preset, is not supported and does not compile.
 
 ## Presets
 
@@ -37,7 +39,7 @@ The repository defines Cargo aliases for the presets in `.cargo/config.toml`. `c
 
 ## Binding presets
 
-These presets control what the native JavaScript and Python bindings include.
+These presets of the root crate control what the native bindings include. The JavaScript and Python crates build only with `bindings-app`: their `bindings` (the default) and `app` features select it, and `full` adds the rest. The merge gate lints the root crate at each binding preset.
 
 | Feature | Contents |
 | --- | --- |
@@ -186,10 +188,11 @@ The `caliche_cli` crate has its own features for the providers and local backend
 | `bedrock` | AWS Bedrock. |
 | `azure-openai` | Azure OpenAI. |
 | `local-inference` | Local generation with Candle and ONNX Runtime. |
+| `local-inference-candle` | Local generation with Candle only. It needs no prebuilt native inference library and builds with no network access (some dependencies compile bundled C), and the merge gate lints it. |
 | `local-inference-llamacpp` | Local generation of GGUF models with llama.cpp. |
 | `inference-mlx` | Local generation with MLX on Apple silicon. |
 
-`local-inference-base` is a marker that the local generation features turn on. The CLI shows `/local-model` and the `local-inference` provider only when it is on.
+`local-inference-base` is a marker that the local generation features turn on. The CLI shows `/local-model` and the `local-inference` provider only when it is on. Do not enable it alone: without a backend the CLI does not build.
 
 The CLI offers only what its build can run: `/provider`, `/subagent-provider`, `/embedding`, `/local-model download --backend`, the setup pickers and `doctor`. Selecting a provider or backend that the build left out fails with one line that names the feature, for example `bedrock is not in this build. Rebuild with --features bedrock.` Credentials are kept for every known provider in any build, so `creds export` still includes AWS and Azure keys.
 

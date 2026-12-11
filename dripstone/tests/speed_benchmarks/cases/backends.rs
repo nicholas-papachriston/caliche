@@ -55,6 +55,7 @@ async fn test_backend_matrix_env() -> Result<(), DripstoneError> {
 #[cfg(feature = "mmap-backend")]
 #[tokio::test]
 #[serial]
+#[ignore = "downloads the nytimes-256-angular dataset; run with ./caliche rust dataset-tests"]
 async fn test_mmap_rkyv_cold_and_warm_search() -> Result<(), DripstoneError> {
     use dripstone::backend::mmap::{
         MmapBackend, MmapBackendConfig, MmapVectorEncoding, write_dripstone_mmap,

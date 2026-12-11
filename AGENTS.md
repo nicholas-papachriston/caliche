@@ -97,7 +97,9 @@ cargo doc --features full --no-deps --open
 
 The default Cargo feature preset is `agent`: a lean local agent with the HTTP providers, the `fs` and `bash` tools with search, compaction, and the sandbox. Use `--features app` for applications and servers (JWT, vector stores, MCP, and persistence, but no local inference), and `--features full` for the complete integration checks, which include local inference. Each preset includes the one before it. Use `full-local` when ONNX Runtime is installed.
 
-For the native bindings, `--features bindings` selects the default native build (`bindings-app`), and `--no-default-features --features bindings-minimal`, `bindings-agent`, or `bindings-app` selects one level explicitly. The binding presets leave out `sqlx` and Redis; add them with `bindings-sql` and `bindings-redis`, which the JavaScript and Python packages expose as `sql` and `redis`. The NAPI and PyO3 crates default to `bindings`.
+For the native bindings, `--features bindings` selects the default native build (`bindings-app`). The root crate also has the smaller presets `bindings-minimal` and `bindings-agent`, which the merge gate lints; the NAPI and PyO3 crates offer only `bindings` (their default, the same as `app`) and `full`, because their code uses the `bindings-app` surface. The binding presets leave out `sqlx` and Redis; add them with `bindings-sql` and `bindings-redis`, which the JavaScript and Python packages expose as `sql` and `redis`.
+
+The supported feature sets are the named presets: `agent` (the default), `app`, `full`, and the three binding presets. The merge gate lints all of them but `full`, which links ONNX Runtime: `app` in its main build, `bindings-app` through the JavaScript bindings, and `agent`, `bindings-minimal` and `bindings-agent` from the `CALICHE_PRESET_BUILDS` list in `scripts/caliche/lib.sh`, which `./caliche check-features` also checks. A build with no features (`--no-default-features` alone) is not supported: it has no provider, so no agent can run. Neither is a marker feature on its own, such as `local-inference-base`, which the Candle, ONNX Runtime and llama.cpp features turn on. The gate also lints the CLI with `local-inference-candle`, the Candle local inference backend. It needs no prebuilt native inference library and builds with no network access, though some dependencies compile bundled C (for example `onig_sys`, through `tokenizers`). It leaves out ONNX Runtime, whose `ort` crate downloads a native library at build time unless one is installed, and llama.cpp, a large native C++ build.
 
 Release builds of the native modules use the `release-bindings` Cargo profile, which is `release` with `panic = "unwind"` and `strip = false`. Stripped fat-LTO modules sometimes fail to load on macOS, so `./caliche py build`, `./caliche py build-composable`, and `bun run build:release` load each module after building and fail if it does not load.
 
@@ -215,9 +217,14 @@ cd caliche_js && bun test
 
 # Dripstone wall-clock benchmarks (release, one thread; not in the gate)
 ./caliche rust bench
+
+# Dripstone tests that download the nytimes-256-angular dataset (not in the gate)
+./caliche rust dataset-tests
 ```
 
 Latency and throughput bounds do not belong in merge-gate tests. Mark them `#[ignore = "wall-clock bound; run with ./caliche rust bench"]`, add them to `./caliche rust bench`, and record the numbers in [BENCHMARKS.md](BENCHMARKS.md).
+
+The merge gate runs with no network. A test that downloads data is marked `#[ignore = "downloads <what>; run with ./caliche rust dataset-tests"]` and added to `./caliche rust dataset-tests`.
 
 - Tests are in `tests/` (workspace integration tests), in each crate's `tests/` folder, and in inline `#[cfg(test)]` modules.
 - Use `#[tokio::test]` for async Rust tests, and `serial_test` where tests cannot run in parallel.
