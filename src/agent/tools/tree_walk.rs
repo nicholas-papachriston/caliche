@@ -543,7 +543,7 @@ fn gitfile_dirs(dir: &Path, dot_git: &Path) -> Option<(PathBuf, PathBuf)> {
     tool_file_lint,
     expect(
         clippy::disallowed_methods,
-        reason = "a git directory pointer, resolved as git resolves it; it only locates info/exclude, read with no link followed"
+        reason = "a git directory pointer, resolved as git resolves it; it only locates the config and info/exclude, both read with no link followed"
     )
 )]
 fn git_dirs(git_dir: PathBuf) -> Option<(PathBuf, PathBuf)> {
