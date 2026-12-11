@@ -215,9 +215,14 @@ cd caliche_js && bun test
 
 # Dripstone wall-clock benchmarks (release, one thread; not in the gate)
 ./caliche rust bench
+
+# Dripstone tests that download the nytimes-256-angular dataset (not in the gate)
+./caliche rust dataset-tests
 ```
 
 Latency and throughput bounds do not belong in merge-gate tests. Mark them `#[ignore = "wall-clock bound; run with ./caliche rust bench"]`, add them to `./caliche rust bench`, and record the numbers in [BENCHMARKS.md](BENCHMARKS.md).
+
+The merge gate runs with no network. A test that downloads data is marked `#[ignore = "downloads <what>; run with ./caliche rust dataset-tests"]` and added to `./caliche rust dataset-tests`.
 
 - Tests are in `tests/` (workspace integration tests), in each crate's `tests/` folder, and in inline `#[cfg(test)]` modules.
 - Use `#[tokio::test]` for async Rust tests, and `serial_test` where tests cannot run in parallel.
