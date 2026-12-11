@@ -36,6 +36,10 @@ mod common;
 mod ground_truth;
 
 #[path = "integration/datasets.rs"]
+#[expect(
+    dead_code,
+    reason = "the speed benchmarks time searches and never grade them, so they leave DatasetCorpus::judgments unread"
+)]
 mod datasets;
 
 #[path = "integration/parquet_corpus.rs"]
