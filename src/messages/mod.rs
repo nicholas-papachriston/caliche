@@ -632,6 +632,10 @@ pub enum MessageRole {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[expect(
+    clippy::rc_buffer,
+    reason = "the same Arc as a public field or API (CompletionRequest, MessageContent, ConversionCache, OpenAICompatRequest, ToolCallInfo::arguments_json_arc), kept as is"
+)]
 pub struct ToolCallInfo {
     #[serde(
         serialize_with = "serialize_cow_str",

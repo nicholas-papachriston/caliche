@@ -1053,7 +1053,8 @@ mod fs_edit_search_read {
             }
         }
         let kept_twelve = lines[11].clone();
-        let body = lines.join("\n") + "\n";
+        let mut body = lines.join("\n");
+        body.push('\n');
         let path = write_file(dir.path(), "malformed.txt", &body).await;
         let tool = FsTool::new();
 
@@ -1121,7 +1122,8 @@ mod fs_edit_search_read {
                 index + 1
             );
         }
-        let body = lines.join("\n") + "\n";
+        let mut body = lines.join("\n");
+        body.push('\n');
         let path = write_file(dir.path(), "legacy.txt", &body).await;
         let tool = FsTool::new();
 

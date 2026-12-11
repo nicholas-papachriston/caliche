@@ -116,6 +116,10 @@ fn convert_openai_message(message: &Message, thinking_enabled: bool) -> OpenAICo
 }
 
 /// Read persisted thinking/reasoning from message metadata (stream or complete paths).
+#[expect(
+    clippy::rc_buffer,
+    reason = "the same Arc as a public field or API (CompletionRequest, MessageContent, ConversionCache, OpenAICompatRequest, ToolCallInfo::arguments_json_arc), kept as is"
+)]
 fn message_stored_reasoning(message: &Message) -> Option<Arc<String>> {
     let metadata = message.metadata.as_ref()?;
     let value = metadata
@@ -347,6 +351,10 @@ impl<C: OpenAICompatConfig> OpenAICompatibleProvider<C> {
 
     /// Convert internal messages to OpenAI-compatible format.
     /// Returns `Arc<Vec<...>>` so cache hits avoid cloning the message list.
+    #[expect(
+        clippy::rc_buffer,
+        reason = "the same Arc as a public field or API (CompletionRequest, MessageContent, ConversionCache, OpenAICompatRequest, ToolCallInfo::arguments_json_arc), kept as is"
+    )]
     fn convert_messages(&self, messages: &[Message]) -> Arc<Vec<OpenAICompatMessage>> {
         let thinking_enabled = super::types::is_thinking_enabled_model(self.config.model());
         self.message_cache.get_or_compute_with_hash(
@@ -363,6 +371,10 @@ impl<C: OpenAICompatConfig> OpenAICompatibleProvider<C> {
 
     /// Convert tool schemas to OpenAI-compatible format.
     /// Returns `Arc<Vec<...>>` so cache hits avoid cloning the tool list.
+    #[expect(
+        clippy::rc_buffer,
+        reason = "the same Arc as a public field or API (CompletionRequest, MessageContent, ConversionCache, OpenAICompatRequest, ToolCallInfo::arguments_json_arc), kept as is"
+    )]
     fn convert_tools(&self, tools: &[crate::messages::ToolSchema]) -> Arc<Vec<OpenAICompatTool>> {
         crate::llm::provider_utils::cached_tool_mapping(&self.tool_cache, tools, |tools| {
             tools

@@ -386,6 +386,10 @@ impl AnthropicProvider {
         )
     }
 
+    #[expect(
+        clippy::rc_buffer,
+        reason = "the same Arc as a public field or API (CompletionRequest, MessageContent, ConversionCache, OpenAICompatRequest, ToolCallInfo::arguments_json_arc), kept as is"
+    )]
     fn convert_tools(&self, tools: &[crate::messages::ToolSchema]) -> Arc<Vec<AnthropicTool>> {
         crate::llm::provider_utils::cached_tool_mapping(&self.tool_cache, tools, |tools| {
             tools

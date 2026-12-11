@@ -158,7 +158,6 @@ pub struct ProviderStatus {
     pub description: String,
     pub has_config_key: bool,
     pub has_env_key: bool,
-    pub is_configured: bool,
     pub default_model: Option<String>,
     pub is_default: bool,
     /// Whether the local provider is currently running (for ollama/lmstudio)
@@ -167,10 +166,20 @@ pub struct ProviderStatus {
     pub available_models: Option<Vec<String>>,
 }
 
+/// Providers that run locally and need no API key.
+pub(crate) const KEYLESS_PROVIDERS: [&str; 3] = ["lmstudio", "ollama", "local-inference"];
+
 impl ProviderStatus {
+    /// Whether the provider can be used: it has a key in the keyring or the
+    /// environment, or it runs locally and needs none.
+    #[must_use]
+    pub fn is_configured(&self) -> bool {
+        self.has_config_key || self.has_env_key || KEYLESS_PROVIDERS.contains(&self.name.as_str())
+    }
+
     /// Get a display string for the status
     pub fn status_display(&self) -> &'static str {
-        if self.is_configured {
+        if self.is_configured() {
             if self.has_config_key {
                 "configured (keyring)"
             } else if self.has_env_key {
@@ -499,7 +508,7 @@ async fn print_provider_status(manager: &SecureCredentialManager) {
         } else {
             ""
         };
-        let status_str = if status.is_configured {
+        let status_str = if status.is_configured() {
             "\x1b[32mconfigured\x1b[0m"
         } else {
             "\x1b[31mnot configured\x1b[0m"
@@ -710,13 +719,49 @@ mod tests {
             description: "OpenAI".to_string(),
             has_config_key: true,
             has_env_key: false,
-            is_configured: true,
             default_model: None,
             is_default: false,
             is_running: None,
             available_models: None,
         };
         assert_eq!(status.status_display(), "configured (keyring)");
+    }
+
+    fn status_of(name: &str, has_config_key: bool, has_env_key: bool) -> ProviderStatus {
+        ProviderStatus {
+            name: name.to_string(),
+            description: String::new(),
+            has_config_key,
+            has_env_key,
+            default_model: None,
+            is_default: false,
+            is_running: None,
+            available_models: None,
+        }
+    }
+
+    #[test]
+    fn a_provider_is_configured_by_a_key_or_by_running_locally() {
+        assert!(!status_of("openai", false, false).is_configured(), "no key");
+        assert!(
+            status_of("openai", true, false).is_configured(),
+            "keyring key"
+        );
+        assert!(status_of("openai", false, true).is_configured(), "env key");
+        for name in ["lmstudio", "ollama", "local-inference"] {
+            assert!(
+                status_of(name, false, false).is_configured(),
+                "{name} needs no key"
+            );
+        }
+        assert_eq!(
+            status_of("ollama", false, false).status_display(),
+            "available (no key needed)"
+        );
+        assert_eq!(
+            status_of("openai", false, false).status_display(),
+            "not configured"
+        );
     }
 
     #[test]

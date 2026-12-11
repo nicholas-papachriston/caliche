@@ -29,6 +29,10 @@ struct GoogleContent {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
+#[expect(
+    clippy::rc_buffer,
+    reason = "the same Arc as a public field or API (CompletionRequest, MessageContent, ConversionCache, OpenAICompatRequest, ToolCallInfo::arguments_json_arc), kept as is"
+)]
 enum GooglePart {
     // Check FunctionCall first since it's more specific and has a required field
     FunctionCall {
@@ -699,6 +703,10 @@ impl GoogleProvider {
         }
     }
 
+    #[expect(
+        clippy::rc_buffer,
+        reason = "the same Arc as a public field or API (CompletionRequest, MessageContent, ConversionCache, OpenAICompatRequest, ToolCallInfo::arguments_json_arc), kept as is"
+    )]
     fn convert_tools(&self, tools: &[crate::messages::ToolSchema]) -> Arc<Vec<GoogleTool>> {
         crate::llm::provider_utils::cached_tool_mapping(&self.tool_cache, tools, |tools| {
             let function_declarations = tools

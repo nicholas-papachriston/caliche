@@ -2,7 +2,9 @@
 
 use crate::agent::hooks::HookRegistry;
 use crate::agent::tools::ToolRegistry;
-use crate::mcp::protocol::*;
+use crate::mcp::protocol::{
+    McpTool, ToolsCallParams, ToolsCallResult, ToolsListParams, ToolsListResult,
+};
 use anyhow::{Context, Result};
 use caliche_mcp::pagination::{DEFAULT_PAGE_SIZE, cmp_name, paginate_owned};
 use serde_json::Value;
@@ -80,6 +82,7 @@ mod tests {
     use crate::agent::tools::common::set_tool_workspace_root;
     use crate::agent::tools::fs_tool::FsTool;
     use crate::mcp::protocol::ContentPart;
+    use crate::mcp::protocol::{JsonRpcRequest, LATEST_PROTOCOL_VERSION};
     use async_trait::async_trait;
 
     const VENDOR_DENY: &str = "floor denies reading vendor auth files";

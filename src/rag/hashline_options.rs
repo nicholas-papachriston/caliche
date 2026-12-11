@@ -7,6 +7,10 @@ use dripstone::config::ChunkStrategy;
 
 /// Options for hashline tagging, BM25 behavior, and chunking in RAG indexing.
 #[derive(Debug, Clone)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent hashline retrieval settings from configuration"
+)]
 pub struct RagHashlineOptions {
     /// Enable hashline tagging during ingestion (line hashes for edit compatibility).
     pub enabled: bool,

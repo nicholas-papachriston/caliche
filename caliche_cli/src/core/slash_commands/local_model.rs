@@ -1,4 +1,11 @@
-use super::helpers::*;
+use super::helpers::{
+    cli_model_catalog_options, prompt_select_index, supports_interactive_selection,
+};
+#[cfg(feature = "local-inference-base")]
+use super::helpers::{
+    format_model_fit_report, local_model_usage, parse_local_model_download_args,
+    parse_local_model_list_tags,
+};
 use super::{SlashCommandExecutor, SlashCommandResult};
 use crate::core::state::InteractiveState;
 use anyhow::Result;

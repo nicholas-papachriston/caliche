@@ -400,7 +400,7 @@ pub(super) fn configured_providers_from_manager(
 ) -> Vec<String> {
     configured
         .into_iter()
-        .filter(|p| p.is_configured)
+        .filter(|p| p.is_configured())
         .map(|p| p.name)
         .collect()
 }

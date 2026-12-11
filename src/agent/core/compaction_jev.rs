@@ -519,7 +519,7 @@ pub fn estimate_tokens(text: &str) -> usize {
         }
     }
 
-    tokens.ceil() as usize
+    crate::utils::math::float_to_usize(f64::from(tokens.ceil()))
 }
 
 fn truncate_str(text: &str, limit: usize) -> String {

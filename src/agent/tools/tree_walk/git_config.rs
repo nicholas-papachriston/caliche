@@ -930,8 +930,8 @@ mod tests {
     /// bounded number of files and gives an unknown fold.
     #[test]
     fn many_self_includes_stop_at_the_file_cap() {
-        let config =
-            "[core]\n\tignorecase = true\n[include]\n".to_owned() + &"\tpath = config\n".repeat(10);
+        let mut config = "[core]\n\tignorecase = true\n[include]\n".to_owned();
+        config.push_str(&"\tpath = config\n".repeat(10));
         let (_tmp, dir) = tree(&[("config", config.as_bytes())]);
         let start = std::time::Instant::now();
         assert_eq!(repo_fold(&dir, &dir), Fold::Unknown);

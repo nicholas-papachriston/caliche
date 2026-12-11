@@ -31,6 +31,10 @@ pub(crate) struct ConfiguredQuery {
 }
 
 #[derive(Debug, Serialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the JSON fields of the provider status response; clients read each one"
+)]
 pub(crate) struct ProviderStatusDto {
     name: String,
     description: String,
@@ -156,12 +160,13 @@ pub(crate) async fn config_providers_handler(
         .into_iter()
         .map(|status| {
             let status_display = status.status_display().to_string();
+            let is_configured = status.is_configured();
             ProviderStatusDto {
                 name: status.name,
                 description: status.description,
                 has_config_key: status.has_config_key,
                 has_env_key: status.has_env_key,
-                is_configured: status.is_configured,
+                is_configured,
                 default_model: status.default_model,
                 is_default: status.is_default,
                 is_running: status.is_running,

@@ -465,7 +465,7 @@ mod tests {
 
     #[test]
     fn many_stars_stay_fast() {
-        let pattern = "*a".repeat(40) + "b";
+        let pattern = format!("{}b", "*a".repeat(40));
         let text = "a".repeat(400);
         assert!(!hits(&pattern, &text, Case::Exact));
     }

@@ -1375,7 +1375,8 @@ mod tests {
     /// not stall a walk, and its fold is unknown.
     #[test]
     fn a_self_including_nested_config_does_not_stall_a_walk() {
-        let config = "[include]\n".to_owned() + &"\tpath = config\n".repeat(10);
+        let mut config = "[include]\n".to_owned();
+        config.push_str(&"\tpath = config\n".repeat(10));
         let (_tmp, root) = tree(&[
             ("vendor/x/.git/HEAD", b"ref: refs/heads/main\n"),
             ("vendor/x/.git/objects/.keep", b""),
