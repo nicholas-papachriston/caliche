@@ -25,6 +25,20 @@ CLI_DIR="${ROOT}/caliche_cli"
 API_DIR="${ROOT}/caliche_server"
 DRIPSTONE_DIR="${ROOT}/dripstone"
 
+# The supported feature presets that the main gate build does not cover. Each
+# entry is "<package> <features>", built with --no-default-features and those
+# features. `./caliche rust clippy` lints each one and `./caliche
+# check-features` checks each one. A build with no features and a marker
+# feature on its own (`local-inference-base`) are not supported. Of the local
+# inference backends only Candle is here: `ort` downloads a native library at
+# build time, and llama.cpp is a large native build.
+CALICHE_PRESET_BUILDS=(
+  "caliche agent"
+  "caliche bindings-minimal"
+  "caliche bindings-agent"
+  "caliche_cli local-inference-candle"
+)
+
 # binaryen 116 and older parse `table.fill` as "invalid code after misc
 # prefix: 17" and ignore feature flags. 117+ accepts it when bulk-memory
 # and reference-types are enabled. These flags are the wasm32-unknown-unknown

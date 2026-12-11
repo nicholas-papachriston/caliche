@@ -240,6 +240,13 @@ impl ContextManager {
         Ok(context)
     }
 
+    #[cfg_attr(
+        not(feature = "tools-git"),
+        expect(
+            clippy::unused_async,
+            reason = "the git context is read only with tools-git"
+        )
+    )]
     async fn get_git_context_internal(&self) -> Option<GitContext> {
         // git runs read-only inside the OS sandbox, with no program that
         // repository config names.
