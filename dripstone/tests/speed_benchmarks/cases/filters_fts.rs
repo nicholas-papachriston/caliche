@@ -25,6 +25,7 @@ use super::helpers::measure_search_series;
 #[cfg(feature = "memory-backend")]
 #[tokio::test]
 #[serial]
+#[ignore = "downloads the nytimes-256-angular dataset; run with ./caliche rust dataset-tests"]
 async fn test_native_filter_index_paths() -> Result<(), DripstoneError> {
     use dripstone::index::spfresh::{CentroidIndex, SPFreshConfig};
     use dripstone::{
@@ -215,6 +216,7 @@ async fn test_native_filter_index_paths() -> Result<(), DripstoneError> {
 #[cfg(feature = "memory-backend")]
 #[tokio::test]
 #[serial]
+#[ignore = "downloads the nytimes-256-angular dataset; run with ./caliche rust dataset-tests"]
 async fn test_full_text_snapshot_and_hybrid_paths() -> Result<(), DripstoneError> {
     use dripstone::fts::InMemoryFullTextIndex;
     use dripstone::search::FusionConfig;
