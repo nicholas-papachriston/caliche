@@ -879,14 +879,23 @@ mod service_embedding_tests {
         .expect("ollama service");
         let embedding = service.embedding_provider().expect("embedding provider");
 
-        let _ = embedding
+        let embedded = embedding
             .embed(EmbeddingRequest {
                 texts: vec!["hello".to_string()],
                 model: None,
             })
             .await;
+        // Bound the wait: if the request never reaches the server, fail with the
+        // embed error. The panic drops the env guard, so other env tests go on.
+        let Ok(served) = tokio::time::timeout(std::time::Duration::from_secs(10), server).await
+        else {
+            panic!(
+                "the embedding request never reached the test server; embed returned: {:?}",
+                embedded.err().map(|error| error.to_string())
+            );
+        };
         let body: serde_json::Value =
-            serde_json::from_str(&server.await.expect("server")).expect("json body");
+            serde_json::from_str(&served.expect("server")).expect("json body");
 
         assert_eq!(body["model"], "nomic-embed-text");
     }
