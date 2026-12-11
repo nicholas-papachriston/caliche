@@ -237,3 +237,101 @@ fn a_jj_workspace_without_git_applies_its_gitignore() {
         )
     );
 }
+
+/// What git and each walk list in a work tree whose `.git` directory
+/// holds a `HEAD` and a `commondir` naming the git directory `store`.
+/// `store` folds case and its `info/exclude` hides `a.log`; the `.git`
+/// directory's own `info/exclude` hides `b.log`. The work tree's
+/// `.gitignore` hides `secret.env`.
+#[expect(clippy::expect_used, reason = "test helper panics with context")]
+fn common_dir_listed() -> Vec<(&'static str, &'static str, Vec<String>)> {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let top = tmp.path().canonicalize().expect("top");
+    let global = top.join("global-excludes");
+    std::fs::write(&global, "").expect("global");
+    let git = |args: &[&str], dir: &std::path::Path| {
+        let status = oracle_git()
+            .args(args)
+            .current_dir(dir)
+            .status()
+            .expect("git");
+        assert!(status.success(), "{args:?}");
+    };
+    git(&["init", "-q", "--bare", "store"], &top);
+    let store = top.join("store");
+    git(&["config", "core.bare", "false"], &store);
+    git(&["config", "core.ignorecase", "true"], &store);
+    let work = top.join("work");
+    for (path, text) in [
+        (".git/HEAD", "ref: refs/heads/main\n"),
+        (".git/commondir", "../../store\n"),
+        (".git/info/exclude", "b.log\n"),
+        (".gitignore", "secret.env\n"),
+        ("ok.rs", "o"),
+        ("a.log", "l"),
+        ("b.log", "l"),
+        ("Secret.env", "s"),
+        ("sub/ok.rs", "o"),
+        ("sub/a.log", "l"),
+        ("sub/b.log", "l"),
+        ("sub/Secret.env", "s"),
+    ] {
+        let path = work.join(path);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("dirs");
+        std::fs::write(path, text).expect("write");
+    }
+    let mut exclude = std::fs::read_to_string(store.join("info/exclude")).unwrap_or_default();
+    exclude.push_str("a.log\n");
+    std::fs::write(store.join("info/exclude"), exclude).expect("exclude");
+    let output = oracle_git()
+        .env("GIT_CEILING_DIRECTORIES", &top)
+        .arg("-c")
+        .arg(format!("core.excludesFile={}", global.display()))
+        .args(["ls-files", "--others", "--exclude-standard", "-z"])
+        .current_dir(&work)
+        .output()
+        .expect("git ls-files");
+    assert!(output.status.success(), "{output:?}");
+    let git_files = String::from_utf8(output.stdout)
+        .expect("utf-8 names")
+        .split('\0')
+        .filter(|name| !name.is_empty() && !name.starts_with('.'))
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    let sorted = |set: BTreeSet<String>| set.into_iter().collect::<Vec<_>>();
+    let mut rows = vec![("git", "", git_files)];
+    for (walk, ignores) in [("tools", Ignores::Tools), ("repo-map", Ignores::RepoMap)] {
+        for root in ["", "sub"] {
+            rows.push((
+                walk,
+                root,
+                sorted(walk_listed(&work.join(root), &global, ignores)),
+            ));
+        }
+    }
+    rows
+}
+
+/// A `.git` directory with a `commondir`: git reads the config and
+/// `info/exclude` of the common directory, not of the `.git` directory.
+#[test]
+fn a_git_dir_with_a_commondir_reads_the_common_dir() {
+    let names = |names: &[&str]| {
+        names
+            .iter()
+            .map(|&name| name.to_owned())
+            .collect::<Vec<_>>()
+    };
+    let top = || names(&["b.log", "ok.rs", "sub/b.log", "sub/ok.rs"]);
+    let sub = || names(&["b.log", "ok.rs"]);
+    assert_eq!(
+        common_dir_listed(),
+        vec![
+            ("git", "", top()),
+            ("tools", "", top()),
+            ("tools", "sub", sub()),
+            ("repo-map", "", top()),
+            ("repo-map", "sub", sub()),
+        ]
+    );
+}
