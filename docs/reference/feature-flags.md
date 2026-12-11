@@ -188,7 +188,7 @@ The `caliche_cli` crate has its own features for the providers and local backend
 | `bedrock` | AWS Bedrock. |
 | `azure-openai` | Azure OpenAI. |
 | `local-inference` | Local generation with Candle and ONNX Runtime. |
-| `local-inference-candle` | Local generation with Candle only, the pure-Rust backend. It builds with no network access, and the merge gate lints it. |
+| `local-inference-candle` | Local generation with Candle only. It needs no prebuilt native inference library and builds with no network access (some dependencies compile bundled C), and the merge gate lints it. |
 | `local-inference-llamacpp` | Local generation of GGUF models with llama.cpp. |
 | `inference-mlx` | Local generation with MLX on Apple silicon. |
 
