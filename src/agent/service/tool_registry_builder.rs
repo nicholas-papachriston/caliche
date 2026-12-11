@@ -648,6 +648,33 @@ fn register_custom_tools(tool_registry: &mut ToolRegistry, custom_tools: &[Arc<d
 mod tests {
     use super::*;
 
+    /// Every tool the builder can register in this build is a known tool
+    /// name, so a template may name it.
+    #[test]
+    fn every_registrable_tool_is_a_known_tool_name() {
+        let builder = ToolRegistryBuilder::new(ProviderType::OpenAI);
+        let mut names = [MutationStyle::default(), MutationStyle::ApplyPatch]
+            .into_iter()
+            .flat_map(|style| builder.collect_available_tools(style))
+            .map(|(name, _)| name)
+            .collect::<Vec<_>>();
+        names.extend(
+            [
+                "perplexity_search",
+                "semantic_search",
+                "graph_query",
+                "graph_explorer",
+            ]
+            .map(String::from),
+        );
+        names.push(TOOL_GENERATE_IMAGE.to_owned());
+
+        assert_eq!(
+            crate::agent::tools::names::unknown_tool_names(names.iter().map(String::as_str)),
+            Vec::<&str>::new()
+        );
+    }
+
     #[tokio::test]
     async fn builds_registry_from_typed_builtins() {
         let registry = ToolRegistryBuilder::new(ProviderType::OpenAI)

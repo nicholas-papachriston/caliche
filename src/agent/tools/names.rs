@@ -14,6 +14,62 @@ pub const TOOL_APPLY_PATCH: &str = "apply_patch";
 #[cfg(feature = "plugins")]
 pub const TOOL_PLUGIN: &str = "plugin";
 
+/// Every name an agent's tool list acts on, in any build: the tools the
+/// tool registry builder can register, the `BuiltInTool` names, and the
+/// group names the builder expands (`shell`, `web`, `memory`, `session`).
+/// A build without a tool's feature still knows the tool's name.
+pub const KNOWN_TOOL_NAMES: &[&str] = &[
+    TOOL_APPLY_PATCH,
+    "ast",
+    TOOL_BASH,
+    "calculator",
+    TOOL_CONTEXT_GET,
+    TOOL_CONTEXT_SET,
+    "data_manipulation",
+    TOOL_EXECUTE_PYTHON,
+    TOOL_FILESYSTEM,
+    TOOL_GENERATE_IMAGE,
+    TOOL_GIT,
+    "graph_explorer",
+    "graph_query",
+    "handoff",
+    TOOL_HTTP,
+    "lsp_diagnostics",
+    "lsp_hover",
+    "lsp_symbols",
+    "memory",
+    "perplexity_search",
+    "process_document",
+    "semantic_search",
+    "session",
+    "sessions_history",
+    "sessions_list",
+    "sessions_send",
+    "sessions_spawn",
+    "shell",
+    TOOL_SQL_EXECUTION,
+    "sql_generation",
+    "verify_integration",
+    "web",
+    TOOL_WEB_FETCH,
+    TOOL_WEB_SEARCH,
+    TOOL_WORKSPACE,
+];
+
+/// The names in `names` that are not in [`KNOWN_TOOL_NAMES`], compared
+/// without regard to ASCII case, in the order given.
+#[must_use]
+pub fn unknown_tool_names<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
+    names
+        .into_iter()
+        .filter(|name| {
+            !KNOWN_TOOL_NAMES
+                .iter()
+                .any(|known| known.eq_ignore_ascii_case(name))
+        })
+        .collect()
+}
+
 /// Opt-in `--profile lean` roster: filesystem and shell only.
 pub const LEAN_DEMO_TOOLS: &[&str] = &[TOOL_BASH, TOOL_FILESYSTEM];
 
