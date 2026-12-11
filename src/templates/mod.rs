@@ -252,8 +252,18 @@ impl AgentTemplate {
             builder = builder.system_prompt(prompt.clone());
         }
 
-        // Enable tools
+        // Enable tools. An agent builder skips a name that matches no tool,
+        // so a misspelled name in a template is refused here.
         if let Some(ref tools) = config.tools {
+            let unknown =
+                crate::agent::tools::names::unknown_tool_names(tools.iter().map(String::as_str));
+            if !unknown.is_empty() {
+                anyhow::bail!(
+                    "template {} names tools that do not exist: {}",
+                    self.id(),
+                    unknown.join(", ")
+                );
+            }
             for tool in tools {
                 builder = builder.enable_tool(tool);
             }
