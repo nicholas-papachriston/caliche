@@ -42,7 +42,7 @@ config:
     - "http"
     - "perplexity_search"
   memory:
-    type: "entity"
+    type: "summary"
     max_tokens: 8000
 variables:
   jurisdiction:
