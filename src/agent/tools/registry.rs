@@ -77,21 +77,16 @@ impl ToolRegistry {
         caliche_policy::tool_name_as_run(name)
     }
 
-    /// Expand ergonomic aliases used when building active-tool filters.
-    ///
-    /// Matches `ToolRegistryBuilder::expand_canonical_aliases`: `session` becomes
-    /// the full sessions_* family so activation stays consistent with registration.
+    /// Expand a requested name for active-tool filters into the names its
+    /// tools register under. It reads the same alias table as
+    /// `ToolRegistryBuilder::expand_canonical_aliases`, through
+    /// [`crate::agent::tools::names::registered_names`], so a name activates
+    /// exactly the tools it registers.
     fn expand_tool_alias_names(name: &str) -> Vec<String> {
-        let trimmed = name.trim();
-        if trimmed.eq_ignore_ascii_case("session") {
-            return vec![
-                "sessions_list".to_string(),
-                "sessions_history".to_string(),
-                "sessions_send".to_string(),
-                "sessions_spawn".to_string(),
-            ];
-        }
-        vec![Self::canonical_tool_name(trimmed).to_string()]
+        crate::agent::tools::names::registered_names(name.trim())
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
     }
 
     #[must_use]
@@ -918,6 +913,40 @@ mod tests {
             registry.get("session").map(|tool| tool.name().to_string()),
             Some("sessions_send".into())
         );
+    }
+
+    #[test]
+    fn a_requested_name_activates_the_tools_it_registers() {
+        let registry = ToolRegistry::new();
+        for name in [
+            "sql_generate",
+            "sql_execute",
+            "sessions_list",
+            "sessions_history",
+            "sessions_send",
+            "sessions_spawn",
+            "bash",
+        ] {
+            registry.register(Arc::new(DummyTool { name }));
+        }
+
+        registry.set_active_tools(Some(["sql_execution"]));
+        assert_eq!(registry.active_tool_names(), vec!["sql_execute"]);
+
+        registry.set_active_tools(Some(["Session"]));
+        assert_eq!(
+            registry.active_tool_names(),
+            vec![
+                "sessions_history",
+                "sessions_list",
+                "sessions_send",
+                "sessions_spawn"
+            ]
+        );
+
+        registry.activate([" sql_generation "]);
+        registry.deactivate(["session"]);
+        assert_eq!(registry.active_tool_names(), vec!["sql_generate"]);
     }
 
     #[tokio::test]
