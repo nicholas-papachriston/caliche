@@ -309,7 +309,8 @@ impl ToolRegistryBuilder {
         let mut names_set = self.tool_names.as_ref().map(|names| {
             names
                 .iter()
-                .map(|n| n.to_ascii_lowercase())
+                .map(String::as_str)
+                .map(crate::agent::tools::names::normalized_name)
                 .collect::<std::collections::HashSet<String>>()
         });
         if !self.built_in_tools.is_empty() {
@@ -689,6 +690,20 @@ mod tests {
 
         assert!(registry.get("calculator").is_some());
         assert!(registry.get("http").is_some());
+    }
+
+    #[tokio::test]
+    async fn a_requested_name_registers_its_tool_whatever_its_case_and_space() {
+        let registry = ToolRegistryBuilder::new(ProviderType::OpenAI)
+            .with_tool_names(Some(vec![" Bash ".to_string()]))
+            .build()
+            .await
+            .expect("tool registry should build");
+
+        assert_eq!(
+            registry.get("bash").map(|tool| tool.name().to_owned()),
+            Some("bash".to_owned())
+        );
     }
 
     #[tokio::test]

@@ -22,6 +22,6 @@ async fn inactive_tools_are_hidden_from_schemas_and_execution() {
         .await;
     assert!(!inactive.success);
 
-    registry.activate(["apply_patch"]);
+    assert_eq!(registry.activate(["apply_patch"]), Ok(()));
     assert_eq!(registry.get_tool_schemas().len(), 2);
 }
