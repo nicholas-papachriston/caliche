@@ -268,11 +268,10 @@ fn infer_category_from_name(name: &str) -> ToolCategory {
         || n.contains("edit")
         || n.contains("bash")
         || n.contains("execute")
-        || n.contains("sql_execution")
         || n.contains("git_commit")
     {
         ToolCategory::Execution
-    } else if n.contains("sql_generation")
+    } else if n == crate::agent::tools::names::TOOL_SQL_GENERATE
         || n.contains("data")
         || n.contains("rag")
         || n.contains("analy")
@@ -382,6 +381,12 @@ pub fn order_tool_schemas_by_relevance(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_sql_tools_are_categorized_by_their_registered_names() {
+        assert_eq!(inferred_category("sql_generate"), ToolCategory::Analysis);
+        assert_eq!(inferred_category("sql_execute"), ToolCategory::Execution);
+    }
 
     #[test]
     fn test_tool_category_conversion() {

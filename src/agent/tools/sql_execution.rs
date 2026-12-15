@@ -154,7 +154,7 @@ impl SqlExecutionTool {
     }
 }
 
-const NAME: &str = "sql_execute";
+const NAME: &str = crate::agent::tools::names::TOOL_SQL_EXECUTE;
 const DESCRIPTION: &str = "Execute SQL statements against a configured database. \
 Supports read queries (SELECT/EXPLAIN) and write operations, returning results as JSON.";
 

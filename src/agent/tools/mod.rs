@@ -284,9 +284,9 @@ impl BuiltInTool {
             #[cfg(feature = "tools-document")]
             Self::ProcessDocument => "process_document",
             #[cfg(feature = "tools-rag")]
-            Self::SqlGeneration => "sql_generation",
+            Self::SqlGeneration => names::TOOL_SQL_GENERATION,
             #[cfg(feature = "tools-sql")]
-            Self::SqlExecution => "sql_execution",
+            Self::SqlExecution => names::TOOL_SQL_EXECUTION,
             #[cfg(feature = "lsp")]
             Self::LspDiagnostics => "lsp_diagnostics",
             #[cfg(feature = "lsp")]
@@ -379,7 +379,7 @@ impl BuiltInTool {
             {
                 None
             }
-        } else if s.eq_ignore_ascii_case("sql_generation") {
+        } else if s.eq_ignore_ascii_case(names::TOOL_SQL_GENERATION) {
             #[cfg(feature = "tools-rag")]
             {
                 Some(Self::SqlGeneration)
@@ -388,7 +388,7 @@ impl BuiltInTool {
             {
                 None
             }
-        } else if s.eq_ignore_ascii_case("sql_execution") {
+        } else if s.eq_ignore_ascii_case(names::TOOL_SQL_EXECUTION) {
             #[cfg(feature = "tools-sql")]
             {
                 Some(Self::SqlExecution)

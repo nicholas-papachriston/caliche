@@ -37,8 +37,8 @@
 use crate::agent::tools::AstTool;
 use crate::agent::tools::names::{
     CODING_DEFAULT_TOOLS, EXTENDED_DEFAULT_TOOLS, TOOL_APPLY_PATCH, TOOL_EXECUTE_PYTHON,
-    TOOL_FILESYSTEM, TOOL_GENERATE_IMAGE, TOOL_HTTP, TOOL_WEB_FETCH, TOOL_WEB_SEARCH,
-    TOOL_WORKSPACE,
+    TOOL_FILESYSTEM, TOOL_GENERATE_IMAGE, TOOL_HTTP, TOOL_REQUEST_ALIASES, TOOL_WEB_FETCH,
+    TOOL_WEB_SEARCH, TOOL_WORKSPACE,
 };
 use crate::agent::tools::{
     ApplyPatchTool, BashTool, BuiltInTool, CalculatorTool, CodeExecutionTool, DataManipulationTool,
@@ -446,23 +446,13 @@ impl ToolRegistryBuilder {
             return;
         };
 
-        if names.contains("shell") {
-            names.insert("bash".to_string());
-        }
-        if names.contains("web") {
-            names.insert(TOOL_HTTP.to_string());
-        }
-        if names.contains("memory") {
-            names.insert(TOOL_WORKSPACE.to_string());
-        }
         // Do not expand bare "search" — it collided with MCP code-mode `search` and pulled
         // semantic/perplexity into coding sessions. Request `semantic_search` /
         // `perplexity_search` explicitly; use `fs` op=grep for codebase search.
-        if names.contains("session") {
-            names.insert("sessions_list".to_string());
-            names.insert("sessions_history".to_string());
-            names.insert("sessions_send".to_string());
-            names.insert("sessions_spawn".to_string());
+        for (alias, registered) in TOOL_REQUEST_ALIASES {
+            if names.contains(*alias) {
+                names.extend(registered.iter().map(|name| (*name).to_owned()));
+            }
         }
     }
 

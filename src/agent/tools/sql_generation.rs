@@ -177,7 +177,7 @@ If the request cannot be satisfied, explain why in a SQL comment.",
     }
 }
 
-const NAME: &str = "sql_generate";
+const NAME: &str = crate::agent::tools::names::TOOL_SQL_GENERATE;
 const DESCRIPTION: &str = "Generate safe, dialect-aware SQL using vectorized schema context. \
 Provide a natural language task and optional namespace/dialect. The tool embeds the task, \
 retrieves relevant schema snippets, and uses the LLM to author the final SQL query.";
