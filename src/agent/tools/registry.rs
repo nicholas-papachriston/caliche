@@ -152,15 +152,16 @@ impl ToolRegistry {
     }
 
     /// Resolve every requested name before any change, so one bad name
-    /// leaves the active set as it was.
+    /// leaves the active set as it was. Callers hold the `tools` guard until
+    /// they have written the active set, so an `unregister` cannot land
+    /// between the two and leave a name with no tool behind it.
     fn resolve_requested_names(
-        &self,
+        tools: &HashMap<String, Arc<dyn Tool>>,
         names: impl IntoIterator<Item = impl AsRef<str>>,
     ) -> Result<HashSet<String>, ToolNameError> {
-        let tools = self.tools.read();
         let mut resolved = HashSet::new();
         for name in names {
-            resolved.extend(Self::resolve_requested_name(&tools, name.as_ref())?);
+            resolved.extend(Self::resolve_requested_name(tools, name.as_ref())?);
         }
         Ok(resolved)
     }
@@ -226,10 +227,12 @@ impl ToolRegistry {
         &self,
         names: Option<impl IntoIterator<Item = impl AsRef<str>>>,
     ) -> Result<(), ToolNameError> {
+        let tools = self.tools.read();
         let next = names
-            .map(|names| self.resolve_requested_names(names))
+            .map(|names| Self::resolve_requested_names(&tools, names))
             .transpose()?;
         *self.active.write() = next;
+        drop(tools);
         self.bump_version();
         Ok(())
     }
@@ -242,11 +245,13 @@ impl ToolRegistry {
         &self,
         names: impl IntoIterator<Item = impl AsRef<str>>,
     ) -> Result<(), ToolNameError> {
-        let resolved = self.resolve_requested_names(names)?;
+        let tools = self.tools.read();
+        let resolved = Self::resolve_requested_names(&tools, names)?;
         self.active
             .write()
             .get_or_insert_with(HashSet::new)
             .extend(resolved);
+        drop(tools);
         self.bump_version();
         Ok(())
     }
@@ -261,16 +266,16 @@ impl ToolRegistry {
         &self,
         names: impl IntoIterator<Item = impl AsRef<str>>,
     ) -> Result<(), ToolNameError> {
-        let resolved = self.resolve_requested_names(names)?;
-        // Read the registered names before taking the active lock: the
-        // registration paths lock `tools` before `active`.
-        let registered: HashSet<String> = self.tools.read().keys().cloned().collect();
+        // Every path locks `tools` before `active`.
+        let tools = self.tools.read();
+        let resolved = Self::resolve_requested_names(&tools, names)?;
         let mut guard = self.active.write();
-        let set = guard.get_or_insert(registered);
+        let set = guard.get_or_insert_with(|| tools.keys().cloned().collect());
         for name in &resolved {
             set.remove(name);
         }
         drop(guard);
+        drop(tools);
         self.bump_version();
         Ok(())
     }
@@ -333,9 +338,12 @@ impl ToolRegistry {
 
     /// Remove a tool by name (e.g. for plugin delete/update).
     pub fn unregister(&self, name: &str) {
-        self.tools.write().remove(name);
-        if let Some(set) = self.active.write().as_mut() {
-            set.remove(name);
+        {
+            let mut tools = self.tools.write();
+            tools.remove(name);
+            if let Some(set) = self.active.write().as_mut() {
+                set.remove(name);
+            }
         }
         self.bump_version();
     }
@@ -1159,6 +1167,30 @@ mod tests {
             registry.get("web").map(|tool| tool.name().to_owned()),
             Some("http".to_owned())
         );
+    }
+
+    #[test]
+    fn an_unregister_during_activate_leaves_no_name_without_a_tool() {
+        let registry = ToolRegistry::new();
+        registry.register(Arc::new(DummyTool { name: "bash" }));
+        assert_eq!(registry.set_active_tools(Some(["bash"])), Ok(()));
+
+        for _ in 0..5_000 {
+            registry.register(Arc::new(DummyTool { name: "x" }));
+            let start = std::sync::Barrier::new(2);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    start.wait();
+                    let _activated_or_unknown = registry.activate(["x"]);
+                });
+                start.wait();
+                registry.unregister("x");
+            });
+            registry.register(Arc::new(DummyTool { name: "x" }));
+            assert!(!registry.is_active("x"));
+            registry.unregister("x");
+        }
+        assert_eq!(registry.active_tool_names(), vec!["bash"]);
     }
 
     #[tokio::test]
