@@ -78,12 +78,14 @@ impl ToolRegistry {
     }
 
     /// Expand a requested name for active-tool filters into the names its
-    /// tools register under. It reads the same alias table as
-    /// `ToolRegistryBuilder::expand_canonical_aliases`, through
+    /// tools register under. It normalizes the name and reads the alias table
+    /// as `ToolRegistryBuilder` does, through
+    /// [`crate::agent::tools::names::normalized_name`] and
     /// [`crate::agent::tools::names::registered_names`], so a name activates
     /// exactly the tools it registers.
     fn expand_tool_alias_names(name: &str) -> Vec<String> {
-        crate::agent::tools::names::registered_names(name.trim())
+        let normalized = crate::agent::tools::names::normalized_name(name);
+        crate::agent::tools::names::registered_names(&normalized)
             .into_iter()
             .map(str::to_owned)
             .collect()
@@ -947,6 +949,11 @@ mod tests {
         registry.activate([" sql_generation "]);
         registry.deactivate(["session"]);
         assert_eq!(registry.active_tool_names(), vec!["sql_generate"]);
+
+        registry.set_active_tools(Some(["Bash"]));
+        assert_eq!(registry.active_tool_names(), vec!["bash"]);
+        registry.deactivate([" BASH "]);
+        assert_eq!(registry.active_tool_names(), Vec::<String>::new());
     }
 
     #[tokio::test]

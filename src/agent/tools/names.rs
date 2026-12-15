@@ -98,6 +98,14 @@ pub const TOOL_REQUEST_ALIASES: &[(&str, &[&str])] = &[
     (TOOL_SQL_EXECUTION, &[TOOL_SQL_EXECUTE]),
 ];
 
+/// The form a requested tool name is matched in: surrounding space trimmed
+/// and ASCII lowercase, as every registered name is. The registry builder
+/// and the active-tool filter both read requested names through it.
+#[must_use]
+pub fn normalized_name(requested: &str) -> String {
+    requested.trim().to_ascii_lowercase()
+}
+
 /// The names the tools a requested name stands for register under, which
 /// are the names the model calls. Matched without regard to case.
 #[must_use]
