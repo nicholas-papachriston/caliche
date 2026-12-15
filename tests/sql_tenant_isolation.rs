@@ -7,7 +7,9 @@ use async_trait::async_trait;
 use caliche::UserContext;
 use caliche::agent::tools::sql_execution::{SqlExecutionPolicy, SqlExecutionResult};
 use caliche::agent::tools::sql_tenant_filter::IsolationStrategy;
-use caliche::agent::tools::{SqlExecutionTool, SqlExecutor, TenantFilterConfig, Tool};
+use caliche::agent::tools::{
+    SqlExecutionTool, SqlExecutor, TenantFilterConfig, Tool, ToolCapability, ToolMeta,
+};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 
@@ -234,4 +236,14 @@ async fn disabled_runs_sql_unchanged() {
     assert_eq!(payload["rows"], json!([{"id": 1}]));
     assert_eq!(payload.get("tenant_filter_applied"), None);
     assert_eq!(executor.received(), vec![sql.to_string()]);
+}
+
+#[test]
+fn the_sql_execution_tool_requires_credentials() {
+    let (_, tool) = tool(TenantFilterConfig::default());
+    assert_eq!(tool.name(), "sql_execute");
+    assert_eq!(
+        tool.capabilities(),
+        vec![ToolCapability::RequiresCredentials]
+    );
 }

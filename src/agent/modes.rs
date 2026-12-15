@@ -7,8 +7,7 @@
 
 use crate::agent::tools::metadata::is_likely_side_effecting_tool;
 use crate::agent::tools::names::{
-    TOOL_APPLY_PATCH, TOOL_BASH, TOOL_EXECUTE_PYTHON, TOOL_FILESYSTEM, TOOL_HTTP,
-    TOOL_SQL_EXECUTION,
+    TOOL_APPLY_PATCH, TOOL_BASH, TOOL_EXECUTE_PYTHON, TOOL_FILESYSTEM, TOOL_HTTP, TOOL_SQL_EXECUTE,
 };
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -84,14 +83,14 @@ impl std::str::FromStr for InteractionMode {
 /// - `apply_patch`: freeform multi-file mutations
 /// - bash: runs shell commands that can mutate state
 /// - `execute_python`: runs Python code that can mutate state
-/// - `sql_execution`: executes SQL (INSERT/UPDATE/DELETE)
+/// - `sql_execute`: executes SQL (INSERT/UPDATE/DELETE)
 /// - http: supports POST/PUT/DELETE/PATCH methods that mutate remote state
 pub(crate) const WRITE_TOOLS: &[&str] = &[
     TOOL_FILESYSTEM,
     TOOL_APPLY_PATCH,
     TOOL_BASH,
     TOOL_EXECUTE_PYTHON,
-    TOOL_SQL_EXECUTION,
+    TOOL_SQL_EXECUTE,
     TOOL_HTTP,
 ];
 
@@ -129,7 +128,7 @@ pub(crate) const PLAN_MODE_PROMPT: &str = r"You are in PLANNING MODE. Your role 
 Do NOT write code or make changes. Focus on understanding and planning.
 When you have enough information, present the plan for user approval.
 
-Use ONLY these read-only tools to understand the codebase: fs (op=read/list/grep), workspace, semantic_search (if available). Use write_plan only once to save the final plan document (e.g. PLAN.md) when ready; do not use write_plan for source code or multiple files. Do NOT use fs with op=write/edit/delete, bash, execute_python, git with operation=commit, sql_execution, or http.
+Use ONLY these read-only tools to understand the codebase: fs (op=read/list/grep), workspace, semantic_search (if available). Use write_plan only once to save the final plan document (e.g. PLAN.md) when ready; do not use write_plan for source code or multiple files. Do NOT use fs with op=write/edit/delete, bash, execute_python, git with operation=commit, sql_execute, or http.
 ";
 
 /// System prompt for Ask mode.
@@ -476,6 +475,20 @@ mod tests {
         assert!(!is_write_tool("workspace"));
         assert!(!is_write_tool("web_search"));
         assert!(!is_write_tool("web_fetch"));
+    }
+
+    #[test]
+    fn readonly_modes_block_the_registered_sql_execution_tool_by_name() {
+        use crate::agent::tools::names::TOOL_SQL_EXECUTION;
+        assert!(readonly_blocked_tools().contains(&TOOL_SQL_EXECUTE));
+        assert!(!readonly_blocked_tools().contains(&TOOL_SQL_EXECUTION));
+    }
+
+    #[test]
+    fn the_plan_prompt_names_the_registered_sql_execution_tool() {
+        use crate::agent::tools::names::TOOL_SQL_EXECUTION;
+        assert!(PLAN_MODE_PROMPT.contains(&format!(", {TOOL_SQL_EXECUTE}, or http.")));
+        assert!(!PLAN_MODE_PROMPT.contains(TOOL_SQL_EXECUTION));
     }
 
     #[test]

@@ -138,4 +138,4 @@ pub use shadow::{
     evaluate_tool_gate, observe_shadow, shadow_enabled_value,
 };
 pub use source::{PolicySource, ingest_source, source_rules};
-pub use tool_name::{TOOL_ALIASES, tool_name_as_run};
+pub use tool_name::{SQL_EXECUTE_TOOL, TOOL_ALIASES, tool_name_as_run};

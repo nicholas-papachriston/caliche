@@ -390,6 +390,82 @@ fn required_values(
         .collect()
 }
 
+/// The words a template's system prompt sets in backticks.
+fn backticked(prompt: &str) -> impl Iterator<Item = &str> {
+    prompt.split('`').skip(1).step_by(2)
+}
+
+#[tokio::test]
+async fn every_tool_a_bundled_prompt_names_is_one_its_template_registers() {
+    use caliche::agent::tools::BuiltInTool;
+    use caliche::agent::tools::names::{
+        TOOL_REQUEST_ALIASES, TOOL_SQL_EXECUTION, TOOL_SQL_GENERATION, registered_names,
+    };
+    let mut registry = TemplateRegistry::new();
+    registry.add_template_dir("templates");
+    registry
+        .load_templates()
+        .await
+        .expect("Failed to load templates");
+
+    // Each template's prompt and the names its tools register under: its
+    // tool list with each requested name mapped to those names, plus the
+    // SQL tools when it configures them.
+    let templates: Vec<(String, String, Vec<String>)> = registry
+        .list()
+        .into_iter()
+        .map(|template| {
+            let mut registers: Vec<String> = template
+                .config
+                .tools
+                .iter()
+                .flatten()
+                .flat_map(|requested| registered_names(requested))
+                .map(str::to_owned)
+                .collect();
+            if template.config.sql_tools.is_some() {
+                registers.extend(
+                    [TOOL_SQL_GENERATION, TOOL_SQL_EXECUTION]
+                        .into_iter()
+                        .flat_map(registered_names)
+                        .map(str::to_owned),
+                );
+            }
+            let prompt = template.config.system_prompt.clone().unwrap_or_default();
+            (template.id(), prompt, registers)
+        })
+        .collect();
+
+    // A backticked word names a tool when a tool list can request it or
+    // some bundled template's tools register under it.
+    let is_alias = |word: &str| TOOL_REQUEST_ALIASES.iter().any(|(alias, _)| *alias == word);
+    let names_a_tool = |word: &str| {
+        is_alias(word)
+            || BuiltInTool::try_from_str(word).is_some()
+            || templates
+                .iter()
+                .any(|(_, _, registers)| registers.iter().any(|name| name == word))
+    };
+    let mut not_registered: Vec<String> = templates
+        .iter()
+        .flat_map(|(id, prompt, registers)| {
+            backticked(prompt)
+                .filter(|word| {
+                    names_a_tool(word)
+                        && (is_alias(word) || !registers.iter().any(|name| name == word))
+                })
+                .map(move |word| format!("{id}: {word}"))
+        })
+        .collect();
+    not_registered.sort();
+    not_registered.dedup();
+    assert_eq!(
+        not_registered,
+        Vec::<String>::new(),
+        "tools a bundled prompt names that are not a name its template's tools register under"
+    );
+}
+
 #[tokio::test]
 async fn every_bundled_template_builds_an_agent() {
     let mut registry = TemplateRegistry::new();

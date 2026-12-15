@@ -5,7 +5,44 @@ pub const TOOL_WEB_SEARCH: &str = "web_search";
 pub const TOOL_WEB_FETCH: &str = "web_fetch";
 pub const TOOL_EXECUTE_PYTHON: &str = "execute_python";
 pub const TOOL_GIT: &str = "git";
+/// Name a tool list uses to request the SQL generation tool.
+pub const TOOL_SQL_GENERATION: &str = "sql_generation";
+/// Name a tool list uses to request the SQL execution tool.
 pub const TOOL_SQL_EXECUTION: &str = "sql_execution";
+/// Name the SQL generation tool registers under, which the model calls.
+pub const TOOL_SQL_GENERATE: &str = "sql_generate";
+/// Name the SQL execution tool registers under, which the model calls.
+pub const TOOL_SQL_EXECUTE: &str = caliche_policy::SQL_EXECUTE_TOOL;
+
+/// Names a tool list may request that register as other tools, each with
+/// the names its tools register under. Every other requested name registers
+/// under itself.
+pub const TOOL_REQUEST_ALIASES: &[(&str, &[&str])] = &[
+    ("shell", &[TOOL_BASH]),
+    ("web", &[TOOL_HTTP]),
+    ("memory", &[TOOL_WORKSPACE]),
+    (
+        "session",
+        &[
+            "sessions_list",
+            "sessions_history",
+            "sessions_send",
+            "sessions_spawn",
+        ],
+    ),
+    (TOOL_SQL_GENERATION, &[TOOL_SQL_GENERATE]),
+    (TOOL_SQL_EXECUTION, &[TOOL_SQL_EXECUTE]),
+];
+
+/// The names the tools a requested name stands for register under, which
+/// are the names the model calls. Matched without regard to case.
+#[must_use]
+pub fn registered_names(requested: &str) -> Vec<&str> {
+    TOOL_REQUEST_ALIASES
+        .iter()
+        .find(|(alias, _)| alias.eq_ignore_ascii_case(requested))
+        .map_or_else(|| vec![requested], |(_, names)| names.to_vec())
+}
 pub const TOOL_CONTEXT_GET: &str = "context_get";
 pub const TOOL_CONTEXT_SET: &str = "context_set";
 pub const TOOL_WORKSPACE: &str = "workspace";

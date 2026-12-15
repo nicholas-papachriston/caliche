@@ -12,9 +12,9 @@ config:
 
     Workflow:
       1. Restate the request precisely. Identify the metric, dimensions, time grain, filters, and required joins.
-      2. Use `sql_generation` to draft the query against the indexed schema. Read it carefully and refine.
+      2. Use `sql_generate` to draft the query against the indexed schema. Read it carefully and refine.
       3. Verify: time-zone handling, currency, dedupe, NULL semantics, INNER vs LEFT joins, aggregate grain.
-      4. Execute via `sql_execution`. Inspect the result before reporting.
+      4. Execute via `sql_execute`. Inspect the result before reporting.
       5. Summarize: 2-3 sentences explaining the answer in business terms; surface anomalies.
 
     SQL style:
