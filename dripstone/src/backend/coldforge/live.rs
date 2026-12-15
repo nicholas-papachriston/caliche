@@ -356,6 +356,13 @@ fn minio_config() -> Result<ObjectStoreConfig, DripstoneError> {
     ))
 }
 
+#[cfg_attr(
+    not(feature = "redis-backend"),
+    expect(
+        clippy::unused_async,
+        reason = "the s3-redis backend awaits its Redis connection when redis-backend is on"
+    )
+)]
 async fn connect_hot(
     options: &LiveAwsOptions,
 ) -> Result<Option<Arc<dyn Backend + Send + Sync>>, DripstoneError> {

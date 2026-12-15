@@ -49,6 +49,10 @@ struct MinioEnv {
     bucket: String,
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "the ignored MinIO tests cannot run without an endpoint, so a missing one fails the run"
+)]
 fn minio_env() -> MinioEnv {
     let endpoint = env::var("OBJECT_STORE_ENDPOINT")
         .or_else(|_| env::var("DRIPSTONE_MINIO_ENDPOINT"))
