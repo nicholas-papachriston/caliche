@@ -14,35 +14,6 @@ pub const TOOL_SQL_GENERATE: &str = "sql_generate";
 /// Name the SQL execution tool registers under, which the model calls.
 pub const TOOL_SQL_EXECUTE: &str = caliche_policy::SQL_EXECUTE_TOOL;
 
-/// Names a tool list may request that register as other tools, each with
-/// the names its tools register under. Every other requested name registers
-/// under itself.
-pub const TOOL_REQUEST_ALIASES: &[(&str, &[&str])] = &[
-    ("shell", &[TOOL_BASH]),
-    ("web", &[TOOL_HTTP]),
-    ("memory", &[TOOL_WORKSPACE]),
-    (
-        "session",
-        &[
-            "sessions_list",
-            "sessions_history",
-            "sessions_send",
-            "sessions_spawn",
-        ],
-    ),
-    (TOOL_SQL_GENERATION, &[TOOL_SQL_GENERATE]),
-    (TOOL_SQL_EXECUTION, &[TOOL_SQL_EXECUTE]),
-];
-
-/// The names the tools a requested name stands for register under, which
-/// are the names the model calls. Matched without regard to case.
-#[must_use]
-pub fn registered_names(requested: &str) -> Vec<&str> {
-    TOOL_REQUEST_ALIASES
-        .iter()
-        .find(|(alias, _)| alias.eq_ignore_ascii_case(requested))
-        .map_or_else(|| vec![requested], |(_, names)| names.to_vec())
-}
 pub const TOOL_CONTEXT_GET: &str = "context_get";
 pub const TOOL_CONTEXT_SET: &str = "context_set";
 pub const TOOL_WORKSPACE: &str = "workspace";
@@ -85,7 +56,7 @@ pub const KNOWN_TOOL_NAMES: &[&str] = &[
     "sessions_spawn",
     "shell",
     TOOL_SQL_EXECUTION,
-    "sql_generation",
+    TOOL_SQL_GENERATION,
     "verify_integration",
     "web",
     TOOL_WEB_FETCH,
@@ -105,6 +76,36 @@ pub fn unknown_tool_names<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<&
                 .any(|known| known.eq_ignore_ascii_case(name))
         })
         .collect()
+}
+
+/// Names a tool list may request that register as other tools, each with
+/// the names its tools register under. Every other requested name registers
+/// under itself. Each alias is in [`KNOWN_TOOL_NAMES`].
+pub const TOOL_REQUEST_ALIASES: &[(&str, &[&str])] = &[
+    ("shell", &[TOOL_BASH]),
+    ("web", &[TOOL_HTTP]),
+    ("memory", &[TOOL_WORKSPACE]),
+    (
+        "session",
+        &[
+            "sessions_list",
+            "sessions_history",
+            "sessions_send",
+            "sessions_spawn",
+        ],
+    ),
+    (TOOL_SQL_GENERATION, &[TOOL_SQL_GENERATE]),
+    (TOOL_SQL_EXECUTION, &[TOOL_SQL_EXECUTE]),
+];
+
+/// The names the tools a requested name stands for register under, which
+/// are the names the model calls. Matched without regard to case.
+#[must_use]
+pub fn registered_names(requested: &str) -> Vec<&str> {
+    TOOL_REQUEST_ALIASES
+        .iter()
+        .find(|(alias, _)| alias.eq_ignore_ascii_case(requested))
+        .map_or_else(|| vec![requested], |(_, names)| names.to_vec())
 }
 
 /// Opt-in `--profile lean` roster: filesystem and shell only.
@@ -142,4 +143,22 @@ pub fn fs_op(args: &serde_json::Value) -> Option<&str> {
 #[must_use]
 pub fn is_fs_write_op(op: &str) -> bool {
     matches!(op, FS_OP_WRITE | FS_OP_EDIT | FS_OP_DELETE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{TOOL_REQUEST_ALIASES, registered_names, unknown_tool_names};
+
+    #[test]
+    fn every_request_alias_is_a_known_tool_name() {
+        let aliases = TOOL_REQUEST_ALIASES.iter().map(|(alias, _)| *alias);
+        assert_eq!(unknown_tool_names(aliases), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn a_requested_name_maps_to_the_names_its_tools_register_under() {
+        assert_eq!(registered_names("SQL_Execution"), ["sql_execute"]);
+        assert_eq!(registered_names("shell"), ["bash"]);
+        assert_eq!(registered_names("fs"), ["fs"]);
+    }
 }
