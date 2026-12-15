@@ -155,7 +155,7 @@ pub use process_document::ProcessDocumentTool;
 #[cfg(feature = "tools-rag")]
 pub use rag_tool::RagTool;
 pub use read_file::clear_file_memory;
-pub use registry::ToolRegistry;
+pub use registry::{ToolNameError, ToolRegistry};
 pub use research::{
     AgentResearchRunner, ConfigurableResearchServiceFactory, ParallelResearchRunner,
     ResearchRunner, ResearchServiceFactory, ResearchTool, set_research_progress_sink,

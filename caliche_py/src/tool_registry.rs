@@ -3,8 +3,8 @@
 use crate::builtin_tools::PyBuiltinTool;
 use crate::get_runtime;
 use crate::tool::PyTool;
-use caliche::agent::tools::{Tool, ToolRegistry};
-use pyo3::exceptions::PyRuntimeError;
+use caliche::agent::tools::{Tool, ToolNameError, ToolRegistry};
+use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyAnyMethods, PyDict, PyList};
 use std::sync::Arc;
@@ -47,21 +47,27 @@ impl PyToolRegistry {
     }
 
     /// Activate named tools (creating an active set if unrestricted).
-    pub fn activate(&self, names: Vec<String>) {
-        self.inner.activate(names);
+    /// Raises `ValueError` for an unknown or ambiguous name.
+    pub fn activate(&self, names: Vec<String>) -> PyResult<()> {
+        self.inner.activate(names).map_err(name_error)
     }
 
-    /// Deactivate named tools.
-    pub fn deactivate(&self, names: Vec<String>) {
-        self.inner.deactivate(names);
+    /// Deactivate named tools. Raises `ValueError` for an unknown or
+    /// ambiguous name.
+    pub fn deactivate(&self, names: Vec<String>) -> PyResult<()> {
+        self.inner.deactivate(names).map_err(name_error)
     }
 
     /// Replace the active set. Pass `None` to activate all registered tools.
+    /// Raises `ValueError` for an unknown or ambiguous name.
     #[pyo3(signature = (names=None))]
-    pub fn set_active_tools(&self, names: Option<Vec<String>>) {
+    pub fn set_active_tools(&self, names: Option<Vec<String>>) -> PyResult<()> {
         match names {
-            Some(names) => self.inner.set_active_tools(Some(names)),
-            None => self.inner.activate_all(),
+            Some(names) => self.inner.set_active_tools(Some(names)).map_err(name_error),
+            None => {
+                self.inner.activate_all();
+                Ok(())
+            }
         }
     }
 
@@ -154,6 +160,11 @@ impl PyToolRegistry {
         }
         Ok(list.into())
     }
+}
+
+/// A requested name that selects no tool, raised as `ValueError`.
+fn name_error(error: ToolNameError) -> PyErr {
+    PyValueError::new_err(error.to_string())
 }
 
 fn extract_tool(tool_obj: Py<PyAny>) -> PyResult<Arc<dyn Tool>> {
