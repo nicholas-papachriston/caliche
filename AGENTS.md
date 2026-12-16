@@ -130,7 +130,7 @@ CALICHE_WITH_UI=1 ./caliche build-dev  # debug build with the UI and an embedded
 ./caliche rust complexity     # McCabe complexity report (lizard)
 ./caliche rust complexity --gate  # fail above complexity 20 (part of ./caliche ci)
 ./caliche lint           # format and fix Rust, Python (ruff), and JavaScript and TypeScript (oxfmt and oxlint)
-./caliche ci             # local CI: wasm-opt check, fmt-check, Clippy, complexity gate, tests, type checks
+./caliche ci             # local CI: wasm-opt check, test-linux isolation check, fmt-check, Clippy, complexity gate, tests, type checks
 ./caliche clean          # remove all build artifacts
 ```
 
@@ -325,7 +325,7 @@ These test runs are optional, because they need a service, a GPU, a model downlo
 
 Tests that compile only on Linux or only on Windows do not run on macOS, so the gate runs them separately:
 
-- `./caliche rust test-linux` runs the Linux-only tests (the sandbox crate with `all,landlock-net`, the CLI `server_registry` tests, and the Dripstone `loader::resources` tests with `model-download`) in the official Rust image, pinned by digest in `scripts/caliche/rust`. It needs Docker. The container runs as the calling user, without `--privileged` and without named volumes, on a copy of the working tree in a fresh directory that it deletes afterwards. The cgroup tests in `caliche_sandbox/tests/linux.rs` stay ignored there, because the container has no writable cgroup v2.
+- `./caliche rust test-linux` runs the Linux-only tests (the sandbox crate with `all,landlock-net`, the CLI `server_registry` tests, and the Dripstone `loader::resources` tests with `model-download`) in the official Rust image, pinned by digest in `scripts/caliche/rust`. It needs Docker, and the image must already be present: the run passes `--pull=never`, selects the toolchain `rust-toolchain.toml` pins with `RUSTUP_TOOLCHAIN`, and sets `RUSTUP_AUTO_INSTALL=0`, so it fails rather than download an image, toolchain or component. It first checks that the image runs that toolchain. The container runs as the calling user, without `--privileged` and without named volumes, on a copy of the working tree in a fresh directory that it deletes afterwards. The cgroup tests in `caliche_sandbox/tests/linux.rs` stay ignored there, because the container has no writable cgroup v2.
 - `./caliche rust windows-check` fails when a `.rs` file changed since `origin/main` (or `CALICHE_PUSH_BASE`) has `windows` in its path or a cfg that names Windows, unless a green Windows run is recorded for `HEAD`. Run the Windows tests on that commit on a Windows host, in Git Bash: `./caliche rust test-windows > report.txt 2>&1`. It runs every crate with Windows code whole, with no test filter: the sandbox crate with `sandbox-windows`, the CLI library and its `windows_server_registry` test, the Dripstone library, the root library, and the policy library. Record the report with `./caliche rust windows-record <sha> <report>`. A report for another commit, or one that leaves out a command, is refused. It is green only when every command exited 0, no test failed, and no test was filtered out. Records are kept in `$CALICHE_WINDOWS_RUNS`, by default `~/.local/state/caliche/windows-runs`.
 
 A test that was skipped because its variable is unset has not passed. Ignored tests print the reason they are ignored.

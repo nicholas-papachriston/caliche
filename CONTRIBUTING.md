@@ -99,13 +99,14 @@ No Git hook is installed, so run the checks yourself and make sure that they pas
 `./caliche ci` ([scripts/caliche/ci](scripts/caliche/ci)) runs a longer sequence:
 
 1. `bash scripts/check_wasm_opt.sh` checks that the binaryen `wasm-opt` tool meets the requirements.
-2. `./caliche rust fmt-check` checks the Rust formatting.
-3. `./caliche rust clippy` runs Clippy with `-D warnings`.
-4. `./caliche rust complexity --gate` fails when a function exceeds a McCabe cyclomatic complexity of 20.
-5. `./caliche rust test` runs the Rust tests listed above. With `--full`, `./caliche rust test-features` runs instead.
-6. `./caliche js typecheck` type-checks the TypeScript code.
-7. `./caliche test js` builds the JavaScript debug bindings and runs the JavaScript tests with Bun.
-8. `./caliche test py` builds the Python debug bindings and runs the Python tests with pytest.
+2. `bash scripts/check_test_linux_isolation.sh` checks, with a fake `docker`, that `./caliche rust test-linux` never pulls its image or lets rustup install a toolchain or component.
+3. `./caliche rust fmt-check` checks the Rust formatting.
+4. `./caliche rust clippy` runs Clippy with `-D warnings`.
+5. `./caliche rust complexity --gate` fails when a function exceeds a McCabe cyclomatic complexity of 20.
+6. `./caliche rust test` runs the Rust tests listed above. With `--full`, `./caliche rust test-features` runs instead.
+7. `./caliche js typecheck` type-checks the TypeScript code.
+8. `./caliche test js` builds the JavaScript debug bindings and runs the JavaScript tests with Bun.
+9. `./caliche test py` builds the Python debug bindings and runs the Python tests with pytest.
 
 ## Where changes land
 
