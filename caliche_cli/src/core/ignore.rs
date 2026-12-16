@@ -7,7 +7,7 @@
 
 use anyhow::Result;
 use caliche::agent::tools::{IgnoreFile, ignore_fold};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// Check if a file should be ignored based on `.caliche_ignore` patterns.
 ///
@@ -25,8 +25,40 @@ pub fn should_ignore_file(path: &Path, project_root: &Path) -> bool {
         }
     };
     let matcher = IgnoreFile::parse(project_root, &bytes);
+    if hidden_parent(&matcher, path, project_root) {
+        return true;
+    }
     let is_dir = project_root.join(path).is_dir();
     matcher.decide(path, is_dir, ignore_fold(&fold_dir(path, project_root))) == Some(true)
+}
+
+/// Whether a directory between `project_root` and `path` is hidden, checked
+/// from the top down. The walks never enter a hidden directory, so nothing
+/// below it is listed, and as in git a later negation of `path` does not
+/// bring it back. Each directory is decided by the path as given, not by
+/// where a symlink leads, and as a directory, since `path` lies inside it.
+/// A path outside `project_root`, or one that climbs out with `..`, is
+/// decided by its own name only.
+fn hidden_parent(matcher: &IgnoreFile, path: &Path, project_root: &Path) -> bool {
+    let rel = path.strip_prefix(project_root).unwrap_or(path);
+    let Some(parent) = rel.parent() else {
+        return false;
+    };
+    let parts: Vec<Component<'_>> = parent.components().collect();
+    if parts
+        .iter()
+        .any(|part| !matches!(part, Component::Normal(_) | Component::CurDir))
+    {
+        return false;
+    }
+    let mut dir = project_root.to_path_buf();
+    parts.iter().any(|part| {
+        if matches!(part, Component::CurDir) {
+            return false;
+        }
+        dir.push(part);
+        matcher.decide(&dir, true, ignore_fold(&fold_dir(&dir, project_root))) == Some(true)
+    })
 }
 
 /// The directory whose repository decides how `path` folds case: the
@@ -327,6 +359,76 @@ mod tests {
                 should_ignore_file(&root.join("out"), &root),
             ),
             (true, false)
+        );
+    }
+
+    /// A file inside a hidden directory is hidden, at any depth and given
+    /// either way, as a glob such as `secrets/*` yields it; the walks never
+    /// list it. A file beside the directory stays visible.
+    #[test]
+    fn a_file_inside_a_hidden_directory_is_hidden() {
+        let (_tmp, root) = tree(&[
+            (".caliche_ignore", "secrets/\n"),
+            ("secrets/a.key", "x"),
+            ("secrets/deep/b.key", "x"),
+            ("ok.rs", "x"),
+        ]);
+        let hidden = |path: &str| should_ignore_file(Path::new(path), &root);
+        assert_eq!(
+            (
+                should_ignore_file(&root.join("secrets/a.key"), &root),
+                should_ignore_file(&root.join("secrets/deep/b.key"), &root),
+                hidden("secrets/a.key"),
+                hidden("./secrets/deep/b.key"),
+                should_ignore_file(&root.join("ok.rs"), &root),
+            ),
+            (true, true, true, true, false)
+        );
+    }
+
+    /// As in git, a negation of a file does not bring it back out of a
+    /// hidden directory.
+    #[test]
+    fn a_negation_does_not_reopen_a_hidden_directory() {
+        let (_tmp, root) = tree(&[
+            (".caliche_ignore", "secrets/\n!secrets/a.key\n"),
+            ("secrets/a.key", "x"),
+        ]);
+        assert!(should_ignore_file(&root.join("secrets/a.key"), &root));
+    }
+
+    /// A hidden directory that is a symlink still hides what is under it:
+    /// the path is decided as given, not where the link leads.
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_hidden_directory_still_hides_its_files() {
+        let (_tmp, top) = tree(&[
+            ("project/.caliche_ignore", "secrets/\n"),
+            ("vault/a.key", "x"),
+        ]);
+        let root = top.join("project");
+        std::os::unix::fs::symlink(top.join("vault"), root.join("secrets")).expect("symlink");
+        assert!(should_ignore_file(&root.join("secrets/a.key"), &root));
+    }
+
+    /// A path outside the project root is decided by its own name only, as
+    /// before: a directory of the same name as a hidden one does not hide
+    /// it, while a pattern that names the file still does.
+    #[test]
+    fn a_path_outside_the_root_is_decided_by_its_own_name() {
+        let (_tmp, top) = tree(&[
+            ("project/.caliche_ignore", "secrets/\n*.secret\n"),
+            ("other/secrets/b.txt", "x"),
+            ("other/c.secret", "x"),
+        ]);
+        let root = top.join("project");
+        assert_eq!(
+            (
+                should_ignore_file(&top.join("other/secrets/b.txt"), &root),
+                should_ignore_file(&top.join("other/c.secret"), &root),
+                should_ignore_file(Path::new("../other/secrets/b.txt"), &root),
+            ),
+            (false, true, false)
         );
     }
 
