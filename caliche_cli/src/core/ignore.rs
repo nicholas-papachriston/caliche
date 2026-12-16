@@ -38,16 +38,21 @@ pub fn should_ignore_file(path: &Path, project_root: &Path) -> bool {
 /// bring it back. Each directory is decided as a directory, since `path`
 /// lies inside it.
 ///
-/// `path` is placed below the root twice, and it is hidden when either
+/// `path` is placed below the root three ways, and it is hidden when any
 /// placement finds a hidden directory:
 /// - by name: joined onto the root with `.` and `..` removed, so a
 ///   spelling such as `x/../secrets` or `../<root>/secrets` is read as the
-///   directories it names, a symlinked one among them;
-/// - on disk: its parent resolved, against the resolved root, so another
+///   directories it names;
+/// - on disk: its parent resolved, against the resolved root, so a link
+///   inside the root to a hidden directory is read;
+/// - from the root: the nearest directory above the parent, by name, that
+///   resolves to the root, then the names below it as written. So another
 ///   spelling of the root (a symlink to it, `/tmp` against `/private/tmp`)
-///   is read too.
+///   is read even where a symlinked hidden directory below it leads out of
+///   the root.
 ///
-/// A path outside the root under both is decided by its own name only.
+/// Each reads a case the other two miss. A path outside the root under
+/// all three is decided by its own name only.
 fn hidden_parent(matcher: &IgnoreFile, path: &Path, project_root: &Path) -> bool {
     let full = project_root.join(path);
     let Some(parent) = full.parent() else {
@@ -57,12 +62,21 @@ fn hidden_parent(matcher: &IgnoreFile, path: &Path, project_root: &Path) -> bool
         .strip_prefix(lexically_normal(project_root))
         .ok()
         .map(Path::to_path_buf);
+    let resolved_root = project_root.canonicalize().ok();
     let on_disk = parent
         .canonicalize()
         .ok()
-        .zip(project_root.canonicalize().ok())
+        .zip(resolved_root.as_deref())
         .and_then(|(dir, root)| dir.strip_prefix(root).ok().map(Path::to_path_buf));
-    [by_name, on_disk]
+    let from_root = resolved_root.as_deref().and_then(|root| {
+        let named = lexically_normal(parent);
+        let anchor = named.ancestors().find(|dir| {
+            dir.canonicalize()
+                .is_ok_and(|resolved| resolved.as_path() == root)
+        })?;
+        named.strip_prefix(anchor).ok().map(Path::to_path_buf)
+    });
+    [by_name, on_disk, from_root]
         .iter()
         .flatten()
         .any(|rel| hidden_dir_on(matcher, rel, project_root))
@@ -523,6 +537,74 @@ mod tests {
                 should_ignore_file(&link.join("ok.rs"), &root),
             ),
             (true, true, false)
+        );
+    }
+
+    /// Another spelling of the root, combined with a hidden directory that
+    /// is a symlink out of the root, still hides the file: given the root
+    /// by one spelling and the path by the other, either way round, and
+    /// with `..` through the other spelling.
+    #[cfg(unix)]
+    #[test]
+    fn another_root_spelling_with_a_symlinked_hidden_directory_still_hides() {
+        let (_tmp, top) = tree(&[
+            ("proj/.caliche_ignore", "secrets/\n"),
+            ("proj/ok.rs", "x"),
+            ("vault/a.key", "x"),
+        ]);
+        let root = top.join("proj");
+        let link = top.join("link");
+        std::os::unix::fs::symlink(top.join("vault"), root.join("secrets")).expect("secrets");
+        std::os::unix::fs::symlink(&root, &link).expect("link");
+        assert_eq!(
+            (
+                should_ignore_file(&link.join("secrets/a.key"), &root),
+                should_ignore_file(Path::new("../link/secrets/a.key"), &root),
+                should_ignore_file(&root.join("secrets/a.key"), &link),
+                should_ignore_file(&link.join("ok.rs"), &root),
+            ),
+            (true, true, true, false)
+        );
+    }
+
+    /// A link inside the root, under a name that is not hidden, to a hidden
+    /// directory still hides what the directory holds.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_inside_the_root_to_a_hidden_directory_hides_its_files() {
+        let (_tmp, root) = tree(&[
+            (".caliche_ignore", "secrets/\n"),
+            ("secrets/a.key", "x"),
+            ("ok.rs", "x"),
+        ]);
+        std::os::unix::fs::symlink(root.join("secrets"), root.join("alias")).expect("alias");
+        assert_eq!(
+            (
+                should_ignore_file(&root.join("alias/a.key"), &root),
+                should_ignore_file(&root.join("ok.rs"), &root),
+            ),
+            (true, false)
+        );
+    }
+
+    /// A hidden name for a symlink back to the root itself hides what is
+    /// reached through it, spelled with `..` too, though the file it leads
+    /// to is visible under its own path.
+    #[cfg(unix)]
+    #[test]
+    fn a_hidden_name_for_a_link_to_the_root_hides_what_it_reaches() {
+        let (_tmp, root) = tree(&[
+            (".caliche_ignore", "secrets/\n"),
+            ("a.key", "x"),
+            ("x/keep.rs", "x"),
+        ]);
+        std::os::unix::fs::symlink(&root, root.join("secrets")).expect("secrets");
+        assert_eq!(
+            (
+                should_ignore_file(&root.join("x/../secrets/a.key"), &root),
+                should_ignore_file(&root.join("a.key"), &root),
+            ),
+            (true, false)
         );
     }
 
