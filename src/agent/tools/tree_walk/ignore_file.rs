@@ -19,7 +19,20 @@ use std::path::{Path, PathBuf};
 use ignore::Match;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 
-use super::ignore_pattern::{Glob, Scratch};
+use super::ignore_pattern::{Case, Glob, Scratch};
+
+/// Whether ignore patterns compare letters without regard to case, from
+/// the `core.ignorecase` git reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fold {
+    /// Unset or false: byte for byte.
+    Off,
+    /// True: ASCII letters in either case, with git's quirks.
+    On,
+    /// The value cannot be told: a pattern hides what it matches either
+    /// way, and a negation un-hides only what it matches both ways.
+    Unknown,
+}
 
 /// One pattern line.
 #[derive(Debug, Clone)]
@@ -72,8 +85,9 @@ impl IgnoreFile {
     /// `ignore` crate reads one. The git reading says nothing about a path
     /// outside that directory.
     #[must_use]
-    pub fn decide(&self, path: &Path, is_dir: bool) -> Option<bool> {
-        let git = relative_bytes(&self.base, path).and_then(|rel| self.git_decision(&rel, is_dir));
+    pub fn decide(&self, path: &Path, is_dir: bool, fold: Fold) -> Option<bool> {
+        let git =
+            relative_bytes(&self.base, path).and_then(|rel| self.git_decision(&rel, is_dir, fold));
         let Some(reading) = &self.crate_reading else {
             return git;
         };
@@ -85,7 +99,7 @@ impl IgnoreFile {
         either_hides(git, by_crate)
     }
 
-    fn git_decision(&self, rel: &[u8], is_dir: bool) -> Option<bool> {
+    fn git_decision(&self, rel: &[u8], is_dir: bool, fold: Fold) -> Option<bool> {
         let name = rel.rsplit(|&byte| byte == b'/').next().unwrap_or(rel);
         let mut scratch = Scratch::default();
         self.patterns
@@ -94,7 +108,13 @@ impl IgnoreFile {
             .filter(|pattern| is_dir || !pattern.dir_only)
             .find(|pattern| {
                 let text = if pattern.anchored { rel } else { name };
-                pattern.glob.matches(text, &mut scratch)
+                let mut hit = |case| pattern.glob.matches(text, case, &mut scratch);
+                match fold {
+                    Fold::Off => hit(Case::Exact),
+                    Fold::On => hit(Case::Folded),
+                    Fold::Unknown if pattern.negated => hit(Case::Exact) && hit(Case::Folded),
+                    Fold::Unknown => hit(Case::Exact) || hit(Case::Folded),
+                }
             })
             .map(|pattern| !pattern.negated)
     }
@@ -202,7 +222,7 @@ fn relative_bytes(base: &Path, path: &Path) -> Option<Vec<u8>> {
 mod tests {
     use std::path::Path;
 
-    use super::IgnoreFile;
+    use super::{Fold, IgnoreFile};
 
     /// A file of twenty thousand patterns is read and decides paths in
     /// time linear in its size, with no pattern's cost growing with the
@@ -217,7 +237,7 @@ mod tests {
         let start = std::time::Instant::now();
         let file = IgnoreFile::parse(Path::new("/r"), &bytes);
         let decided = ["/r/a.secret", "/r/d7/ok.rs", "/r/d7/axzyq"]
-            .map(|path| file.decide(Path::new(path), false));
+            .map(|path| file.decide(Path::new(path), false, Fold::Off));
         assert_eq!(decided, [Some(true), None, Some(true)]);
         assert!(start.elapsed() < std::time::Duration::from_secs(10));
     }
@@ -232,7 +252,7 @@ mod tests {
     fn paths_are_read_below_the_file_directory() {
         let base = Path::new("/r");
         let file = IgnoreFile::parse(base, b"*.secret\n!keep.secret\n");
-        let decide = |path: &str| file.decide(Path::new(path), false);
+        let decide = |path: &str| file.decide(Path::new(path), false, Fold::Off);
         assert_eq!(
             [
                 "/r/a.secret",
@@ -273,6 +293,9 @@ mod tests {
     #[test]
     fn a_bracket_expression_never_matches_a_slash() {
         let file = IgnoreFile::parse(Path::new("/r"), b"*\n!a[/]b\n");
-        assert_eq!(file.decide(Path::new("/r/a/b"), false), Some(true));
+        assert_eq!(
+            file.decide(Path::new("/r/a/b"), false, Fold::Off),
+            Some(true)
+        );
     }
 }

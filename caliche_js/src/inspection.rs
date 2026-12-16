@@ -64,7 +64,6 @@ impl JsInspectionAction {
     }
 
     #[napi(catch_unwind)]
-    #[allow(clippy::inherent_to_string)]
     pub fn to_string(&self) -> String {
         match &self.inner {
             InspectionAction::Allow => "Allow".to_string(),

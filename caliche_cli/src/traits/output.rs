@@ -8,6 +8,10 @@ use std::io::{IsTerminal, Write};
 
 /// Output style configuration.
 #[derive(Debug, Clone, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "colour, unicode, verbose and compact are independent output switches"
+)]
 pub struct OutputStyle {
     /// Use colors in output
     pub color: bool,

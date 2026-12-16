@@ -14,6 +14,10 @@ use crate::agent::memory::{
 use crate::messages::{ArcMessage, Message, MessageRole};
 
 /// Sliding window memory that retains the most recent messages within a token budget.
+#[expect(
+    clippy::rc_buffer,
+    reason = "the same Arc as a public field or API (CompletionRequest, MessageContent, ConversionCache, OpenAICompatRequest, ToolCallInfo::arguments_json_arc), kept as is"
+)]
 pub struct BufferMemory {
     config: BufferMemoryConfig,
     token_counter: Arc<dyn TokenCounter>,

@@ -1,7 +1,9 @@
 //! CLI handlers for document processing.
 
 use crate::commands::{RagCliFusionMode, RagCliSearchMode};
-use caliche::loaders::*;
+use caliche::loaders::{
+    CsvLoader, Document, DocumentLoader, HtmlLoader, JsonLoader, MarkdownLoader, TextSplitter,
+};
 use caliche::rag::{RagFusionMode, RagHashlineOptions, RagSearchMode, RagService};
 use std::sync::Arc;
 
@@ -153,7 +155,6 @@ pub fn rag_fusion_mode(mode: Option<&RagCliFusionMode>) -> RagFusionMode {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub async fn query_documents(
     rag_service: Arc<RagService>,
     query: &str,

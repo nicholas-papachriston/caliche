@@ -1,7 +1,9 @@
 //! CLI handlers for reasoning patterns.
 
 use caliche::agent::service::AgentService;
-use caliche::reasoning::*;
+use caliche::reasoning::{
+    ReasoningPattern, ReasoningResult, plan_execute, react, reflexion, self_ask, tree_of_thoughts,
+};
 
 /// Execute a reasoning pattern from CLI
 pub async fn execute_reasoning_pattern(

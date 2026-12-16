@@ -7,6 +7,10 @@ use std::sync::Arc;
 
 impl super::Agent {
     /// Run `on_session_start` hooks and inject any system prepend into position 1 of the history.
+    #[expect(
+        clippy::rc_buffer,
+        reason = "copy-on-write conversation history: Arc::make_mut appends in place, where Arc<[Message]> would copy it on every append"
+    )]
     pub(super) async fn run_session_start_hooks(
         &self,
         mut messages: Arc<Vec<Message>>,
@@ -28,6 +32,10 @@ impl super::Agent {
     }
 
     /// Run `on_pre_llm_call` hooks and prepend any injected system messages.
+    #[expect(
+        clippy::rc_buffer,
+        reason = "copy-on-write conversation history: Arc::make_mut appends in place, where Arc<[Message]> would copy it on every append"
+    )]
     pub(super) async fn run_pre_llm_hooks(
         &self,
         messages: Arc<Vec<Message>>,

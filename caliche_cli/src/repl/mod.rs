@@ -46,6 +46,10 @@ use std::time::Instant;
 /// When `debug` is true, the full banner prints the startup duration before the REPL prompt.
 /// `startup_log_path` and `startup_messages` are printed via with_stdout before the banner to avoid terminal interleaving.
 /// `deferred_workspace` attaches workspace RAG after the prompt is up.
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "independent session switches passed through from the command line"
+)]
 pub async fn run_repl(
     mut service: AgentService,
     session_id: Option<String>,

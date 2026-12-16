@@ -290,8 +290,8 @@ impl ExecutionHistoryStore {
             execution_count: total,
             success_count: successful,
             success_rate,
-            avg_execution_time_ms: avg_time as u64,
-            avg_output_size: avg_output as usize,
+            avg_execution_time_ms: crate::utils::math::float_to_u64(f64::from(avg_time)),
+            avg_output_size: crate::utils::math::float_to_usize(f64::from(avg_output)),
         }
     }
 

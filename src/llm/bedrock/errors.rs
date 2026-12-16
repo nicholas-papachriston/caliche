@@ -6,7 +6,7 @@ pub(super) struct HeaderError(pub(super) String);
 impl std::error::Error for HeaderError {}
 
 impl fmt::Display for HeaderError {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "Header error: {}", self.0)
     }
 }

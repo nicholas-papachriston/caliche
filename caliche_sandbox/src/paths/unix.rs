@@ -226,10 +226,14 @@ fn read_entries(dir: OwnedFd) -> io::Result<Vec<DirEntryBeneath>> {
             }
             return Err(err);
         }
-        // SAFETY: `readdir` returned a valid entry whose `d_name` is
-        // NUL-terminated and lives until the next call on `stream`.
+        // SAFETY: `entry` is the non-null entry `readdir` just returned. It
+        // stays valid until the next call on `stream`.
+        #[expect(unsafe_code, reason = "read the entry readdir returned")]
+        let name_ptr = unsafe { (*entry).d_name.as_ptr() };
+        // SAFETY: `d_name` is NUL-terminated and lives until the next call on
+        // `stream`; `name` is copied before that call.
         #[expect(unsafe_code, reason = "read the name of the entry readdir returned")]
-        let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
+        let name = unsafe { CStr::from_ptr(name_ptr) };
         if matches!(name.to_bytes(), b"." | b"..") {
             continue;
         }
@@ -282,18 +286,20 @@ fn describe_entry(dir_fd: RawFd, name: &CStr) -> io::Result<Option<(EntryKind, u
 }
 
 /// Set `errno` to 0, so a null `readdir` can tell the end from an error.
+#[expect(unsafe_code, reason = "write this thread's errno")]
 fn clear_errno() {
-    // SAFETY: the errno location is valid for the calling thread.
-    #[expect(unsafe_code, reason = "write this thread's errno")]
+    // SAFETY: the call takes no arguments and returns this thread's errno
+    // location.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let location = unsafe { libc::__errno_location() };
+    // SAFETY: the call takes no arguments and returns this thread's errno
+    // location.
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let location = unsafe { libc::__error() };
+    // SAFETY: the errno location is valid, aligned and used by this thread
+    // only.
     unsafe {
-        #[cfg(any(target_os = "linux", target_os = "android"))]
-        {
-            *libc::__errno_location() = 0;
-        }
-        #[cfg(not(any(target_os = "linux", target_os = "android")))]
-        {
-            *libc::__error() = 0;
-        }
+        *location = 0;
     }
 }
 
@@ -407,11 +413,11 @@ fn openat(dir: &OwnedFd, name: &CString, flags: libc::c_int) -> io::Result<Owned
     if fd < 0 {
         return Err(io::Error::last_os_error());
     }
-    // SAFETY: `openat` returned a new descriptor that nothing else owns.
     #[expect(
         unsafe_code,
         reason = "take ownership of the descriptor openat returned"
     )]
+    // SAFETY: `openat` returned a new descriptor that nothing else owns.
     let owned = unsafe { OwnedFd::from_raw_fd(fd) };
     Ok(owned)
 }

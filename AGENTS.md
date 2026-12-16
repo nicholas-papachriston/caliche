@@ -97,7 +97,9 @@ cargo doc --features full --no-deps --open
 
 The default Cargo feature preset is `agent`: a lean local agent with the HTTP providers, the `fs` and `bash` tools with search, compaction, and the sandbox. Use `--features app` for applications and servers (JWT, vector stores, MCP, and persistence, but no local inference), and `--features full` for the complete integration checks, which include local inference. Each preset includes the one before it. Use `full-local` when ONNX Runtime is installed.
 
-For the native bindings, `--features bindings` selects the default native build (`bindings-app`), and `--no-default-features --features bindings-minimal`, `bindings-agent`, or `bindings-app` selects one level explicitly. The binding presets leave out `sqlx` and Redis; add them with `bindings-sql` and `bindings-redis`, which the JavaScript and Python packages expose as `sql` and `redis`. The NAPI and PyO3 crates default to `bindings`.
+For the native bindings, `--features bindings` selects the default native build (`bindings-app`). The root crate also has the smaller presets `bindings-minimal` and `bindings-agent`, which the merge gate lints; the NAPI and PyO3 crates offer only `bindings` (their default, the same as `app`) and `full`, because their code uses the `bindings-app` surface. The binding presets leave out `sqlx` and Redis; add them with `bindings-sql` and `bindings-redis`, which the JavaScript and Python packages expose as `sql` and `redis`.
+
+The supported feature sets are the named presets: `agent` (the default), `app`, `full`, and the three binding presets. The merge gate lints all of them but `full`, which links ONNX Runtime: `app` in its main build, `bindings-app` through the JavaScript bindings, and `agent`, `bindings-minimal` and `bindings-agent` from the `CALICHE_PRESET_BUILDS` list in `scripts/caliche/lib.sh`, which `./caliche check-features` also checks. A build with no features (`--no-default-features` alone) is not supported: it has no provider, so no agent can run. Neither is a marker feature on its own, such as `local-inference-base`, which the Candle, ONNX Runtime and llama.cpp features turn on. The gate also lints the CLI with `local-inference-candle`, the Candle local inference backend. It needs no prebuilt native inference library and builds with no network access, though some dependencies compile bundled C (for example `onig_sys`, through `tokenizers`). It leaves out ONNX Runtime, whose `ort` crate downloads a native library at build time unless one is installed, and llama.cpp, a large native C++ build.
 
 Release builds of the native modules use the `release-bindings` Cargo profile, which is `release` with `panic = "unwind"` and `strip = false`. Stripped fat-LTO modules sometimes fail to load on macOS, so `./caliche py build`, `./caliche py build-composable`, and `bun run build:release` load each module after building and fail if it does not load.
 
@@ -128,7 +130,7 @@ CALICHE_WITH_UI=1 ./caliche build-dev  # debug build with the UI and an embedded
 ./caliche rust complexity     # McCabe complexity report (lizard)
 ./caliche rust complexity --gate  # fail above complexity 20 (part of ./caliche ci)
 ./caliche lint           # format and fix Rust, Python (ruff), and JavaScript and TypeScript (oxfmt and oxlint)
-./caliche ci             # local CI: wasm-opt check, fmt-check, Clippy, complexity gate, tests, type checks
+./caliche ci             # local CI: wasm-opt check, test-linux isolation check, fmt-check, Clippy, complexity gate, tests, type checks
 ./caliche clean          # remove all build artifacts
 ```
 
@@ -215,9 +217,14 @@ cd caliche_js && bun test
 
 # Dripstone wall-clock benchmarks (release, one thread; not in the gate)
 ./caliche rust bench
+
+# Dripstone tests that download the nytimes-256-angular dataset (not in the gate)
+./caliche rust dataset-tests
 ```
 
 Latency and throughput bounds do not belong in merge-gate tests. Mark them `#[ignore = "wall-clock bound; run with ./caliche rust bench"]`, add them to `./caliche rust bench`, and record the numbers in [BENCHMARKS.md](BENCHMARKS.md).
+
+The Rust test stages of the merge gate need no network beyond a loopback test server; dependencies come from the local Cargo cache. The complexity stage (`uvx` fetches `lizard` when its cache is empty), the Python stage (`uv`) and the Linux lane (Docker) may fetch packages. A test that downloads data is marked `#[ignore = "downloads <what>; run with ./caliche rust dataset-tests"]` and added to `./caliche rust dataset-tests`.
 
 - Tests are in `tests/` (workspace integration tests), in each crate's `tests/` folder, and in inline `#[cfg(test)]` modules.
 - Use `#[tokio::test]` for async Rust tests, and `serial_test` where tests cannot run in parallel.
@@ -318,7 +325,7 @@ These test runs are optional, because they need a service, a GPU, a model downlo
 
 Tests that compile only on Linux or only on Windows do not run on macOS, so the gate runs them separately:
 
-- `./caliche rust test-linux` runs the Linux-only tests (the sandbox crate with `all,landlock-net`, the CLI `server_registry` tests, and the Dripstone `loader::resources` tests with `model-download`) in the official Rust image, pinned by digest in `scripts/caliche/rust`. It needs Docker. The container runs as the calling user, without `--privileged` and without named volumes, on a copy of the working tree in a fresh directory that it deletes afterwards. The cgroup tests in `caliche_sandbox/tests/linux.rs` stay ignored there, because the container has no writable cgroup v2.
+- `./caliche rust test-linux` runs the Linux-only tests (the sandbox crate with `all,landlock-net`, the CLI `server_registry` tests, and the Dripstone `loader::resources` tests with `model-download`) in the official Rust image, pinned by digest in `scripts/caliche/rust`. It needs Docker, and the image must already be present: the run passes `--pull=never`, selects the toolchain `rust-toolchain.toml` pins with `RUSTUP_TOOLCHAIN`, and sets `RUSTUP_AUTO_INSTALL=0`, so it fails rather than download an image, toolchain or component. It first checks that the image runs that toolchain. The container runs as the calling user, without `--privileged` and without named volumes, on a copy of the working tree in a fresh directory that it deletes afterwards. The cgroup tests in `caliche_sandbox/tests/linux.rs` stay ignored there, because the container has no writable cgroup v2.
 - `./caliche rust windows-check` fails when a `.rs` file changed since `origin/main` (or `CALICHE_PUSH_BASE`) has `windows` in its path or a cfg that names Windows, unless a green Windows run is recorded for `HEAD`. Run the Windows tests on that commit on a Windows host, in Git Bash: `./caliche rust test-windows > report.txt 2>&1`. It runs every crate with Windows code whole, with no test filter: the sandbox crate with `sandbox-windows`, the CLI library and its `windows_server_registry` test, the Dripstone library, the root library, and the policy library. Record the report with `./caliche rust windows-record <sha> <report>`. A report for another commit, or one that leaves out a command, is refused. It is green only when every command exited 0, no test failed, and no test was filtered out. Records are kept in `$CALICHE_WINDOWS_RUNS`, by default `~/.local/state/caliche/windows-runs`.
 
 A test that was skipped because its variable is unset has not passed. Ignored tests print the reason they are ignored.

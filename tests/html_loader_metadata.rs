@@ -180,7 +180,11 @@ async fn metadata(dir: &std::path::Path, html: &str) -> BTreeMap<String, String>
     std::fs::write(&path, html).expect("write fixture");
     let docs = HtmlLoader::new(&path).load().await.expect("load html");
     let mut map: BTreeMap<String, String> = docs[0].metadata.clone().into_iter().collect();
-    assert_eq!(map.remove("source"), Some(path.display().to_string()));
+    assert_eq!(
+        map.remove("source"),
+        Some(path.display().to_string()),
+        "the metadata names the loaded file as its source"
+    );
     map
 }
 

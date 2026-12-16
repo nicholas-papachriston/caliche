@@ -179,9 +179,8 @@ fn first_path_or_config(arg: Option<&PathBuf>, config_value: Option<PathBuf>) ->
     arg.cloned().or(config_value)
 }
 
-#[cfg_attr(not(feature = "local-inference-base"), allow(unused_mut))]
 fn apply_local_inference_options(
-    mut builder: AgentBuilder,
+    builder: AgentBuilder,
     args: &Args,
     cli_config: Option<&crate::config::Config>,
     prov: ProviderType,
@@ -193,6 +192,7 @@ fn apply_local_inference_options(
     }
     #[cfg(feature = "local-inference-base")]
     {
+        let mut builder = builder;
         if !matches!(prov, ProviderType::LocalInference) {
             return builder;
         }

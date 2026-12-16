@@ -381,16 +381,18 @@ fn searchable(path: &Path) -> bool {
     let Ok(c_path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
         return false;
     };
-    access_ok(c_path.as_ptr())
+    access_ok(&c_path)
 }
 
 #[cfg(unix)]
-fn access_ok(path: *const libc::c_char) -> bool {
+fn access_ok(path: &std::ffi::CStr) -> bool {
     #[expect(
         unsafe_code,
         reason = "access(2) is how git tests that objects and refs are searchable"
     )]
-    let rc = unsafe { libc::access(path, libc::X_OK) };
+    // SAFETY: `path` is a NUL-terminated string borrowed for the call;
+    // access(2) only reads it and keeps no pointer to it.
+    let rc = unsafe { libc::access(path.as_ptr(), libc::X_OK) };
     rc == 0
 }
 

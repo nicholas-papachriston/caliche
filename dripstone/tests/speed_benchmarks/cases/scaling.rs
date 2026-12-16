@@ -122,6 +122,7 @@ async fn test_performance_scaling() -> Result<(), DripstoneError> {
 #[cfg(feature = "memory-backend")]
 #[tokio::test]
 #[serial]
+#[ignore = "downloads the nytimes-256-angular dataset; run with ./caliche rust dataset-tests"]
 async fn test_batch_size_optimization() -> Result<(), DripstoneError> {
     let corpus = datasets::load_integration_corpus().await?;
     let backend: Arc<dyn Backend> = Arc::new(MemBackend::new());
@@ -176,6 +177,7 @@ async fn test_batch_size_optimization() -> Result<(), DripstoneError> {
 #[cfg(feature = "memory-backend")]
 #[tokio::test]
 #[serial]
+#[ignore = "downloads the nytimes-256-angular dataset; run with ./caliche rust dataset-tests"]
 async fn test_cold_vs_warm_performance() -> Result<(), DripstoneError> {
     let corpus = datasets::load_integration_corpus().await?;
     let backend: Arc<dyn Backend> = Arc::new(MemBackend::new());

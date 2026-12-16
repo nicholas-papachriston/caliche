@@ -220,7 +220,7 @@ fn tool_class_from_name(tool: &str) -> ToolClass {
         "git" | "git_status" | "git_diff" | "git_log" | "git_branch" | "git_commit" => {
             ToolClass::Git
         }
-        "sql" | "sql_execution" => ToolClass::Sql,
+        "sql" | crate::SQL_EXECUTE_TOOL => ToolClass::Sql,
         "workspace" => ToolClass::Workspace,
         other if other.contains("__") => ToolClass::Mcp,
         _ => ToolClass::Other,

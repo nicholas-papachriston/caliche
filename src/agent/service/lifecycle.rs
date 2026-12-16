@@ -371,7 +371,6 @@ impl AgentService {
             .as_ref()
             .and_then(|_| super::default_embedding_model(provider));
 
-        #[cfg_attr(not(feature = "tools-rag"), allow(unused_mut))]
         let mut service = new_agent_service(NewAgentServiceParams {
             agent,
             provider,
@@ -879,14 +878,31 @@ mod service_embedding_tests {
         .expect("ollama service");
         let embedding = service.embedding_provider().expect("embedding provider");
 
-        let _ = embedding
-            .embed(EmbeddingRequest {
-                texts: vec!["hello".to_string()],
-                model: None,
-            })
-            .await;
+        // One bound covers the embed call and the server wait. The embed result
+        // is not asserted (the test server's reply need not parse); its error is
+        // kept to explain a timeout. The panic drops the env guard, so other env
+        // tests go on.
+        let mut embed_error = None;
+        let exchange = async {
+            if let Err(error) = embedding
+                .embed(EmbeddingRequest {
+                    texts: vec!["hello".to_string()],
+                    model: None,
+                })
+                .await
+            {
+                embed_error = Some(error.to_string());
+            }
+            server.await
+        };
+        let outcome = tokio::time::timeout(std::time::Duration::from_secs(10), exchange).await;
+        let Ok(served) = outcome else {
+            panic!(
+                "the embedding request never reached the test server; embed returned: {embed_error:?}"
+            );
+        };
         let body: serde_json::Value =
-            serde_json::from_str(&server.await.expect("server")).expect("json body");
+            serde_json::from_str(&served.expect("server")).expect("json body");
 
         assert_eq!(body["model"], "nomic-embed-text");
     }

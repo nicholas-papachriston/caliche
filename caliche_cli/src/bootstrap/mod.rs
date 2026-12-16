@@ -33,6 +33,10 @@ use caliche::llm::ProviderType;
 
 /// CLI options that customize workspace embedding behavior.
 #[derive(Debug, Clone, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "one field per workspace embedding flag on the command line; the flags are independent"
+)]
 pub struct WorkspaceEmbedOptions {
     pub line_level_bm25: bool,
     pub build_code_graph: bool,

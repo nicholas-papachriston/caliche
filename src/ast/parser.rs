@@ -48,7 +48,7 @@ impl AstParser {
 
     /// Convert a tree-sitter Node to AstNode recursively.
     fn ts_node_to_ast(
-        node: &tree_sitter::Node,
+        node: &tree_sitter::Node<'_>,
         source: &str,
         language: Language,
         file_path: &PathBuf,
@@ -109,7 +109,7 @@ impl AstParser {
     }
 
     /// Extract identifier name from a node (e.g., function name, class name).
-    fn extract_name(node: &tree_sitter::Node, source: &str) -> Option<String> {
+    fn extract_name(node: &tree_sitter::Node<'_>, source: &str) -> Option<String> {
         for i in 0..node.child_count() {
             if let Some(child) = node.child(i as u32)
                 && (child.kind() == "identifier" || child.kind() == "name")

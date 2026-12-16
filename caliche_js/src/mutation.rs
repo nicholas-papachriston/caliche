@@ -56,7 +56,6 @@ impl JsMutationStyle {
     }
 
     #[napi(catch_unwind)]
-    #[allow(clippy::inherent_to_string)]
     pub const fn to_string(&self) -> &'static str {
         match self.inner {
             MutationStyle::EditWrite => "EditWrite",

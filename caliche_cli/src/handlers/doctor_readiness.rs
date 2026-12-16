@@ -129,6 +129,10 @@ pub(crate) fn require_auth_from_raw(value: Option<&str>) -> bool {
 
 /// Opt-in flags and the CLI listen address for one doctor report.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "four independent facts the doctor report prints one line each"
+)]
 pub(crate) struct ReadinessLines {
     pub build_id: String,
     pub jwt_enabled: bool,

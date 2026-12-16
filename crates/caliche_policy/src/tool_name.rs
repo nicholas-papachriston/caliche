@@ -4,6 +4,10 @@
 //! they run. Every gate decides on that same name, so a call cannot reach a
 //! tool under a spelling the gate does not check.
 
+/// The name the SQL execution tool runs under. The gate classes it as an
+/// SQL call.
+pub const SQL_EXECUTE_TOOL: &str = "sql_execute";
+
 /// Requested names that run another tool, matched without regard to case.
 pub const TOOL_ALIASES: [(&str, &str); 4] = [
     ("shell", "bash"),

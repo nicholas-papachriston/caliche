@@ -199,12 +199,12 @@ pub fn signal_pid(pid: u32, signal: i32) -> std::io::Result<()> {
             format!("refusing to signal pid {pid}"),
         ));
     }
-    // SAFETY: kill takes no pointers. `target` is one positive pid of at
-    // least 2, so it cannot name a process group, init, or every process.
     #[expect(
         unsafe_code,
         reason = "libc kill is the Unix call that signals or probes one pid"
     )]
+    // SAFETY: kill takes no pointers. `target` is one positive pid of at
+    // least 2, so it cannot name a process group, init, or every process.
     let rc = unsafe { libc::kill(target, signal) };
     if rc == 0 {
         Ok(())

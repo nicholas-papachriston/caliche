@@ -1,18 +1,32 @@
 //! Each case of the walk matrix and the documented rule it comes from.
 //! The CLI reader's own cases in `caliche_cli` are not listed here.
 //!
-//! The rules paraphrase gitignore(5) and glob(7). Where the documents say
-//! nothing or disagree, as for a byte order mark, a NUL or a backslash in
-//! brackets, the rule says so, and the git run in the matrix decides.
+//! The rules paraphrase gitignore(5), git-config(1) and glob(7). Where the
+//! documents say nothing or disagree, as for a byte order mark, a NUL, a
+//! backslash in brackets or case folding, the rule says so, and the git
+//! run in the matrix decides.
 
 use std::collections::BTreeSet;
 
+use super::case_fold_tests::{CONFIGS, PATTERNS, UNKNOWN};
 use super::parity_tests::{ENCODINGS, LAYERED, SYNTAX};
+use super::root_tests::{ROOTS, WORKSPACES};
 
 const BLANK: &str = "gitignore(5) PATTERN FORMAT: a blank line matches no file.";
 const BOM: &str = "gitignore(5) does not cover a byte order mark; the git oracle skips a UTF-8 one at the start of the file.";
 const BRACE: &str = "gitignore(5) PATTERN FORMAT: names *, ?, ranges, ** and backslash as special and nothing else, so braces and commas are literal.";
 const BYTES: &str = "gitignore(5) does not cover encodings; the git oracle matches bytes, so a line need not be UTF-8.";
+const CFG_BOOL: &str = "git-config(1) CONFIGURATION FILE, Values: a boolean is true for yes, on, true or 1 in any case, and a name with no = is true.";
+const CFG_FILES: &str = "git-config(1) FILES: the repository config overrides the global config (GIT_CONFIG_GLOBAL, or $XDG_CONFIG_HOME/git/config and ~/.gitconfig).";
+const CFG_INCLUDE: &str = "git-config(1) Includes: include.path and includeIf.<condition>.path read another file where they appear.";
+const CFG_NESTED: &str = "git-config(1) FILES names the config of the repository git runs in and does not cover a repository nested in another; the git run decides.";
+const CFG_PLAIN: &str =
+    "git-config(1) FILES: outside a repository only the system and global configs apply.";
+const CFG_SUB: &str =
+    "git-config(1) CONFIGURATION FILE, Syntax: [core \"x\"] is a subsection, not the core section.";
+const CFG_SYNTAX: &str = "git-config(1) CONFIGURATION FILE, Syntax: section and key names ignore case, ; and # start comments, a value may be quoted, and the last value wins.";
+const CFG_UNSET: &str = "git-config(1) core.ignorecase: the default is false; git init sets it when the file system folds case.";
+const CFG_WT: &str = "git-config(1) FILES: $GIT_DIR/config.worktree is read when extensions.worktreeConfig is set; otherwise a linked work tree reads the common config.";
 const COMMENT: &str = "gitignore(5) PATTERN FORMAT: a line starting with # is a comment; a backslash before a leading # makes it a pattern.";
 const CRLF: &str = "gitignore(5) does not cover line ends; the git oracle drops one carriage return before each newline.";
 const DIR_FILE: &str = "gitignore(5) PATTERN FORMAT: a pattern without a trailing slash matches a file or a directory.";
@@ -24,6 +38,8 @@ const DSTAR_RUN: &str = "gitignore(5) PATTERN FORMAT says other consecutive aste
 const DSTAR_TRAIL: &str = "gitignore(5) PATTERN FORMAT: a trailing /** matches everything inside.";
 const ESC: &str = "gitignore(5) PATTERN FORMAT: a backslash escapes the character after it.";
 const ESC_END: &str = "gitignore(5) does not cover a backslash at the end of a pattern, with nothing to escape; the git run decides, and the pattern then matches nothing.";
+const FOLD: &str = "git-config(1) core.ignoreCase speaks of file names on a file system that folds case, not of ignore patterns; the git run decides, and it folds ASCII letters only.";
+const FOLD_QUIRK: &str = "git-config(1) core.ignoreCase says nothing of ignore patterns; the git run decides, and it folds the name and plain pattern letters but compares a bracket member or an escaped letter with the lower-cased name.";
 const NEG: &str = "gitignore(5) PATTERN FORMAT: a leading ! negates the pattern and re-includes a file an earlier pattern excluded; a backslash before a leading ! makes it literal.";
 const NEG_PARENT: &str = "gitignore(5) PATTERN FORMAT: a file cannot be re-included when a parent directory of it is excluded.";
 const NUL: &str = "gitignore(5) does not cover NUL; the git oracle ends the pattern at it.";
@@ -39,6 +55,17 @@ const POSIX_NAME: &str = "glob(7) does not say where a class name ends; the git 
 const POSIX_SPACE: &str = "glob(7) defers [:space:] to isspace(3); git's own reading, as the git run shows, is space, tab, newline and carriage return only.";
 const DSTAR_ESC: &str = "gitignore(5) PATTERN FORMAT does not cover ** before an escaped slash; the git run decides: it crosses directories and needs at least one.";
 const SPACE_MID: &str = "gitignore(5) PATTERN FORMAT does not cover a space inside a pattern; the git run decides, and it matches a space.";
+const CFG_QUOTED: &str =
+    "git-config(1) CONFIGURATION FILE, Syntax: a value may be quoted, and the quotes are removed.";
+const CFG_WT_V0: &str = "git-config(1) FILES names config.worktree only with extensions.worktreeConfig and does not cover repositoryformatversion 0; the git run decides, and it reads the file.";
+const CFG_WT_INCLUDE: &str = "git-config(1) does not say whether extensions.worktreeConfig may come from an included file; git reads the extension only from the repository's own config when it checks the repository format, so an included value does not enable config.worktree. The git run decides.";
+const CFG_DISCOVERY: &str = "git-config(1) FILES names the config of the repository git runs in, and git(1) GIT_DIR describes discovery: git walks past a .git directory that is not a git directory (with a HEAD, objects and refs), so the repository above is the one git runs in. The git run decides.";
+const CFG_PREFIX: &str = "git-config(1) Includes: a path that starts with %(prefix)/ is relative to the prefix git was installed under. The walks do not know that prefix, so they cannot tell whether git folds case, and they lean toward hiding as CFG_UNKNOWN says; the git run here reads no file there.";
+const ROOT_DISCOVERY: &str = "gitignore(5) DESCRIPTION reads the .gitignore files and $GIT_DIR/info/exclude of the repository git runs in, and git(1) GIT_DIR describes discovery: git walks past a .git that is not a git directory (with a HEAD, objects and refs) or that names none, so the rules of the repository above apply below it. The git run decides.";
+const ROOT_JJ: &str = "git(1) GIT_DIR: discovery looks for .git only, so to git a .jj directory is a plain directory, and the rules of the repository above apply below it. The git run decides.";
+const ROOT_JJ_ALONE: &str = "gitignore(5) covers a repository only, and git refuses to list a directory outside one. A .jj workspace keeps its .gitignore files, and the walks apply the git rules there as in a repository, so they hide more than git's rules alone would; the git run here lists nothing.";
+const ROOT_PLAIN: &str = "gitignore(5) covers a repository only, and git refuses to list a directory outside one; with no .git or .jj there, the walks apply no git rules.";
+const CFG_UNKNOWN: &str = "git-config(1) does not say what a reader that cannot tell the value should do; when it cannot, a pattern hides what it matches with or without folding, and a negation un-hides only what it matches both ways.";
 const SLASH: &str = "gitignore(5) PATTERN FORMAT: a slash at the start or in the middle makes the pattern relative to the directory of its ignore file; otherwise it matches at any level.";
 const SOURCES: &str = "gitignore(5) DESCRIPTION: sources by precedence, highest first: .gitignore files, where a deeper file overrides a higher one, then $GIT_DIR/info/exclude, then core.excludesFile; within one source the last matching pattern decides.";
 const STAR: &str = "gitignore(5) PATTERN FORMAT: * matches anything but a slash, and ? one character that is not a slash.";
@@ -47,7 +74,7 @@ const TRAIL: &str =
 const TRAIL_SLASH: &str = "gitignore(5) PATTERN FORMAT: a trailing slash matches only a directory.";
 
 /// Every case as (table, case, rule).
-const RULES: [(&str, &str, &str); 159] = [
+const RULES: [(&str, &str, &str); 254] = [
     ("encodings", "bom", BOM),
     ("encodings", "bom-brace", BOM),
     ("encodings", "bad-after", BYTES),
@@ -207,6 +234,101 @@ const RULES: [(&str, &str, &str); 159] = [
     ("layered", "exclude-over-global", SOURCES),
     ("layered", "global-negation-loses", SOURCES),
     ("layered", "exclude-negation-loses", SOURCES),
+    ("fold", "literal-lower", FOLD),
+    ("fold", "literal-upper", FOLD),
+    ("fold", "star-ext", FOLD),
+    ("fold", "dir", FOLD),
+    ("fold", "dir-any", FOLD),
+    ("fold", "anchored", FOLD),
+    ("fold", "dstar", FOLD),
+    ("fold", "dstar-mid", FOLD),
+    ("fold", "range-upper", FOLD),
+    ("fold", "range-lower", FOLD),
+    ("fold", "range-span", FOLD),
+    ("fold", "member", FOLD_QUIRK),
+    ("fold", "member-same", FOLD_QUIRK),
+    ("fold", "member-lower", FOLD_QUIRK),
+    ("fold", "class-neg", FOLD_QUIRK),
+    ("fold", "range-neg", FOLD),
+    ("fold", "posix-upper", FOLD),
+    ("fold", "posix-lower", FOLD),
+    ("fold", "qmark", FOLD),
+    ("fold", "escape", FOLD_QUIRK),
+    ("fold", "escape-lower", FOLD_QUIRK),
+    ("fold", "brace", FOLD),
+    ("fold", "negation", FOLD),
+    ("fold", "negation-class", FOLD_QUIRK),
+    ("fold", "negation-dir", FOLD),
+    ("fold", "e-acute", FOLD),
+    ("fold", "omega", FOLD),
+    ("fold", "kelvin", FOLD),
+    ("fold", "dotless-i", FOLD),
+    ("fold", "sharp-s", FOLD),
+    ("config", "unset", CFG_UNSET),
+    ("config", "repo-true", CFG_BOOL),
+    ("config", "repo-false", CFG_BOOL),
+    ("config", "repo-yes", CFG_BOOL),
+    ("config", "repo-on", CFG_BOOL),
+    ("config", "repo-one", CFG_BOOL),
+    ("config", "repo-bare", CFG_BOOL),
+    ("config", "repo-shout", CFG_SYNTAX),
+    ("config", "repo-quoted", CFG_QUOTED),
+    ("config", "repo-comment", CFG_SYNTAX),
+    ("config", "repo-last-false", CFG_SYNTAX),
+    ("config", "repo-subsection", CFG_SUB),
+    ("config", "repo-inline", CFG_SYNTAX),
+    ("config", "repo-crlf", CFG_SYNTAX),
+    ("config", "repo-crlf-bare", CFG_SYNTAX),
+    ("config", "repo-crlf-continued", CFG_SYNTAX),
+    ("config", "repo-dash-key", CFG_SYNTAX),
+    ("config", "repo-dash-section", CFG_SYNTAX),
+    ("config", "repo-hash-in-quotes", CFG_SYNTAX),
+    ("config", "global-true", CFG_FILES),
+    ("config", "global-true-repo-false", CFG_FILES),
+    ("config", "global-false-repo-true", CFG_FILES),
+    ("config", "include", CFG_INCLUDE),
+    ("config", "include-if-match", CFG_INCLUDE),
+    ("config", "include-if-other", CFG_INCLUDE),
+    ("config", "linked-common-true", CFG_WT),
+    ("config", "linked-worktree-true", CFG_WT),
+    ("config", "linked-worktree-v0", CFG_WT_V0),
+    ("config", "linked-worktree-no-ext", CFG_WT),
+    ("config", "linked-worktree-false", CFG_WT),
+    ("config", "linked-included-ext-false", CFG_WT_INCLUDE),
+    ("config", "linked-included-ext-true", CFG_WT_INCLUDE),
+    ("config", "repo-included-ext-false", CFG_WT_INCLUDE),
+    ("config", "repo-included-ext-true", CFG_WT_INCLUDE),
+    ("config", "nested-inner-true", CFG_NESTED),
+    ("config", "nested-outer-true", CFG_NESTED),
+    ("config", "nested-inner-false", CFG_NESTED),
+    ("config", "repo-own-ext-false", CFG_WT),
+    ("config", "repo-own-ext-true", CFG_WT),
+    ("config", "repo-nested-include-ext-false", CFG_WT_INCLUDE),
+    ("config", "repo-nested-include-ext-true", CFG_WT_INCLUDE),
+    ("config", "repo-include-if-ext-false", CFG_WT_INCLUDE),
+    ("config", "repo-include-if-ext-true", CFG_WT_INCLUDE),
+    ("config", "linked-nested-include-ext-false", CFG_WT_INCLUDE),
+    ("config", "linked-nested-include-ext-true", CFG_WT_INCLUDE),
+    ("config", "linked-include-if-ext-false", CFG_WT_INCLUDE),
+    ("config", "linked-include-if-ext-true", CFG_WT_INCLUDE),
+    ("config", "include-prefix", CFG_PREFIX),
+    ("config", "stray-git-outer-true", CFG_DISCOVERY),
+    ("config", "stray-git-config-false", CFG_DISCOVERY),
+    ("config", "plain-unset", CFG_PLAIN),
+    ("config", "plain-global-true", CFG_PLAIN),
+    ("unknown", "bad-value", CFG_UNKNOWN),
+    ("unknown", "bad-section", CFG_UNKNOWN),
+    ("unknown", "bad-quote", CFG_UNKNOWN),
+    ("unknown", "global-bad-value", CFG_UNKNOWN),
+    ("unknown", "include-bad-value", CFG_UNKNOWN),
+    ("unknown", "include-if-onbranch", CFG_UNKNOWN),
+    ("unknown", "include-if-hasconfig", CFG_UNKNOWN),
+    ("unknown", "include-unreadable", CFG_UNKNOWN),
+    ("roots", "stray-git-dir", ROOT_DISCOVERY),
+    ("roots", "invalid-gitfile", ROOT_DISCOVERY),
+    ("roots", "tracked-jj-dir", ROOT_JJ),
+    ("workspaces", "jj-workspace", ROOT_JJ_ALONE),
+    ("workspaces", "plain-dir", ROOT_PLAIN),
 ];
 
 /// Every case in the matrix, as (table, case).
@@ -215,6 +337,11 @@ fn cases() -> BTreeSet<(&'static str, &'static str)> {
     all.extend(ENCODINGS.iter().map(|case| ("encodings", case.0)));
     all.extend(SYNTAX.iter().map(|case| ("syntax", case.0)));
     all.extend(LAYERED.iter().map(|case| ("layered", case.0)));
+    all.extend(PATTERNS.iter().map(|case| ("fold", case.0)));
+    all.extend(CONFIGS.iter().map(|case| ("config", case.0)));
+    all.extend(UNKNOWN.iter().map(|case| ("unknown", case.0)));
+    all.extend(ROOTS.iter().map(|case| ("roots", case.0)));
+    all.extend(WORKSPACES.iter().map(|case| ("workspaces", case.0)));
     all
 }
 

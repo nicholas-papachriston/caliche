@@ -1117,7 +1117,7 @@ pub mod text {
         // Handle numeric entities like &#123; or &#x7B;
         let numeric_pattern = get_numeric_entity_pattern();
         result = numeric_pattern
-            .replace_all(&result, |caps: &regex::Captures| {
+            .replace_all(&result, |caps: &regex::Captures<'_>| {
                 if let Ok(num) = caps[1].parse::<u32>()
                     && let Some(ch) = std::char::from_u32(num)
                 {
@@ -1129,7 +1129,7 @@ pub mod text {
 
         let hex_pattern = get_hex_entity_pattern();
         result = hex_pattern
-            .replace_all(&result, |caps: &regex::Captures| {
+            .replace_all(&result, |caps: &regex::Captures<'_>| {
                 if let Ok(num) = u32::from_str_radix(&caps[1], 16)
                     && let Some(ch) = std::char::from_u32(num)
                 {

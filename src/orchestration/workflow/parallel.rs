@@ -27,7 +27,6 @@ struct BranchCollection {
 }
 
 impl WorkflowEngine {
-    #[allow(clippy::too_many_arguments)]
     pub(super) async fn run_parallel_node(
         &self,
         node: &WorkflowNode,

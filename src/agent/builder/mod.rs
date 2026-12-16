@@ -107,6 +107,10 @@ const DEFAULT_DURABLE_STREAM_KEY_PREFIX: &str = "events:";
 /// }
 /// ```
 #[derive(Clone)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each bool is set by its own builder method and is independent of the others"
+)]
 pub struct AgentBuilder {
     provider: Option<ProviderType>,
     model: Option<String>,

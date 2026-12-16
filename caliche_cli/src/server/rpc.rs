@@ -5,7 +5,21 @@ use serde::Deserialize;
 use serde::Serialize;
 
 use crate::server::cluster::register_cli_gateway_rpc_methods;
-use crate::server::routes::*;
+use crate::server::routes::{
+    ConfigExportQuery, ConfigShowQuery, ConfiguredQuery, LspInstallRequest, SecretQuery,
+    SetCredentialRequest, SetDefaultModelRequest, SetDefaultProviderRequest, VaultImportRequest,
+    VaultLinkRequest, VaultPromoteRequest, VaultScopeQuery, agent_profile_handler,
+    agent_profiles_handler, completions_handler, config_default_provider_handler,
+    config_export_handler, config_gateway_credentials_handler,
+    config_get_gateway_credential_handler, config_get_provider_handler, config_path_handler,
+    config_providers_handler, config_remove_gateway_credential_handler,
+    config_remove_provider_handler, config_schema_handler, config_set_default_model_handler,
+    config_set_default_provider_handler, config_set_gateway_credential_handler,
+    config_set_provider_handler, config_show_handler, doctor_handler, lsp_install_handler,
+    lsp_languages_handler, lsp_status_handler, man_page_handler, man_pages_handler,
+    vault_credentials_handler, vault_import_handler, vault_link_handler, vault_promote_handler,
+    vault_scopes_handler, vault_status_handler, vault_unlink_handler,
+};
 
 pub(crate) async fn response_result_to_value(
     result: Result<Response, (StatusCode, String)>,

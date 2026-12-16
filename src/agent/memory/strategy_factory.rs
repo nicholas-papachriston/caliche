@@ -104,7 +104,8 @@ pub async fn create_memory_strategy(
             ))
         }
         MemoryStrategyType::Composite => {
-            let primary_budget = (max_tokens as f32 * 0.6).round() as usize;
+            let primary_budget =
+                crate::utils::math::float_to_usize(f64::from((max_tokens as f32 * 0.6).round()));
             let buffer_config = BufferMemoryConfig::default().with_max_tokens(primary_budget);
             let primary = Box::new(BufferMemory::new(buffer_config, Arc::clone(&token_counter)));
             let summary_config = SummaryMemoryConfig::default()

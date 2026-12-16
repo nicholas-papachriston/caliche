@@ -1,4 +1,5 @@
 use crate::agent::tools::credentials;
+use crate::agent::tools::names;
 use crate::agent::tools::permit::ToolPermit;
 use crate::utils::beef_helpers::{deserialize_cow_str, serialize_cow_str};
 use crate::utils::user_context::UserContext;
@@ -88,7 +89,9 @@ pub trait ToolMeta: Send + Sync + std::fmt::Debug {
                 out.push(ToolCapability::Audited);
             }
             "bash" | "execute_python" => out.push(ToolCapability::SandboxExecution),
-            "http" | "sql_execution" => out.push(ToolCapability::RequiresCredentials),
+            names::TOOL_HTTP | names::TOOL_SQL_EXECUTE => {
+                out.push(ToolCapability::RequiresCredentials);
+            }
             _ => {}
         }
         out

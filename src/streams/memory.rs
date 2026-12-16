@@ -63,7 +63,7 @@ impl MemoryDurableStreamBackend {
     }
 
     fn next_id(&self, state: &StreamState) -> String {
-        let ts = chrono::Utc::now().timestamp_millis() as u64;
+        let ts = u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap_or(0);
         let seq = state.next_seq.fetch_add(1, Ordering::Relaxed);
         format!("{}-{}", ts, seq)
     }

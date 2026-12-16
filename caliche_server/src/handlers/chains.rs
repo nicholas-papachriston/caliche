@@ -1,12 +1,15 @@
 //! Chain API handlers.
 
 use crate::AppState;
-use crate::models::*;
+use crate::models::{
+    ApiFusionMode, ApiSearchMode, ChainResponse, DocumentMapReduceRequest, HybridSearchRequest,
+    LLMChainRequest, MapReduceRequest, RetrievalChainRequest, SequentialChainRequest,
+};
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::Json;
 use caliche::agent::service::AgentService;
-use caliche::chains::*;
+use caliche::chains::{Chain, ComposableChain, DocumentMapReduceChain, LLMChain, MapReduceChain};
 use caliche::prompts::PromptTemplate;
 use caliche::rag::{RagFusionMode, RagSearchMode};
 use std::sync::Arc;

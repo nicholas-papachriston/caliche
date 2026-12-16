@@ -431,6 +431,10 @@ fn complete_chat_response(
         .with_metrics(metrics)
 }
 
+#[expect(
+    clippy::rc_buffer,
+    reason = "copy-on-write conversation history: Arc::make_mut appends in place, where Arc<[Message]> would copy it on every append"
+)]
 async fn continue_after_pending_tools(
     agent: &super::Agent,
     messages_arc: &mut Arc<Vec<Message>>,
@@ -468,6 +472,10 @@ async fn continue_after_pending_tools(
     append_follow_up_messages(agent, messages_arc).await
 }
 
+#[expect(
+    clippy::rc_buffer,
+    reason = "copy-on-write conversation history: Arc::make_mut appends in place, where Arc<[Message]> would copy it on every append"
+)]
 async fn append_follow_up_messages(
     agent: &super::Agent,
     messages_arc: &mut Arc<Vec<Message>>,

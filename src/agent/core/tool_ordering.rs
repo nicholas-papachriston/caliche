@@ -16,6 +16,10 @@ pub const TOOL_ORDERING_THRESHOLD: usize = 3;
 /// ordering if an embedding provider is supplied, falling back to the
 /// lexical heuristic. Returns the input unchanged when at or below
 /// [`TOOL_ORDERING_THRESHOLD`] or when the query is empty.
+#[expect(
+    clippy::rc_buffer,
+    reason = "the same Arc as a public field or API (CompletionRequest, MessageContent, ConversionCache, OpenAICompatRequest, ToolCallInfo::arguments_json_arc), kept as is"
+)]
 pub async fn order_tools(
     tool_schemas: &Arc<Vec<ToolSchema>>,
     query: &str,

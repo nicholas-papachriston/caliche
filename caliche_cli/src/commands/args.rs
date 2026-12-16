@@ -35,6 +35,10 @@ COMMON FLAGS:\n  \
     --output-format json  Structured automation output\n  \
     --resume-last         Continue the latest saved session")]
 #[command(propagate_version = true)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the clap command line: each bool is its own independent --flag"
+)]
 pub struct Args {
     #[command(subcommand)]
     pub command: Option<Commands>,

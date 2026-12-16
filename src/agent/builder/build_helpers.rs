@@ -99,11 +99,11 @@ impl AgentBuilder {
             || self
                 .tools
                 .iter()
-                .any(|t| (*t).eq_ignore_ascii_case("sql_generation"))
+                .any(|t| (*t).eq_ignore_ascii_case(crate::agent::tools::names::TOOL_SQL_GENERATION))
             || self
                 .tools
                 .iter()
-                .any(|t| (*t).eq_ignore_ascii_case("sql_execution"))
+                .any(|t| (*t).eq_ignore_ascii_case(crate::agent::tools::names::TOOL_SQL_EXECUTION))
     }
 
     #[cfg(feature = "vector-memory")]

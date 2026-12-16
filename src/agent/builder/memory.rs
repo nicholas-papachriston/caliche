@@ -138,7 +138,6 @@ impl AgentBuilder {
         self
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) async fn build_one_memory_strategy(
         memory_type: MemoryType,
         service: &AgentService,
@@ -335,7 +334,6 @@ async fn build_vector_memory(
     )))
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn build_nested_memory(
     memory_type: MemoryType,
     service: &AgentService,
@@ -366,7 +364,6 @@ async fn build_nested_memory(
     .await
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn build_composite_memory(
     config: CompositeMemoryConfig,
     service: &AgentService,
@@ -422,7 +419,6 @@ async fn build_composite_memory(
     )))
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn build_enhanced_memory(
     config: EnhancedMemoryConfig,
     service: &AgentService,

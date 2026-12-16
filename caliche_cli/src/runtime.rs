@@ -642,7 +642,7 @@ async fn ensure_initial_credentials(
     }
     if let Some(ref cm) = startup_ctx.cred_manager {
         let configured = cm.list_configured().await;
-        let has_any_configured = configured.iter().any(|p| p.is_configured);
+        let has_any_configured = configured.iter().any(|p| p.is_configured());
 
         if !has_any_configured {
             println!("\n\x1b[33mNo API credentials configured.\x1b[0m");
@@ -829,7 +829,7 @@ async fn auto_select_local_provider(
     let has_cloud_creds = if let Some(ref cm) = startup_ctx.cred_manager {
         let configured = cm.list_configured().await;
         configured.iter().any(|p| {
-            p.is_configured && !matches!(p.name.as_str(), "ollama" | "lmstudio" | "local-inference")
+            p.is_configured() && !crate::credentials::KEYLESS_PROVIDERS.contains(&p.name.as_str())
         })
     } else {
         false
@@ -957,7 +957,7 @@ async fn apply_provider_credentials_if_needed(
         provider_configured = configured
             .iter()
             .find(|p| p.name == provider_name)
-            .map(|p| p.is_configured)
+            .map(|p| p.is_configured())
             .unwrap_or(false);
     }
 

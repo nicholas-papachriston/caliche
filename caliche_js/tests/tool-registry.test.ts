@@ -35,4 +35,18 @@ describe("tool registry", () => {
     registry.activateAll();
     expect(registry.isActive("apply_patch")).toBe(true);
   });
+
+  test("an unknown or case-only name throws and changes nothing", () => {
+    const registry = new ToolRegistry();
+    registry.register(BuiltinTool.calculator());
+    registry.registerDeferred(BuiltinTool.applyPatch());
+
+    registry.activate([" Apply_Patch "]);
+    expect(registry.activeToolNames()).toEqual(["apply_patch", "calculator"]);
+    expect(() => registry.deactivate(["apply_patch", "nope"])).toThrow(
+      "no registered tool is named `nope`",
+    );
+    expect(() => registry.setActiveTools(["nope"])).toThrow("no registered tool is named `nope`");
+    expect(registry.activeToolNames()).toEqual(["apply_patch", "calculator"]);
+  });
 });

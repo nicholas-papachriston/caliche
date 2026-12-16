@@ -276,7 +276,7 @@ fn factorial(a: f64) -> Result<f64, CalcError> {
     if a > 170.0 {
         return Err(CalcError::Domain("Factorial input too large (max 170)"));
     }
-    let n = a as u64;
+    let n = crate::utils::math::float_to_u64(a);
     let mut result = 1u128;
     for i in 2..=n {
         result *= u128::from(i);

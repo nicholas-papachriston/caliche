@@ -28,8 +28,9 @@ Usage: ./caliche rust <subcommand>
   test-lib           Root crate only: cargo test --lib --features full (needs ONNX)
   test-features      Root crate tests with --features ${ROOT_TEST_FEATURES}, then dripstone --lib with postgres-backend (macOS; no CUDA; no ONNX runtime download)
   bench              dripstone wall-clock benchmarks: release, ignored tests, one thread
+  dataset-tests      dripstone tests that download the nytimes-256-angular dataset (needs network)
   check              cargo check on root, ACP client, CLI, and server
-  clippy             Clippy with -D warnings on root, ACP client, CLI, server, sandbox, and dripstone
+  clippy             Clippy with -D warnings on root, ACP client, CLI, server, the feature presets, sandbox, and dripstone
   clippy-strict      Opt-in pedantic/nursery/cargo Clippy
   fmt / fmt-check    Format Rust or check formatting
   complexity         McCabe CCN via uvx lizard (--gate is CCN-only deny in ./caliche ci)
@@ -165,6 +166,10 @@ run_workspace_tests() {
 # copies the working tree into a fresh directory outside the checkout and
 # builds there with its own target dir, then deletes that directory.
 # --init reaps killed children, so the process-tree tests see them exit.
+# The run never pulls the image and never lets rustup install anything: it
+# selects the image's installed toolchain, the channel rust-toolchain.toml
+# pins, so a missing image, toolchain or component fails the stage instead
+# of being downloaded.
 LINUX_TEST_IMAGE="rust@sha256:f58923369ba295ae1f60bc49d03f2c955a5c93a0b7d49acfb2b2a65bebaf350d"
 # One test from each Linux-only area: Landlock with TCP rules, the git
 # guard, hardening, fork safety, and the two /proc parsers. Also every
@@ -197,16 +202,47 @@ copy_working_tree() {
     tar --null -T - -cf - | tar -xf - -C "$dest"
 }
 
+linux_test_toolchain() {
+  sed -n 's/^channel *= *"\(.*\)"$/\1/p' "${ROOT}/rust-toolchain.toml"
+}
+
+# docker run in the Linux test image, with no pull and no rustup install.
+linux_docker_run() {
+  local toolchain="$1"
+  shift
+  docker run --rm \
+    --pull=never \
+    -e RUSTUP_AUTO_INSTALL=0 \
+    -e RUSTUP_TOOLCHAIN="$toolchain" \
+    "$@"
+}
+
+# Refuse to start unless the image runs the pinned toolchain as is.
+check_linux_toolchain() {
+  local toolchain="$1" version
+  if ! version="$(linux_docker_run "$toolchain" "$LINUX_TEST_IMAGE" rustc --version 2>&1)"; then
+    printf '%s\n' "$version" >&2
+    die "the Linux test image cannot run Rust ${toolchain} without pulling or installing; test-linux does neither"
+  fi
+  if [[ "$version" != "rustc ${toolchain} "* ]]; then
+    die "the Linux test image runs [${version}], not Rust ${toolchain} from rust-toolchain.toml; test-linux installs no toolchain"
+  fi
+}
+
 run_linux_tests() {
   need_cmd docker
-  local run status
+  local run status toolchain
+  toolchain="$(linux_test_toolchain)"
+  [[ -n "$toolchain" ]] || die "rust-toolchain.toml names no channel"
+  step "Checking that ${LINUX_TEST_IMAGE} runs Rust ${toolchain}"
+  check_linux_toolchain "$toolchain"
   run="$(mktemp -d "${TMPDIR:-/tmp}/caliche-linux.XXXXXX")"
   mkdir -p "$run/src" "$run/home"
   step "Copying the working tree to ${run}"
   copy_working_tree "$run/src"
   step "Running the Linux-only tests in ${LINUX_TEST_IMAGE}"
   set +e
-  docker run --rm --init \
+  linux_docker_run "$toolchain" --init \
     --user "$(id -u):$(id -g)" \
     -v "$run:/work" \
     -e HOME=/work/home \
@@ -485,6 +521,21 @@ EOF
       test_search_throughput test_concurrent_read_throughput test_performance_scaling
     ok "Benchmarks complete; record the numbers in BENCHMARKS.md"
     ;;
+  dataset-tests)
+    # These read the nytimes-256-angular HDF5 file from ann-benchmarks.com, so
+    # they are ignored in the merge gate, which runs with no network.
+    # The download is cached; DRIPSTONE_CACHE_DIR picks the cache folder.
+    step "Running dripstone dataset tests (downloads nytimes-256-angular)"
+    cargo test -p dripstone --test speed_benchmarks --features \
+      memory-backend,mmap-backend,sqlite-backend,s3-backend,coldforge-backend,corpus,ast,simd,search-advanced,rust-stemmers,hnsw \
+      -- --ignored --exact \
+      cases::ann::test_benchmark_harness_matrix cases::ann::test_exact_vs_hnsw_recall \
+      cases::ann::test_memory_vs_mmap_comparison cases::backends::test_mmap_rkyv_cold_and_warm_search \
+      cases::concurrency::test_concurrency_sweep cases::concurrency::test_mixed_read_write_throughput \
+      cases::filters_fts::test_full_text_snapshot_and_hybrid_paths cases::filters_fts::test_native_filter_index_paths \
+      cases::scaling::test_batch_size_optimization cases::scaling::test_cold_vs_warm_performance
+    ok "Dataset tests complete"
+    ;;
   test-features)
     step "Running root crate tests (macOS; no CUDA; no ONNX runtime download)"
     cargo test -p caliche --offline --no-fail-fast --features "$ROOT_TEST_FEATURES"
@@ -522,6 +573,11 @@ EOF
     #   cargo clippy --all-targets --features full,plugins,learning-loop -- -D warnings
     # --all-targets also lints the lib tests, integration tests, and examples.
     cargo clippy --all-targets --features "$ROOT_GATE_FEATURES" -- -D warnings
+    # The gate features turn on code a default build leaves out, so a lint
+    # expectation that holds only without them (one gated on tools-rag, say)
+    # is checked here, for the lib and its tests.
+    step "Running Clippy on the root crate with default features (lib and tests)"
+    cargo clippy -p caliche --lib --tests -- -D warnings
     step "Running Clippy on ACP client crate"
     cargo clippy -p caliche_acp_client --all-targets -- -D warnings
     step "Running Clippy on the test env crate"
@@ -557,13 +613,18 @@ EOF
       cargo clippy -p caliche_server --lib --features "app,${SERVER_ROUTE_FEATURES}" -- "${tool_file_lint[@]}"
     CLIPPY_CONF_DIR="$ROOT/clippy/tool-file-access" \
       cargo clippy -p caliche_cli --lib -- "${tool_file_lint[@]}"
+    for preset in "${CALICHE_PRESET_BUILDS[@]}"; do
+      read -r package features <<<"$preset"
+      step "Running Clippy on ${package} with only ${features}"
+      cargo clippy -p "$package" --no-default-features --features "$features" -- -D warnings
+    done
     step "Running Clippy on sandbox crate ($SANDBOX_FEATURES)"
     cargo clippy -p caliche_sandbox --all-targets --features "$SANDBOX_FEATURES" -- -D warnings
     # Dripstone has no standalone GitHub Actions; gate it here explicitly.
     step "Running Clippy on dripstone"
     (
       cd "$DRIPSTONE_DIR"
-      cargo clippy --features memory-backend,mmap-backend,sqlite-backend,s3-backend,hnsw \
+      cargo clippy --features memory-backend,mmap-backend,sqlite-backend,s3-backend,coldforge-backend,hnsw \
         --lib --tests -- -D warnings
     )
     step "Checking dripstone default dependencies"

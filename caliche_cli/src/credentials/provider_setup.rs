@@ -444,7 +444,13 @@ pub(super) fn provider_menu_items(
             let status = configured
                 .iter()
                 .find(|s| s.name == *name)
-                .map(|s| if s.is_configured { " [configured]" } else { "" })
+                .map(|s| {
+                    if s.is_configured() {
+                        " [configured]"
+                    } else {
+                        ""
+                    }
+                })
                 .unwrap_or("");
             format!("{name} - {desc}{status}")
         })

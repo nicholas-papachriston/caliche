@@ -52,12 +52,15 @@ fn open_pty() -> (OwnedFd, OwnedFd) {
         )
     };
     assert_eq!(rc, 0, "openpty: {}", std::io::Error::last_os_error());
-    // SAFETY: openpty succeeded, so both are open descriptors this process
-    // owns and nothing else closes.
     #[expect(unsafe_code, reason = "taking ownership of descriptors from openpty")]
-    unsafe {
-        (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave))
-    }
+    // SAFETY: openpty succeeded, so `master` is an open descriptor this
+    // process owns and nothing else closes.
+    let master = unsafe { OwnedFd::from_raw_fd(master) };
+    #[expect(unsafe_code, reason = "taking ownership of descriptors from openpty")]
+    // SAFETY: openpty succeeded, so `slave` is an open descriptor this
+    // process owns and nothing else closes.
+    let slave = unsafe { OwnedFd::from_raw_fd(slave) };
+    (master, slave)
 }
 
 /// Whether the terminal behind `fd` is in raw mode (no line editing), as it
@@ -161,15 +164,26 @@ fn run_script_with_ctrl_c(
         .stdin(Stdio::from(slave.try_clone().expect("slave")))
         .stdout(Stdio::from(slave.try_clone().expect("slave")))
         .stderr(Stdio::from(slave));
+    let make_controlling_terminal = || {
+        #[expect(unsafe_code, reason = "start a new session in the child")]
+        // SAFETY: setsid takes no arguments and is async-signal-safe.
+        let session = unsafe { libc::setsid() };
+        if session == -1 {
+            return Err(std::io::Error::last_os_error());
+        }
+        #[expect(unsafe_code, reason = "make the pty the child's controlling terminal")]
+        // SAFETY: TIOCSCTTY on stdin (the pty) passes no pointer, and ioctl
+        // is async-signal-safe.
+        let rc = unsafe { libc::ioctl(0, libc::TIOCSCTTY.into(), 0) };
+        if rc == -1 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    };
+    #[expect(unsafe_code, reason = "run the terminal setup between fork and exec")]
     // SAFETY: only async-signal-safe calls run between fork and exec.
-    #[expect(unsafe_code, reason = "make the pty the child's controlling terminal")]
     unsafe {
-        command.pre_exec(|| {
-            if libc::setsid() == -1 || libc::ioctl(0, libc::TIOCSCTTY.into(), 0) == -1 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
+        command.pre_exec(make_controlling_terminal);
     }
     let mut child = command.spawn().expect("spawn caliche");
     drop(command);

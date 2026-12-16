@@ -94,7 +94,7 @@ impl CredentialService {
         if configured_only {
             providers
                 .into_iter()
-                .filter(|status| status.is_configured)
+                .filter(|status| status.is_configured())
                 .collect()
         } else {
             providers

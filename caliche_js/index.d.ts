@@ -2230,11 +2230,11 @@ export declare class ToolRegistry {
   registerDeferred(tool: BuiltinTool): void
   /** Register a tool and keep current active-set semantics. */
   register(tool: BuiltinTool): void
-  /** Activate named tools (creating an active set if unrestricted). */
+  /** Activate named tools (creating an active set if unrestricted). Throws for an unknown or ambiguous name. */
   activate(names: Array<string>): void
-  /** Deactivate named tools. */
+  /** Deactivate named tools. Throws for an unknown or ambiguous name. */
   deactivate(names: Array<string>): void
-  /** Replace the active set. Pass `null`/`undefined` to activate all registered tools. */
+  /** Replace the active set. Pass `null`/`undefined` to activate all registered tools. Throws for an unknown or ambiguous name. */
   setActiveTools(names?: Array<string> | undefined | null): void
   /** Clear the active filter so every registered tool is active. */
   activateAll(): void

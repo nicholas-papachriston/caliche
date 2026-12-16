@@ -107,6 +107,7 @@ async fn test_concurrent_read_throughput() -> Result<(), DripstoneError> {
 #[cfg(feature = "memory-backend")]
 #[tokio::test]
 #[serial]
+#[ignore = "downloads the nytimes-256-angular dataset; run with ./caliche rust dataset-tests"]
 async fn test_concurrency_sweep() -> Result<(), DripstoneError> {
     use tokio::task::JoinSet;
     let corpus = Arc::new(datasets::load_integration_corpus().await?);
@@ -175,6 +176,7 @@ async fn test_concurrency_sweep() -> Result<(), DripstoneError> {
 #[cfg(feature = "memory-backend")]
 #[tokio::test]
 #[serial]
+#[ignore = "downloads the nytimes-256-angular dataset; run with ./caliche rust dataset-tests"]
 async fn test_mixed_read_write_throughput() -> Result<(), DripstoneError> {
     use tokio::task::JoinSet;
     let corpus = Arc::new(datasets::load_integration_corpus().await?);

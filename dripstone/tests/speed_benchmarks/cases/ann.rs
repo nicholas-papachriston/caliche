@@ -42,6 +42,7 @@ use super::helpers::json_benchmark_summary;
 #[cfg(feature = "memory-backend")]
 #[tokio::test]
 #[serial]
+#[ignore = "downloads the nytimes-256-angular dataset; run with ./caliche rust dataset-tests"]
 async fn test_benchmark_harness_matrix() -> Result<(), DripstoneError> {
     let corpus = datasets::load_integration_corpus().await?;
     let backend: Arc<dyn Backend> = Arc::new(MemBackend::new());
@@ -90,6 +91,7 @@ async fn test_benchmark_harness_matrix() -> Result<(), DripstoneError> {
 #[cfg(feature = "memory-backend")]
 #[tokio::test]
 #[serial]
+#[ignore = "downloads the nytimes-256-angular dataset; run with ./caliche rust dataset-tests"]
 async fn test_exact_vs_hnsw_recall() -> Result<(), DripstoneError> {
     let corpus = datasets::load_integration_corpus().await?;
     let base = format!(
@@ -250,6 +252,7 @@ async fn test_hnsw_parameter_sweep() -> Result<(), DripstoneError> {
 #[cfg(all(feature = "memory-backend", feature = "mmap-backend"))]
 #[tokio::test]
 #[serial]
+#[ignore = "downloads the nytimes-256-angular dataset; run with ./caliche rust dataset-tests"]
 async fn test_memory_vs_mmap_comparison() -> Result<(), DripstoneError> {
     use dripstone::backend::mmap::MmapVectorEncoding;
 

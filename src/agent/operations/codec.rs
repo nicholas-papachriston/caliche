@@ -5,10 +5,12 @@
 //! kind ↔ tool mapping cannot drift.
 
 use super::{Operation, OperationKind};
+#[cfg(feature = "sandbox")]
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
 
 /// Decoded, kind-specific payload after validating a committed spec.
+#[cfg(feature = "sandbox")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DecodedOperation {
     /// Registry tool invoke.
@@ -30,6 +32,7 @@ pub enum DecodedOperation {
 }
 
 /// Kinds the sandbox worker is allowed to run (no MCP / provider tools).
+#[cfg(feature = "sandbox")]
 #[must_use]
 pub const fn sandbox_allows(kind: OperationKind) -> bool {
     matches!(
@@ -102,6 +105,7 @@ pub fn encode_fs_call(arguments: &Value) -> Result<Operation, String> {
 }
 
 /// Decode a committed spec into a typed payload.
+#[cfg(feature = "sandbox")]
 pub fn decode_operation(operation: &Operation) -> Result<DecodedOperation> {
     match operation.kind {
         OperationKind::ToolInvoke => {
@@ -163,6 +167,7 @@ pub fn decode_operation(operation: &Operation) -> Result<DecodedOperation> {
     }
 }
 
+#[cfg(feature = "sandbox")]
 fn require_path(operation: &Operation, label: &str) -> Result<String> {
     operation
         .spec
@@ -174,7 +179,7 @@ fn require_path(operation: &Operation, label: &str) -> Result<String> {
 }
 
 /// Replay a decoded spec as a registry `(tool_name, arguments)` pair.
-#[cfg(test)]
+#[cfg(all(test, feature = "sandbox"))]
 #[must_use]
 fn decoded_to_registry_call(decoded: &DecodedOperation) -> (String, Value) {
     match decoded {
@@ -209,7 +214,7 @@ fn decoded_to_registry_call(decoded: &DecodedOperation) -> (String, Value) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "sandbox"))]
 mod tests {
     use super::*;
 

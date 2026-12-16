@@ -9,7 +9,7 @@ use crate::get_runtime;
 use caliche::agent::hooks::HookRegistry;
 use caliche::agent::tools::common::block_on_in_workspace;
 use caliche::agent::tools::execution::HookExecutionMiddleware;
-use caliche::agent::tools::{Tool, ToolRegistry};
+use caliche::agent::tools::{Tool, ToolNameError, ToolRegistry};
 use napi_derive::napi;
 use serde_json::Value;
 use std::sync::Arc;
@@ -49,24 +49,27 @@ impl JsToolRegistry {
         self.inner.register(Arc::clone(&tool.inner));
     }
 
-    /// Activate named tools (creating an active set if unrestricted).
+    /// Activate named tools (creating an active set if unrestricted). Throws for an unknown or ambiguous name.
     #[napi(catch_unwind)]
-    pub fn activate(&self, names: Vec<String>) {
-        self.inner.activate(names);
+    pub fn activate(&self, names: Vec<String>) -> napi::Result<()> {
+        self.inner.activate(names).map_err(name_error)
     }
 
-    /// Deactivate named tools.
+    /// Deactivate named tools. Throws for an unknown or ambiguous name.
     #[napi(catch_unwind)]
-    pub fn deactivate(&self, names: Vec<String>) {
-        self.inner.deactivate(names);
+    pub fn deactivate(&self, names: Vec<String>) -> napi::Result<()> {
+        self.inner.deactivate(names).map_err(name_error)
     }
 
-    /// Replace the active set. Pass `null`/`undefined` to activate all registered tools.
+    /// Replace the active set. Pass `null`/`undefined` to activate all registered tools. Throws for an unknown or ambiguous name.
     #[napi(catch_unwind)]
-    pub fn set_active_tools(&self, names: Option<Vec<String>>) {
+    pub fn set_active_tools(&self, names: Option<Vec<String>>) -> napi::Result<()> {
         match names {
-            Some(names) => self.inner.set_active_tools(Some(names)),
-            None => self.inner.activate_all(),
+            Some(names) => self.inner.set_active_tools(Some(names)).map_err(name_error),
+            None => {
+                self.inner.activate_all();
+                Ok(())
+            }
         }
     }
 
@@ -227,4 +230,9 @@ pub fn execute_tool(
             .await
     });
     Ok(tool_result_to_value(result))
+}
+
+/// A requested name that selects no tool, thrown as an `Error`.
+fn name_error(error: ToolNameError) -> napi::Error {
+    napi::Error::from_reason(error.to_string())
 }

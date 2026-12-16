@@ -77,7 +77,7 @@ pub(crate) fn sqlite_row_to_session(row: &sqlx::sqlite::SqliteRow) -> Result<Tra
         updated_at,
         last_accessed,
         metadata,
-        message_count: message_count.max(0) as u32,
+        message_count: u32::try_from(message_count.max(0)).unwrap_or(u32::MAX),
         status: status_from_db(&status_str)?,
     })
 }

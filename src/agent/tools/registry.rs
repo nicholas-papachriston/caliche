@@ -13,12 +13,36 @@ use std::time::Instant;
 
 const MAX_SCHEMA_REF_INLINE_DEPTH: usize = 16;
 
+/// Why a requested name selects no tool in the active-tool filter
+/// ([`ToolRegistry::set_active_tools`], [`ToolRegistry::activate`] and
+/// [`ToolRegistry::deactivate`]). The call changes nothing when it returns one.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ToolNameError {
+    /// No registered tool, and no request alias with a registered tool,
+    /// answers to the name.
+    #[error("no registered tool is named `{0}`")]
+    Unknown(String),
+    /// The name matches no registered name exactly and more than one
+    /// without regard to ASCII case.
+    #[error("`{requested}` matches more than one registered tool: {}", matches.join(", "))]
+    Ambiguous {
+        /// The requested name, trimmed.
+        requested: String,
+        /// The registered names it matches, sorted.
+        matches: Vec<String>,
+    },
+}
+
 /// Registry that holds [`Tool`] implementations available to an agent.
 ///
 /// The tool map is stored behind an `RwLock` so tools can be registered
 /// concurrently without cloning the entire registry. Schema caches are
 /// invalidated automatically via an atomic version counter whenever a tool
 /// is added.
+#[expect(
+    clippy::rc_buffer,
+    reason = "the same Arc as a public field or API (CompletionRequest, MessageContent, ConversionCache, OpenAICompatRequest, ToolCallInfo::arguments_json_arc), kept as is"
+)]
 pub struct ToolRegistry {
     /// Lock-protected tool map — `register` takes `&self` so callers holding
     /// an `Arc<ToolRegistry>` don't need to clone the whole registry first.
@@ -66,28 +90,98 @@ impl ToolRegistry {
     /// Use `fs` op=grep for codebase search, or request `semantic_search` explicitly.
     ///
     /// `session` resolves to `sessions_send` for get/execute lookup. Active-set
-    /// filters expand `session` to the full sessions_* family via
-    /// [`Self::expand_tool_alias_names`].
+    /// filters expand `session` to the full sessions_* family (see
+    /// [`Self::set_active_tools`]).
     #[must_use]
     pub fn canonical_tool_name(name: &str) -> &str {
         caliche_policy::tool_name_as_run(name)
     }
 
-    /// Expand ergonomic aliases used when building active-tool filters.
+    /// The registered tools a request alias from
+    /// [`crate::agent::tools::names::TOOL_REQUEST_ALIASES`] selects, matched
+    /// without regard to ASCII case. `None` when the name is no request alias
+    /// or none of its tools are registered.
+    fn registered_alias_targets(
+        tools: &HashMap<String, Arc<dyn Tool>>,
+        name: &str,
+    ) -> Option<Vec<String>> {
+        let (_, aliased) = crate::agent::tools::names::TOOL_REQUEST_ALIASES
+            .iter()
+            .find(|(alias, _)| alias.eq_ignore_ascii_case(name))?;
+        let registered: Vec<String> = aliased
+            .iter()
+            .filter(|target| tools.contains_key(**target))
+            .map(|target| (*target).to_owned())
+            .collect();
+        (!registered.is_empty()).then_some(registered)
+    }
+
+    /// The registered names a requested name selects in the active-tool
+    /// filter. The filter acts on the tool a call with that name would run.
+    /// The name is trimmed, then tried in this order:
     ///
-    /// Matches `ToolRegistryBuilder::expand_canonical_aliases`: `session` becomes
-    /// the full sessions_* family so activation stays consistent with registration.
-    fn expand_tool_alias_names(name: &str) -> Vec<String> {
-        let trimmed = name.trim();
-        if trimmed.eq_ignore_ascii_case("session") {
-            return vec![
-                "sessions_list".to_string(),
-                "sessions_history".to_string(),
-                "sessions_send".to_string(),
-                "sessions_spawn".to_string(),
-            ];
+    /// 1. An alias that `execute` and the policy gate also run as another
+    ///    tool (`shell`, `web`, `memory`, `session`, any case) selects those of
+    ///    its request-alias tools that are registered.
+    /// 2. A registered name spelled exactly the same.
+    /// 3. The one registered name equal to it without regard to ASCII case.
+    ///    Registered names keep their case (custom tools may have capitals), so
+    ///    this finds `getWeather` from `getweather` and `bash` from `Bash`.
+    /// 4. A request alias that only a tool list uses (`sql_generation`,
+    ///    `sql_execution`, any case) selects those of its tools that are
+    ///    registered. It comes after registered names because `execute` runs
+    ///    a tool registered under that name, not the alias target.
+    ///
+    /// More than one match in step 3 is [`ToolNameError::Ambiguous`], and no
+    /// match at all is [`ToolNameError::Unknown`].
+    fn resolve_requested_name(
+        tools: &HashMap<String, Arc<dyn Tool>>,
+        requested: &str,
+    ) -> Result<Vec<String>, ToolNameError> {
+        let trimmed = requested.trim();
+        let runs_as_another_tool = caliche_policy::TOOL_ALIASES
+            .iter()
+            .any(|(alias, _)| alias.eq_ignore_ascii_case(trimmed));
+        if runs_as_another_tool
+            && let Some(registered) = Self::registered_alias_targets(tools, trimmed)
+        {
+            return Ok(registered);
         }
-        vec![Self::canonical_tool_name(trimmed).to_string()]
+        if tools.contains_key(trimmed) {
+            return Ok(vec![trimmed.to_owned()]);
+        }
+        let mut matches: Vec<String> = tools
+            .keys()
+            .filter(|name| name.eq_ignore_ascii_case(trimmed))
+            .cloned()
+            .collect();
+        match matches.len() {
+            0 => Self::registered_alias_targets(tools, trimmed)
+                .ok_or_else(|| ToolNameError::Unknown(trimmed.to_owned())),
+            1 => Ok(matches),
+            _ => {
+                matches.sort_unstable();
+                Err(ToolNameError::Ambiguous {
+                    requested: trimmed.to_owned(),
+                    matches,
+                })
+            }
+        }
+    }
+
+    /// Resolve every requested name before any change, so one bad name
+    /// leaves the active set as it was. Callers hold the `tools` guard until
+    /// they have written the active set, so an `unregister` cannot land
+    /// between the two and leave a name with no tool behind it.
+    fn resolve_requested_names(
+        tools: &HashMap<String, Arc<dyn Tool>>,
+        names: impl IntoIterator<Item = impl AsRef<str>>,
+    ) -> Result<HashSet<String>, ToolNameError> {
+        let mut resolved = HashSet::new();
+        for name in names {
+            resolved.extend(Self::resolve_requested_name(tools, name.as_ref())?);
+        }
+        Ok(resolved)
     }
 
     #[must_use]
@@ -140,47 +234,70 @@ impl ToolRegistry {
     }
 
     /// Replace the active set. `None` activates all registered tools.
-    pub fn set_active_tools(&self, names: Option<impl IntoIterator<Item = impl Into<String>>>) {
-        let next = names.map(|iter| {
-            let mut set = HashSet::new();
-            for name in iter {
-                let owned = name.into();
-                for expanded in Self::expand_tool_alias_names(&owned) {
-                    set.insert(expanded);
-                }
-            }
-            set
-        });
+    ///
+    /// Each name is trimmed and selects the registered tools a call with that
+    /// name would run, in this order: an alias a call runs as another tool
+    /// (`shell`, `web`, `memory`, `session`, any case) selects its registered
+    /// tools; else the registered name spelled exactly the same; else the one
+    /// registered name equal to it without regard to ASCII case; else a
+    /// tool-list alias (`sql_generation`, `sql_execution`, any case) selects
+    /// its registered tools. An unknown or ambiguous name is an error, and the
+    /// active set stays as it was.
+    pub fn set_active_tools(
+        &self,
+        names: Option<impl IntoIterator<Item = impl AsRef<str>>>,
+    ) -> Result<(), ToolNameError> {
+        let tools = self.tools.read();
+        let next = names
+            .map(|names| Self::resolve_requested_names(&tools, names))
+            .transpose()?;
         *self.active.write() = next;
+        drop(tools);
         self.bump_version();
+        Ok(())
     }
 
     /// Mark tools as active (creating an active set if currently unrestricted).
-    pub fn activate(&self, names: impl IntoIterator<Item = impl AsRef<str>>) {
-        let mut guard = self.active.write();
-        let set = guard.get_or_insert_with(HashSet::new);
-        for name in names {
-            for expanded in Self::expand_tool_alias_names(name.as_ref()) {
-                set.insert(expanded);
-            }
-        }
-        drop(guard);
+    ///
+    /// Each name resolves as in [`Self::set_active_tools`]. An unknown or
+    /// ambiguous name is an error, and the active set stays as it was.
+    pub fn activate(
+        &self,
+        names: impl IntoIterator<Item = impl AsRef<str>>,
+    ) -> Result<(), ToolNameError> {
+        let tools = self.tools.read();
+        let resolved = Self::resolve_requested_names(&tools, names)?;
+        self.active
+            .write()
+            .get_or_insert_with(HashSet::new)
+            .extend(resolved);
+        drop(tools);
         self.bump_version();
+        Ok(())
     }
 
-    /// Remove tools from the active set. No-op when all tools are active (`None`).
-    pub fn deactivate(&self, names: impl IntoIterator<Item = impl AsRef<str>>) {
+    /// Remove tools from the active set. When every tool is active (`None`),
+    /// the set becomes every registered tool but these, so the named tools
+    /// stop running in either case.
+    ///
+    /// Each name resolves as in [`Self::set_active_tools`]. An unknown or
+    /// ambiguous name is an error, and the active set stays as it was.
+    pub fn deactivate(
+        &self,
+        names: impl IntoIterator<Item = impl AsRef<str>>,
+    ) -> Result<(), ToolNameError> {
+        // Every path locks `tools` before `active`.
+        let tools = self.tools.read();
+        let resolved = Self::resolve_requested_names(&tools, names)?;
         let mut guard = self.active.write();
-        let Some(set) = guard.as_mut() else {
-            return;
-        };
-        for name in names {
-            for expanded in Self::expand_tool_alias_names(name.as_ref()) {
-                set.remove(expanded.as_str());
-            }
+        let set = guard.get_or_insert_with(|| tools.keys().cloned().collect());
+        for name in &resolved {
+            set.remove(name);
         }
         drop(guard);
+        drop(tools);
         self.bump_version();
+        Ok(())
     }
 
     /// Clear the active filter so every registered tool is active again.
@@ -241,9 +358,12 @@ impl ToolRegistry {
 
     /// Remove a tool by name (e.g. for plugin delete/update).
     pub fn unregister(&self, name: &str) {
-        self.tools.write().remove(name);
-        if let Some(set) = self.active.write().as_mut() {
-            set.remove(name);
+        {
+            let mut tools = self.tools.write();
+            tools.remove(name);
+            if let Some(set) = self.active.write().as_mut() {
+                set.remove(name);
+            }
         }
         self.bump_version();
     }
@@ -904,7 +1024,7 @@ mod tests {
             registry.register(Arc::new(DummyTool { name }));
         }
 
-        registry.set_active_tools(Some(["session"]));
+        assert_eq!(registry.set_active_tools(Some(["session"])), Ok(()));
         assert!(registry.is_active("sessions_list"));
         assert!(registry.is_active("sessions_history"));
         assert!(registry.is_active("sessions_send"));
@@ -916,6 +1036,282 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_requested_name_activates_the_tools_it_registers() {
+        let registry = ToolRegistry::new();
+        for name in [
+            "sql_generate",
+            "sql_execute",
+            "sessions_list",
+            "sessions_history",
+            "sessions_send",
+            "sessions_spawn",
+            "bash",
+        ] {
+            registry.register(Arc::new(DummyTool { name }));
+        }
+
+        assert_eq!(registry.set_active_tools(Some(["sql_execution"])), Ok(()));
+        assert_eq!(registry.active_tool_names(), vec!["sql_execute"]);
+
+        assert_eq!(registry.set_active_tools(Some(["Session"])), Ok(()));
+        assert_eq!(
+            registry.active_tool_names(),
+            vec![
+                "sessions_history",
+                "sessions_list",
+                "sessions_send",
+                "sessions_spawn"
+            ]
+        );
+
+        assert_eq!(registry.activate([" sql_generation "]), Ok(()));
+        assert_eq!(registry.deactivate(["session"]), Ok(()));
+        assert_eq!(registry.active_tool_names(), vec!["sql_generate"]);
+
+        assert_eq!(registry.set_active_tools(Some(["Bash"])), Ok(()));
+        assert_eq!(registry.active_tool_names(), vec!["bash"]);
+        assert_eq!(registry.deactivate([" BASH "]), Ok(()));
+        assert_eq!(registry.active_tool_names(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_custom_tool_with_capitals_activates_and_deactivates_by_its_name() {
+        let registry = ToolRegistry::new();
+        registry.register(Arc::new(DummyTool { name: "bash" }));
+        registry.register_deferred(Arc::new(DummyTool { name: "getWeather" }));
+        assert_eq!(registry.active_tool_names(), vec!["bash"]);
+
+        assert_eq!(registry.activate(["getWeather"]), Ok(()));
+        assert_eq!(registry.active_tool_names(), vec!["bash", "getWeather"]);
+        assert_eq!(registry.deactivate(["getWeather"]), Ok(()));
+        assert_eq!(registry.active_tool_names(), vec!["bash"]);
+
+        assert_eq!(registry.activate([" getweather "]), Ok(()));
+        assert_eq!(registry.active_tool_names(), vec!["bash", "getWeather"]);
+        assert_eq!(registry.deactivate(["GETWEATHER"]), Ok(()));
+        assert_eq!(registry.active_tool_names(), vec!["bash"]);
+    }
+
+    #[tokio::test]
+    async fn deactivating_a_custom_tool_with_capitals_stops_it_running() {
+        let registry = ToolRegistry::new();
+        registry.register(Arc::new(DummyTool { name: "getWeather" }));
+        registry.register_deferred(Arc::new(DummyTool { name: "http" }));
+        assert_eq!(registry.active_tool_names(), vec!["getWeather"]);
+
+        assert_eq!(registry.deactivate(["getWeather"]), Ok(()));
+        let denied = registry
+            .execute(
+                "getWeather",
+                serde_json::json!({}),
+                &crate::agent::tools::ToolPermit::for_tests(),
+            )
+            .await;
+        assert!(!denied.success);
+        assert_eq!(
+            denied.error.as_deref(),
+            Some("Tool 'getWeather' is registered but not active")
+        );
+    }
+
+    #[test]
+    fn deactivating_while_every_tool_is_active_turns_off_only_the_named_tools() {
+        let registry = ToolRegistry::new();
+        for name in ["bash", "http", "workspace"] {
+            registry.register(Arc::new(DummyTool { name }));
+        }
+
+        assert_eq!(registry.deactivate(["web"]), Ok(()));
+        assert_eq!(registry.active_tool_names(), vec!["bash", "workspace"]);
+    }
+
+    #[test]
+    fn a_name_that_matches_two_tools_only_by_case_is_refused() {
+        let registry = ToolRegistry::new();
+        for name in ["Foo", "foo", "bash"] {
+            registry.register(Arc::new(DummyTool { name }));
+        }
+        assert_eq!(registry.set_active_tools(Some(["bash", "Foo"])), Ok(()));
+        assert_eq!(registry.active_tool_names(), vec!["Foo", "bash"]);
+
+        let ambiguous = ToolNameError::Ambiguous {
+            requested: "FOO".to_owned(),
+            matches: vec!["Foo".to_owned(), "foo".to_owned()],
+        };
+        assert_eq!(registry.activate(["FOO"]), Err(ambiguous.clone()));
+        assert_eq!(registry.deactivate([" FOO "]), Err(ambiguous.clone()));
+        assert_eq!(
+            ambiguous.to_string(),
+            "`FOO` matches more than one registered tool: Foo, foo"
+        );
+        assert_eq!(registry.active_tool_names(), vec!["Foo", "bash"]);
+
+        assert_eq!(registry.activate(["foo"]), Ok(()));
+        assert_eq!(registry.deactivate(["Foo"]), Ok(()));
+        assert_eq!(registry.active_tool_names(), vec!["bash", "foo"]);
+    }
+
+    #[test]
+    fn an_unknown_name_is_refused_and_changes_nothing() {
+        let registry = ToolRegistry::new();
+        for name in ["bash", "http"] {
+            registry.register(Arc::new(DummyTool { name }));
+        }
+        assert_eq!(registry.set_active_tools(Some(["bash", "http"])), Ok(()));
+
+        let unknown = ToolNameError::Unknown("nope".to_owned());
+        assert_eq!(registry.deactivate(["http", "nope"]), Err(unknown.clone()));
+        assert_eq!(
+            registry.set_active_tools(Some(["bash", " nope "])),
+            Err(unknown.clone())
+        );
+        assert_eq!(
+            registry.activate(["sql_execution"]),
+            Err(ToolNameError::Unknown("sql_execution".to_owned()))
+        );
+        assert_eq!(unknown.to_string(), "no registered tool is named `nope`");
+        assert_eq!(registry.active_tool_names(), vec!["bash", "http"]);
+    }
+
+    #[test]
+    fn an_alias_selects_the_tool_a_call_with_that_name_runs() {
+        let registry = ToolRegistry::new();
+        for name in ["http", "web"] {
+            registry.register(Arc::new(DummyTool { name }));
+        }
+
+        assert_eq!(registry.set_active_tools(Some(["web"])), Ok(()));
+        assert_eq!(registry.active_tool_names(), vec!["http"]);
+        assert_eq!(
+            registry.get("web").map(|tool| tool.name().to_owned()),
+            Some("http".to_owned())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_custom_tool_named_like_a_request_only_alias_is_the_tool_selected() {
+        let registry = ToolRegistry::new();
+        for name in ["sql_execute", "sql_execution"] {
+            registry.register(Arc::new(DummyTool { name }));
+        }
+        let permit = crate::agent::tools::ToolPermit::for_tests();
+
+        assert_eq!(registry.deactivate([" SQL_Execution "]), Ok(()));
+        assert_eq!(registry.active_tool_names(), vec!["sql_execute"]);
+        let denied = registry
+            .execute("sql_execution", serde_json::json!({}), &permit)
+            .await;
+        assert_eq!(
+            denied.error.as_deref(),
+            Some("Tool 'sql_execution' is registered but not active")
+        );
+
+        assert_eq!(registry.set_active_tools(Some(["sql_execution"])), Ok(()));
+        assert_eq!(registry.active_tool_names(), vec!["sql_execution"]);
+        let ran = registry
+            .execute("sql_execution", serde_json::json!({}), &permit)
+            .await;
+        assert_eq!((ran.success, ran.error), (true, None));
+
+        registry.unregister("sql_execution");
+        assert_eq!(registry.activate(["sql_execution"]), Ok(()));
+        assert_eq!(registry.active_tool_names(), vec!["sql_execute"]);
+    }
+
+    #[test]
+    fn every_alias_a_call_runs_selects_the_tool_it_runs() {
+        for (alias, runs) in caliche_policy::TOOL_ALIASES {
+            let registry = ToolRegistry::new();
+            registry.register(Arc::new(DummyTool { name: runs }));
+            registry.register(Arc::new(DummyTool { name: alias }));
+
+            assert_eq!(registry.set_active_tools(Some([alias])), Ok(()), "{alias}");
+            assert_eq!(registry.active_tool_names(), vec![runs], "{alias}");
+        }
+    }
+
+    /// Runs `call` on another thread and removes the tool `x` while `call`
+    /// waits for the active lock, as an `unregister` landing then would.
+    /// Returns the active names left with no tool behind them.
+    ///
+    /// The test holds the active lock for reading, so `call` stops at its
+    /// write after resolving names. parking_lot marks a waiting writer as an
+    /// exclusive lock, which is how the test knows `call` got there. The tool
+    /// is removed only if the tools lock is free at that point.
+    fn orphans_after_unregister_while_waiting(
+        registry: &Arc<ToolRegistry>,
+        call: impl FnOnce(&ToolRegistry) -> Result<(), ToolNameError> + Send + 'static,
+    ) -> Vec<String> {
+        let reader = registry.active.read();
+        let running = {
+            let registry = Arc::clone(registry);
+            std::thread::spawn(move || call(&registry))
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !registry.active.is_locked_exclusive() && std::time::Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        let waiting = registry.active.is_locked_exclusive();
+        if waiting && let Some(mut tools) = registry.tools.try_write() {
+            tools.remove("x");
+        }
+        drop(reader);
+        let result = running.join().expect("call thread");
+
+        assert!(waiting, "the call never reached the active-set write");
+        assert_eq!(result, Ok(()));
+        let tools = registry.tools.read();
+        let mut orphaned: Vec<String> = registry
+            .active
+            .read()
+            .iter()
+            .flatten()
+            .filter(|name| !tools.contains_key(*name))
+            .cloned()
+            .collect();
+        orphaned.sort_unstable();
+        orphaned
+    }
+
+    fn registry_with(names: &[&'static str]) -> Arc<ToolRegistry> {
+        let registry = Arc::new(ToolRegistry::new());
+        for &name in names {
+            registry.register(Arc::new(DummyTool { name }));
+        }
+        registry
+    }
+
+    #[test]
+    fn an_unregister_while_activate_waits_leaves_no_name_without_a_tool() {
+        let registry = registry_with(&["bash", "x"]);
+        assert_eq!(registry.set_active_tools(Some(["bash"])), Ok(()));
+
+        let orphaned =
+            orphans_after_unregister_while_waiting(&registry, |registry| registry.activate(["x"]));
+        assert_eq!(orphaned, Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_unregister_while_deactivate_waits_leaves_no_name_without_a_tool() {
+        let registry = registry_with(&["bash", "x", "y"]);
+
+        let orphaned = orphans_after_unregister_while_waiting(&registry, |registry| {
+            registry.deactivate(["y"])
+        });
+        assert_eq!(orphaned, Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_unregister_while_set_active_tools_waits_leaves_no_name_without_a_tool() {
+        let registry = registry_with(&["bash", "x"]);
+
+        let orphaned = orphans_after_unregister_while_waiting(&registry, |registry| {
+            registry.set_active_tools(Some(["bash", "x"]))
+        });
+        assert_eq!(orphaned, Vec::<String>::new());
+    }
+
     #[tokio::test]
     async fn aliases_apply_consistently_to_active_filters_schemas_and_execution() {
         let registry = ToolRegistry::new();
@@ -924,7 +1320,7 @@ mod tests {
         registry.register(Arc::new(DummyTool { name: "workspace" }));
 
         // Active set configured via aliases should resolve to canonical names.
-        registry.set_active_tools(Some(["shell", "web"]));
+        assert_eq!(registry.set_active_tools(Some(["shell", "web"])), Ok(()));
         assert!(registry.is_active("shell"));
         assert!(registry.is_active("bash"));
         assert!(registry.is_active("web"));
@@ -999,12 +1395,12 @@ mod tests {
         assert_eq!(schemas[0].name.as_ref(), "bash");
         assert!(!registry.is_active("http"));
 
-        registry.activate(["http"]);
+        assert_eq!(registry.activate(["http"]), Ok(()));
         let schemas = registry.get_tool_schemas();
         assert_eq!(schemas.len(), 2);
         assert!(registry.is_active("http"));
 
-        registry.deactivate(["http"]);
+        assert_eq!(registry.deactivate(["http"]), Ok(()));
         assert!(!registry.is_active("http"));
         assert_eq!(registry.get_tool_schemas().len(), 1);
 
@@ -1017,7 +1413,7 @@ mod tests {
     async fn inactive_tools_cannot_execute() {
         let registry = ToolRegistry::new();
         registry.register(Arc::new(DummyTool { name: "bash" }));
-        registry.set_active_tools(Some(["bash"]));
+        assert_eq!(registry.set_active_tools(Some(["bash"])), Ok(()));
         registry.register_deferred(Arc::new(DummyTool { name: "http" }));
 
         let denied = registry
@@ -1035,7 +1431,7 @@ mod tests {
                 .is_some_and(|e| e.contains("not active"))
         );
 
-        registry.activate(["http"]);
+        assert_eq!(registry.activate(["http"]), Ok(()));
         let ok = registry
             .execute(
                 "http",

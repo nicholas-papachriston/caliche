@@ -158,6 +158,10 @@ pub struct DiscoverySnapshot {
 }
 
 #[derive(Debug, Clone)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "one independent on/off switch per discovery category, each set from its own env var"
+)]
 pub struct DiscoveryOptions {
     pub rules: bool,
     pub skills: bool,

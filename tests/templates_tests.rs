@@ -231,3 +231,49 @@ async fn test_template_cost_profile() {
         );
     }
 }
+
+/// A template whose tool list names a tool that does not exist is refused
+/// when it is instantiated, with an error that names the template and each
+/// such tool. Known names pass in any ASCII case.
+#[tokio::test]
+async fn a_template_naming_an_unknown_tool_is_refused() {
+    let template = AgentTemplate {
+        name: "Typo Tools".to_string(),
+        version: "1.0.0".to_string(),
+        description: "Test".to_string(),
+        author: None,
+        tags: vec![],
+        category: None,
+        config: TemplateConfig {
+            provider: "openai".to_string(),
+            model: None,
+            system_prompt: None,
+            tools: Some(
+                ["fs", "calculater", "WEB_FETCH", "shell", "fss"]
+                    .map(String::from)
+                    .to_vec(),
+            ),
+            memory: None,
+            #[cfg(feature = "tools-rag")]
+            vector_backend: None,
+            sql_tools: None,
+        },
+        variables: None,
+        examples: None,
+        dependencies: None,
+        cost_profile: None,
+        file_path: None,
+        usage_stats: None,
+    };
+
+    let error = template
+        .instantiate()
+        .await
+        .err()
+        .map(|error| error.to_string());
+
+    assert_eq!(
+        error.as_deref(),
+        Some("template typo_tools:1.0.0 names tools that do not exist: calculater, fss")
+    );
+}

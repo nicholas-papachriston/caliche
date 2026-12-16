@@ -46,7 +46,7 @@ config:
     - "fs"
     - "process_document"
   memory:
-    type: "entity"
+    type: "summary"
     max_tokens: 8000
 variables:
   research_domain:

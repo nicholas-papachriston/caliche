@@ -207,7 +207,7 @@ async fn handle_config_list(configured: bool) -> Result<()> {
     println!("\nProvider Configuration Status\n");
 
     for status in providers {
-        if configured && !status.is_configured {
+        if configured && !status.is_configured() {
             continue;
         }
 

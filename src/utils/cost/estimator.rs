@@ -131,7 +131,8 @@ impl CostEstimator {
             (message_tokens + system_prompt_tokens + tools_tokens + context_size) as u64;
 
         // Estimate completion tokens (typically 1-2x prompt tokens for responses)
-        let estimated_completion_tokens = (prompt_tokens as f64 * 1.5) as u64;
+        let estimated_completion_tokens =
+            crate::utils::math::float_to_u64(prompt_tokens as f64 * 1.5);
 
         // Estimate tool usage
         let mut tool_executions = HashMap::new();

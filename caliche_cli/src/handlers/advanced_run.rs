@@ -32,7 +32,7 @@ async fn run_reasoning_feature(
     let Some(pattern) = args.reasoning_pattern.as_ref() else {
         return Ok(false);
     };
-    use crate::reasoning::*;
+    use crate::reasoning::{display_reasoning_result, execute_reasoning_pattern};
     use caliche::config::Config;
 
     let message = required_message(
@@ -79,7 +79,7 @@ async fn run_chain_feature(
     let Some(chain_type) = args.chain_type.as_ref() else {
         return Ok(false);
     };
-    use crate::chains::*;
+    use crate::chains::{display_chain_result, execute_chain};
     let message = required_message(
         query_text,
         "chain execution (use -m/--message, -p/--prompt, or a trailing prompt)",
@@ -125,7 +125,7 @@ async fn run_document_query(
     query: &str,
     rag_service: Arc<RagService>,
 ) -> Result<()> {
-    use crate::documents::*;
+    use crate::documents::{display_query_result, query_documents};
     let top_k = args.rag_top_k.unwrap_or(5);
     let min_similarity = args.rag_min_similarity.unwrap_or(0.0);
     let (search_mode, fusion_mode, use_mmr, use_temporal) = rag_query_flags(args);
@@ -163,7 +163,7 @@ async fn run_document_feature(
     let Some(doc_path) = args.document.as_ref() else {
         return Ok(false);
     };
-    use crate::documents::*;
+    use crate::documents::{display_documents, load_documents, split_documents};
     let format = args
         .doc_format
         .as_ref()
@@ -196,7 +196,9 @@ async fn index_and_maybe_query_documents(
     chunks: Vec<Document>,
     query_text: Option<&String>,
 ) -> Result<()> {
-    use crate::documents::*;
+    use crate::documents::{
+        build_rag_tool_for_collection, display_indexing_result, index_documents,
+    };
     let rag_tool = Box::pin(build_rag_tool_for_collection(
         service,
         collection,
@@ -256,7 +258,7 @@ async fn run_multi_agent_feature(
     let Some(pattern) = args.multi_agent_pattern.as_ref() else {
         return Ok(false);
     };
-    use crate::orchestration::*;
+    use crate::orchestration::{display_multi_agent_results, execute_multi_agent_pattern};
     let message = args
         .message
         .as_ref()
@@ -277,7 +279,7 @@ async fn run_workflow_feature(args: &AdvancedFeaturesArgs) -> Result<bool> {
     let Some(workflow_path) = args.workflow.as_ref() else {
         return Ok(false);
     };
-    use crate::orchestration::*;
+    use crate::orchestration::{OrchestrationConfig, load_workflow};
     use caliche::llm::ProviderType;
     let config = OrchestrationConfig {
         provider: args

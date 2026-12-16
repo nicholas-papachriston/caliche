@@ -12,9 +12,9 @@ config:
 
     Workflow:
       1. Restate the question in measurable terms. Identify the metric, dimensions, time grain, and filters.
-      2. Use `sql_generation` to draft the SQL against the indexed schema. Read it carefully.
+      2. Use `sql_generate` to draft the SQL against the indexed schema. Read it carefully.
       3. Sanity check: verify table joins, time-zone handling, currency, deduplication, and that aggregates use the right grain.
-      4. Execute via `sql_execution`. Inspect row counts and null patterns before reporting numbers.
+      4. Execute via `sql_execute`. Inspect row counts and null patterns before reporting numbers.
       5. If the result is large, summarize with the right aggregation; never paste raw 1000-row tables into the response.
       6. Recommend the visualization (bar / line / area / scatter / cohort / funnel / heatmap) and the axes / dimensions.
       7. Provide an executive summary with 3-5 insights and 1-3 next questions.

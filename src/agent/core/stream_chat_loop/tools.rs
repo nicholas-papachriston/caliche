@@ -226,7 +226,10 @@ pub(crate) fn cache_fresh_exec_results(
             && !result.content.is_empty()
             && let Some(cache_key) = fresh_cache_keys.remove(idx)
         {
-            debug_assert_eq!(cache_key.0, *name);
+            debug_assert_eq!(
+                cache_key.0, *name,
+                "a fresh cache key belongs to the tool call it was made for"
+            );
             turn_tool_cache
                 .entry(cache_key)
                 .or_insert_with(|| result.content.clone());
@@ -285,6 +288,10 @@ pub(crate) fn summarize_history_tool_output(
 }
 
 #[cfg(feature = "compaction")]
+#[expect(
+    clippy::rc_buffer,
+    reason = "copy-on-write conversation history: Arc::make_mut appends in place, where Arc<[Message]> would copy it on every append"
+)]
 pub(crate) struct CompactEmit {
     pub(crate) history: Arc<Vec<Message>>,
     pub(crate) events: Vec<crate::messages::StreamEvent>,
@@ -293,6 +300,10 @@ pub(crate) struct CompactEmit {
 }
 
 #[cfg(feature = "compaction")]
+#[expect(
+    clippy::rc_buffer,
+    reason = "copy-on-write conversation history: Arc::make_mut appends in place, where Arc<[Message]> would copy it on every append"
+)]
 pub(crate) async fn compact_emit(
     agent: &Agent,
     conversation_history: Arc<Vec<Message>>,
@@ -332,6 +343,10 @@ pub(crate) async fn compact_emit(
 }
 
 #[cfg(feature = "compaction")]
+#[expect(
+    clippy::rc_buffer,
+    reason = "copy-on-write conversation history: Arc::make_mut appends in place, where Arc<[Message]> would copy it on every append"
+)]
 pub(crate) enum CompactAction {
     Keep {
         history: Arc<Vec<Message>>,
@@ -403,6 +418,10 @@ pub(crate) enum NoToolsAction {
     Stop(crate::messages::StreamEvent, crate::messages::StreamEvent),
 }
 
+#[expect(
+    clippy::rc_buffer,
+    reason = "copy-on-write conversation history: Arc::make_mut appends in place, where Arc<[Message]> would copy it on every append"
+)]
 pub(crate) async fn no_tools_action(
     agent: &Agent,
     phased_enabled: bool,
@@ -447,6 +466,10 @@ pub(crate) async fn no_tools_action(
     NoToolsAction::Stop(metadata_ev, done_ev)
 }
 
+#[expect(
+    clippy::rc_buffer,
+    reason = "copy-on-write conversation history: Arc::make_mut appends in place, where Arc<[Message]> would copy it on every append"
+)]
 pub(crate) async fn append_stream_follow_ups(
     agent: &Agent,
     conversation_history: &mut Arc<Vec<Message>>,
@@ -467,6 +490,10 @@ pub(crate) async fn append_stream_follow_ups(
     true
 }
 
+#[expect(
+    clippy::rc_buffer,
+    reason = "the same Arc as a public field or API (CompletionRequest, MessageContent, ConversionCache, OpenAICompatRequest, ToolCallInfo::arguments_json_arc), kept as is"
+)]
 pub(crate) async fn init_phase_event(
     phased_enabled: bool,
     phase_plan_initialized: &mut bool,
@@ -499,6 +526,10 @@ pub(crate) async fn init_phase_event(
         ))
 }
 
+#[expect(
+    clippy::rc_buffer,
+    reason = "the same Arc as a public field or API (CompletionRequest, MessageContent, ConversionCache, OpenAICompatRequest, ToolCallInfo::arguments_json_arc), kept as is"
+)]
 pub(crate) fn request_tools_option(
     use_native: bool,
     supports_text_based_tools: bool,
@@ -525,6 +556,10 @@ pub(crate) fn estimate_stream_schema_tokens(
     }
 }
 
+#[expect(
+    clippy::rc_buffer,
+    reason = "copy-on-write conversation history: Arc::make_mut appends in place, where Arc<[Message]> would copy it on every append"
+)]
 pub(crate) fn inject_soft_wrap(
     conversation_history: &mut Arc<Vec<Message>>,
     iteration_count: usize,
@@ -556,6 +591,10 @@ pub(crate) fn maybe_prune_periodic(
     }
 }
 
+#[expect(
+    clippy::rc_buffer,
+    reason = "the same Arc as a public field or API (CompletionRequest, MessageContent, ConversionCache, OpenAICompatRequest, ToolCallInfo::arguments_json_arc), kept as is"
+)]
 pub(crate) async fn stream_request_schemas(
     use_native: bool,
     supports_text_based_tools: bool,
@@ -575,6 +614,10 @@ pub(crate) async fn stream_request_schemas(
     schemas_for_current_phase(ordered_for_filtering, allowed)
 }
 
+#[expect(
+    clippy::rc_buffer,
+    reason = "the same Arc as a public field or API (CompletionRequest, MessageContent, ConversionCache, OpenAICompatRequest, ToolCallInfo::arguments_json_arc), kept as is"
+)]
 pub(crate) fn build_stream_request(
     agent: &Agent,
     messages: Arc<Vec<Message>>,

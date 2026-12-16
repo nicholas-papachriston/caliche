@@ -28,7 +28,7 @@ cat <<'EOF'
   rebuild              Clean, then release build
   docs                 Build Rust documentation
   audit                Run cargo-audit
-  check-features       Cargo-check the feature matrix
+  check-features       Cargo-check the supported feature presets
   stack                Local compose stack setup (prometheus-web)
 EOF
 printf '\n'

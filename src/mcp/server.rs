@@ -4,7 +4,9 @@ use crate::agent::hooks::HookRegistry;
 #[cfg(feature = "tools-rag")]
 use crate::agent::tools::RagTool;
 use crate::agent::tools::ToolRegistry;
-use crate::mcp::protocol::*;
+use crate::mcp::protocol::{
+    PromptsCapability, ResourcesCapability, ServerCapabilities, ServerInfo, ToolsCapability,
+};
 use crate::templates::TemplateRegistry;
 use anyhow::Result;
 use beef::lean::Cow;

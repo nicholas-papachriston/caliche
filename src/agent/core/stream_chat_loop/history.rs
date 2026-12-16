@@ -81,6 +81,10 @@ const BUDGET_PRUNING_MESSAGE_THRESHOLD: usize = 10;
 /// When compaction is enabled: run `ContextWindowGuard::check_and_compact`; returns
 /// (history, optional event, `should_stop`).
 #[cfg(feature = "compaction")]
+#[expect(
+    clippy::rc_buffer,
+    reason = "copy-on-write conversation history: Arc::make_mut appends in place, where Arc<[Message]> would copy it on every append"
+)]
 pub(crate) async fn apply_compaction_or_prune(
     agent: &Agent,
     conversation_history: Arc<Vec<Message>>,
@@ -143,6 +147,10 @@ pub(crate) async fn apply_compaction_or_prune(
 
 /// If conversation history exceeds message threshold and token budget, prune and return new Arc.
 /// Otherwise returns the same Arc.
+#[expect(
+    clippy::rc_buffer,
+    reason = "copy-on-write conversation history: Arc::make_mut appends in place, where Arc<[Message]> would copy it on every append"
+)]
 pub(crate) fn prune_stream_history_if_needed(
     agent: &Agent,
     conversation_history: std::sync::Arc<Vec<Message>>,
@@ -218,6 +226,10 @@ pub(crate) fn last_user_query(messages: &[Message]) -> String {
         .unwrap_or_default()
 }
 
+#[expect(
+    clippy::rc_buffer,
+    reason = "the same Arc as a public field or API (CompletionRequest, MessageContent, ConversionCache, OpenAICompatRequest, ToolCallInfo::arguments_json_arc), kept as is"
+)]
 pub(crate) fn order_native_stream_schemas(
     use_native: bool,
     tool_cfg_schemas_for_filter: &Arc<Vec<crate::messages::ToolSchema>>,
@@ -242,6 +254,10 @@ pub(crate) fn order_native_stream_schemas(
     Arc::new(filtered)
 }
 
+#[expect(
+    clippy::rc_buffer,
+    reason = "the same Arc as a public field or API (CompletionRequest, MessageContent, ConversionCache, OpenAICompatRequest, ToolCallInfo::arguments_json_arc), kept as is"
+)]
 pub(crate) fn schemas_for_current_phase(
     ordered_for_filtering: &Arc<Vec<crate::messages::ToolSchema>>,
     allowed: HashSet<String>,

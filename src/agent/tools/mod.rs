@@ -88,7 +88,7 @@ pub mod toolkit;
 #[cfg(any(feature = "tools-grep", feature = "tools-rag"))]
 pub(crate) mod tree_walk;
 #[cfg(any(feature = "tools-grep", feature = "tools-rag"))]
-pub use tree_walk::IgnoreFile;
+pub use tree_walk::{Fold, IgnoreFile, ignore_fold};
 pub mod validators;
 pub mod verify_integration;
 pub mod web;
@@ -155,7 +155,7 @@ pub use process_document::ProcessDocumentTool;
 #[cfg(feature = "tools-rag")]
 pub use rag_tool::RagTool;
 pub use read_file::clear_file_memory;
-pub use registry::ToolRegistry;
+pub use registry::{ToolNameError, ToolRegistry};
 pub use research::{
     AgentResearchRunner, ConfigurableResearchServiceFactory, ParallelResearchRunner,
     ResearchRunner, ResearchServiceFactory, ResearchTool, set_research_progress_sink,
@@ -284,9 +284,9 @@ impl BuiltInTool {
             #[cfg(feature = "tools-document")]
             Self::ProcessDocument => "process_document",
             #[cfg(feature = "tools-rag")]
-            Self::SqlGeneration => "sql_generation",
+            Self::SqlGeneration => names::TOOL_SQL_GENERATION,
             #[cfg(feature = "tools-sql")]
-            Self::SqlExecution => "sql_execution",
+            Self::SqlExecution => names::TOOL_SQL_EXECUTION,
             #[cfg(feature = "lsp")]
             Self::LspDiagnostics => "lsp_diagnostics",
             #[cfg(feature = "lsp")]
@@ -379,7 +379,7 @@ impl BuiltInTool {
             {
                 None
             }
-        } else if s.eq_ignore_ascii_case("sql_generation") {
+        } else if s.eq_ignore_ascii_case(names::TOOL_SQL_GENERATION) {
             #[cfg(feature = "tools-rag")]
             {
                 Some(Self::SqlGeneration)
@@ -388,7 +388,7 @@ impl BuiltInTool {
             {
                 None
             }
-        } else if s.eq_ignore_ascii_case("sql_execution") {
+        } else if s.eq_ignore_ascii_case(names::TOOL_SQL_EXECUTION) {
             #[cfg(feature = "tools-sql")]
             {
                 Some(Self::SqlExecution)

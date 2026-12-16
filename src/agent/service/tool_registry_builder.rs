@@ -37,8 +37,8 @@
 use crate::agent::tools::AstTool;
 use crate::agent::tools::names::{
     CODING_DEFAULT_TOOLS, EXTENDED_DEFAULT_TOOLS, TOOL_APPLY_PATCH, TOOL_EXECUTE_PYTHON,
-    TOOL_FILESYSTEM, TOOL_GENERATE_IMAGE, TOOL_HTTP, TOOL_WEB_FETCH, TOOL_WEB_SEARCH,
-    TOOL_WORKSPACE,
+    TOOL_FILESYSTEM, TOOL_GENERATE_IMAGE, TOOL_HTTP, TOOL_REQUEST_ALIASES, TOOL_WEB_FETCH,
+    TOOL_WEB_SEARCH, TOOL_WORKSPACE,
 };
 use crate::agent::tools::{
     ApplyPatchTool, BashTool, BuiltInTool, CalculatorTool, CodeExecutionTool, DataManipulationTool,
@@ -309,7 +309,8 @@ impl ToolRegistryBuilder {
         let mut names_set = self.tool_names.as_ref().map(|names| {
             names
                 .iter()
-                .map(|n| n.to_ascii_lowercase())
+                .map(String::as_str)
+                .map(crate::agent::tools::names::normalized_name)
                 .collect::<std::collections::HashSet<String>>()
         });
         if !self.built_in_tools.is_empty() {
@@ -377,6 +378,18 @@ impl ToolRegistryBuilder {
             .or_else(|| Some(Arc::new(crate::lsp::LspManager::default())))
     }
 
+    #[cfg_attr(
+        not(any(
+            feature = "tools-document",
+            feature = "session-tools",
+            feature = "tools-git",
+            feature = "lsp"
+        )),
+        expect(
+            unused_variables,
+            reason = "every optional tool is behind a feature this build leaves out"
+        )
+    )]
     fn append_optional_tools(&self, all_tools: &mut Vec<(String, Arc<dyn Tool>)>) {
         #[cfg(feature = "tools-document")]
         all_tools.push((
@@ -434,23 +447,13 @@ impl ToolRegistryBuilder {
             return;
         };
 
-        if names.contains("shell") {
-            names.insert("bash".to_string());
-        }
-        if names.contains("web") {
-            names.insert(TOOL_HTTP.to_string());
-        }
-        if names.contains("memory") {
-            names.insert(TOOL_WORKSPACE.to_string());
-        }
         // Do not expand bare "search" — it collided with MCP code-mode `search` and pulled
         // semantic/perplexity into coding sessions. Request `semantic_search` /
         // `perplexity_search` explicitly; use `fs` op=grep for codebase search.
-        if names.contains("session") {
-            names.insert("sessions_list".to_string());
-            names.insert("sessions_history".to_string());
-            names.insert("sessions_send".to_string());
-            names.insert("sessions_spawn".to_string());
+        for (alias, registered) in TOOL_REQUEST_ALIASES {
+            if names.contains(*alias) {
+                names.extend(registered.iter().map(|name| (*name).to_owned()));
+            }
         }
     }
 
@@ -636,6 +639,33 @@ fn register_custom_tools(tool_registry: &mut ToolRegistry, custom_tools: &[Arc<d
 mod tests {
     use super::*;
 
+    /// Every tool the builder can register in this build is a known tool
+    /// name, so a template may name it.
+    #[test]
+    fn every_registrable_tool_is_a_known_tool_name() {
+        let builder = ToolRegistryBuilder::new(ProviderType::OpenAI);
+        let mut names = [MutationStyle::default(), MutationStyle::ApplyPatch]
+            .into_iter()
+            .flat_map(|style| builder.collect_available_tools(style))
+            .map(|(name, _)| name)
+            .collect::<Vec<_>>();
+        names.extend(
+            [
+                "perplexity_search",
+                "semantic_search",
+                "graph_query",
+                "graph_explorer",
+            ]
+            .map(String::from),
+        );
+        names.push(TOOL_GENERATE_IMAGE.to_owned());
+
+        assert_eq!(
+            crate::agent::tools::names::unknown_tool_names(names.iter().map(String::as_str)),
+            Vec::<&str>::new()
+        );
+    }
+
     #[tokio::test]
     async fn builds_registry_from_typed_builtins() {
         let registry = ToolRegistryBuilder::new(ProviderType::OpenAI)
@@ -660,6 +690,20 @@ mod tests {
 
         assert!(registry.get("calculator").is_some());
         assert!(registry.get("http").is_some());
+    }
+
+    #[tokio::test]
+    async fn a_requested_name_registers_its_tool_whatever_its_case_and_space() {
+        let registry = ToolRegistryBuilder::new(ProviderType::OpenAI)
+            .with_tool_names(Some(vec![" Bash ".to_string()]))
+            .build()
+            .await
+            .expect("tool registry should build");
+
+        assert_eq!(
+            registry.get("bash").map(|tool| tool.name().to_owned()),
+            Some("bash".to_owned())
+        );
     }
 
     #[tokio::test]

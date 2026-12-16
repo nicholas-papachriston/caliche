@@ -421,6 +421,13 @@ impl WorkspaceTool {
             .collect()
     }
 
+    #[cfg_attr(
+        not(feature = "tools-grep"),
+        expect(
+            clippy::unused_async,
+            reason = "the code entry point search awaits only with tools-grep"
+        )
+    )]
     async fn find_entry_points(workspace_path: &Path) -> ToolResult {
         let mut entry_points: Vec<String> = Vec::new();
 

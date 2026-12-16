@@ -57,6 +57,10 @@ struct BedrockMessage {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
+#[expect(
+    clippy::rc_buffer,
+    reason = "the same Arc as a public field or API (CompletionRequest, MessageContent, ConversionCache, OpenAICompatRequest, ToolCallInfo::arguments_json_arc), kept as is"
+)]
 enum BedrockContent {
     Text {
         #[serde(
@@ -458,6 +462,10 @@ impl BedrockProvider {
         )
     }
 
+    #[expect(
+        clippy::rc_buffer,
+        reason = "the same Arc as a public field or API (CompletionRequest, MessageContent, ConversionCache, OpenAICompatRequest, ToolCallInfo::arguments_json_arc), kept as is"
+    )]
     fn convert_tools(&self, tools: &[crate::messages::ToolSchema]) -> Arc<Vec<BedrockTool>> {
         crate::llm::provider_utils::cached_tool_mapping(&self.tool_cache, tools, |tools| {
             tools

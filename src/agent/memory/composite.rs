@@ -104,7 +104,9 @@ impl MemoryStrategy for CompositeMemory {
     }
 
     async fn get_context(&self) -> Result<Vec<Message>> {
-        let primary_budget = (self.max_tokens as f32 * self.primary_budget_pct).round() as usize;
+        let primary_budget = crate::utils::math::float_to_usize(f64::from(
+            (self.max_tokens as f32 * self.primary_budget_pct).round(),
+        ));
         let mut primary_msgs = self.primary.get_context().await?;
         primary_msgs = self.trim_to_budget(&primary_msgs, primary_budget);
 

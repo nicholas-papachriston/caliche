@@ -102,7 +102,7 @@ fn tiff(big_endian: bool) -> Vec<u8> {
         }
     }
     bytes.extend_from_slice(&u32b(0));
-    assert_eq!(bytes.len(), 122);
+    assert_eq!(bytes.len(), 122, "the fixture header is 122 bytes long");
     bytes.extend_from_slice(&[0, 40, 80, 120, 160, 200]);
     bytes
 }

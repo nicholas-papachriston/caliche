@@ -6,6 +6,10 @@ use std::sync::Arc;
 use super::messages::OpenAICompatMessage;
 use super::tools::OpenAICompatTool;
 
+#[expect(
+    clippy::rc_buffer,
+    reason = "the same Arc as a public field or API (CompletionRequest, MessageContent, ConversionCache, OpenAICompatRequest, ToolCallInfo::arguments_json_arc), kept as is"
+)]
 fn serialize_arc_vec<S, T>(v: &Arc<Vec<T>>, s: S) -> Result<S::Ok, S::Error>
 where
     S: Serializer,
@@ -14,6 +18,10 @@ where
     (**v).serialize(s)
 }
 
+#[expect(
+    clippy::rc_buffer,
+    reason = "the same Arc as a public field or API (CompletionRequest, MessageContent, ConversionCache, OpenAICompatRequest, ToolCallInfo::arguments_json_arc), kept as is"
+)]
 fn deserialize_arc_vec<'de, D, T>(d: D) -> Result<Arc<Vec<T>>, D::Error>
 where
     D: Deserializer<'de>,
@@ -27,6 +35,10 @@ where
     clippy::ref_option,
     reason = "serde serialize_with callback ABI requires a reference to the field type"
 )]
+#[expect(
+    clippy::rc_buffer,
+    reason = "the same Arc as a public field or API (CompletionRequest, MessageContent, ConversionCache, OpenAICompatRequest, ToolCallInfo::arguments_json_arc), kept as is"
+)]
 fn serialize_option_arc_vec<S, T>(v: &Option<Arc<Vec<T>>>, s: S) -> Result<S::Ok, S::Error>
 where
     S: Serializer,
@@ -38,6 +50,10 @@ where
     }
 }
 
+#[expect(
+    clippy::rc_buffer,
+    reason = "the same Arc as a public field or API (CompletionRequest, MessageContent, ConversionCache, OpenAICompatRequest, ToolCallInfo::arguments_json_arc), kept as is"
+)]
 fn deserialize_option_arc_vec<'de, D, T>(d: D) -> Result<Option<Arc<Vec<T>>>, D::Error>
 where
     D: Deserializer<'de>,

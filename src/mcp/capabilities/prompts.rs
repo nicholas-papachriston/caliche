@@ -1,6 +1,9 @@
 //! Prompts capability implementation for MCP.
 
-use crate::mcp::protocol::*;
+use crate::mcp::protocol::{
+    McpPrompt, PromptArgument, PromptMessage, PromptsGetParams, PromptsGetResult,
+    PromptsListParams, PromptsListResult,
+};
 use crate::templates::TemplateRegistry;
 use anyhow::{Context, Result};
 use beef::lean::Cow;
