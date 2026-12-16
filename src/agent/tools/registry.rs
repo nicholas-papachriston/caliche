@@ -1189,24 +1189,22 @@ mod tests {
         );
     }
 
-    /// An `unregister` that runs while `activate` waits for the active lock
-    /// must not leave the activated name in the active set with no tool. The
-    /// test holds the active lock for reading, so `activate` stops at its
-    /// write after resolving; parking_lot marks a waiting writer as an
-    /// exclusive lock, which is how the test knows `activate` got there. The
-    /// test then removes the tool if the tools lock is free, as `unregister`
-    /// would.
-    #[test]
-    fn an_unregister_while_activate_waits_leaves_no_name_without_a_tool() {
-        let registry = Arc::new(ToolRegistry::new());
-        registry.register(Arc::new(DummyTool { name: "bash" }));
-        registry.register(Arc::new(DummyTool { name: "x" }));
-        assert_eq!(registry.set_active_tools(Some(["bash"])), Ok(()));
-
+    /// Runs `call` on another thread and removes the tool `x` while `call`
+    /// waits for the active lock, as an `unregister` landing then would.
+    /// Returns the active names left with no tool behind them.
+    ///
+    /// The test holds the active lock for reading, so `call` stops at its
+    /// write after resolving names. parking_lot marks a waiting writer as an
+    /// exclusive lock, which is how the test knows `call` got there. The tool
+    /// is removed only if the tools lock is free at that point.
+    fn orphans_after_unregister_while_waiting(
+        registry: &Arc<ToolRegistry>,
+        call: impl FnOnce(&ToolRegistry) -> Result<(), ToolNameError> + Send + 'static,
+    ) -> Vec<String> {
         let reader = registry.active.read();
-        let activating = {
-            let registry = Arc::clone(&registry);
-            std::thread::spawn(move || registry.activate(["x"]))
+        let running = {
+            let registry = Arc::clone(registry);
+            std::thread::spawn(move || call(&registry))
         };
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         while !registry.active.is_locked_exclusive() && std::time::Instant::now() < deadline {
@@ -1217,10 +1215,10 @@ mod tests {
             tools.remove("x");
         }
         drop(reader);
-        let activated = activating.join().expect("activate thread");
+        let result = running.join().expect("call thread");
 
-        assert!(waiting, "activate never reached the active-set write");
-        assert_eq!(activated, Ok(()));
+        assert!(waiting, "the call never reached the active-set write");
+        assert_eq!(result, Ok(()));
         let tools = registry.tools.read();
         let mut orphaned: Vec<String> = registry
             .active
@@ -1231,7 +1229,45 @@ mod tests {
             .cloned()
             .collect();
         orphaned.sort_unstable();
-        assert_eq!(orphaned, Vec::<String>::new(), "active names with no tool");
+        orphaned
+    }
+
+    fn registry_with(names: &[&'static str]) -> Arc<ToolRegistry> {
+        let registry = Arc::new(ToolRegistry::new());
+        for &name in names {
+            registry.register(Arc::new(DummyTool { name }));
+        }
+        registry
+    }
+
+    #[test]
+    fn an_unregister_while_activate_waits_leaves_no_name_without_a_tool() {
+        let registry = registry_with(&["bash", "x"]);
+        assert_eq!(registry.set_active_tools(Some(["bash"])), Ok(()));
+
+        let orphaned =
+            orphans_after_unregister_while_waiting(&registry, |registry| registry.activate(["x"]));
+        assert_eq!(orphaned, Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_unregister_while_deactivate_waits_leaves_no_name_without_a_tool() {
+        let registry = registry_with(&["bash", "x", "y"]);
+
+        let orphaned = orphans_after_unregister_while_waiting(&registry, |registry| {
+            registry.deactivate(["y"])
+        });
+        assert_eq!(orphaned, Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_unregister_while_set_active_tools_waits_leaves_no_name_without_a_tool() {
+        let registry = registry_with(&["bash", "x"]);
+
+        let orphaned = orphans_after_unregister_while_waiting(&registry, |registry| {
+            registry.set_active_tools(Some(["bash", "x"]))
+        });
+        assert_eq!(orphaned, Vec::<String>::new());
     }
 
     #[tokio::test]
