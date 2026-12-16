@@ -166,6 +166,10 @@ run_workspace_tests() {
 # copies the working tree into a fresh directory outside the checkout and
 # builds there with its own target dir, then deletes that directory.
 # --init reaps killed children, so the process-tree tests see them exit.
+# The run never pulls the image and never lets rustup install anything: it
+# selects the image's installed toolchain, the channel rust-toolchain.toml
+# pins, so a missing image, toolchain or component fails the stage instead
+# of being downloaded.
 LINUX_TEST_IMAGE="rust@sha256:f58923369ba295ae1f60bc49d03f2c955a5c93a0b7d49acfb2b2a65bebaf350d"
 # One test from each Linux-only area: Landlock with TCP rules, the git
 # guard, hardening, fork safety, and the two /proc parsers. Also every
@@ -198,16 +202,47 @@ copy_working_tree() {
     tar --null -T - -cf - | tar -xf - -C "$dest"
 }
 
+linux_test_toolchain() {
+  sed -n 's/^channel *= *"\(.*\)"$/\1/p' "${ROOT}/rust-toolchain.toml"
+}
+
+# docker run in the Linux test image, with no pull and no rustup install.
+linux_docker_run() {
+  local toolchain="$1"
+  shift
+  docker run --rm \
+    --pull=never \
+    -e RUSTUP_AUTO_INSTALL=0 \
+    -e RUSTUP_TOOLCHAIN="$toolchain" \
+    "$@"
+}
+
+# Refuse to start unless the image runs the pinned toolchain as is.
+check_linux_toolchain() {
+  local toolchain="$1" version
+  if ! version="$(linux_docker_run "$toolchain" "$LINUX_TEST_IMAGE" rustc --version 2>&1)"; then
+    printf '%s\n' "$version" >&2
+    die "the Linux test image cannot run Rust ${toolchain} without pulling or installing; test-linux does neither"
+  fi
+  if [[ "$version" != "rustc ${toolchain} "* ]]; then
+    die "the Linux test image runs [${version}], not Rust ${toolchain} from rust-toolchain.toml; test-linux installs no toolchain"
+  fi
+}
+
 run_linux_tests() {
   need_cmd docker
-  local run status
+  local run status toolchain
+  toolchain="$(linux_test_toolchain)"
+  [[ -n "$toolchain" ]] || die "rust-toolchain.toml names no channel"
+  step "Checking that ${LINUX_TEST_IMAGE} runs Rust ${toolchain}"
+  check_linux_toolchain "$toolchain"
   run="$(mktemp -d "${TMPDIR:-/tmp}/caliche-linux.XXXXXX")"
   mkdir -p "$run/src" "$run/home"
   step "Copying the working tree to ${run}"
   copy_working_tree "$run/src"
   step "Running the Linux-only tests in ${LINUX_TEST_IMAGE}"
   set +e
-  docker run --rm --init \
+  linux_docker_run "$toolchain" --init \
     --user "$(id -u):$(id -g)" \
     -v "$run:/work" \
     -e HOME=/work/home \
