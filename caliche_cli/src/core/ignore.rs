@@ -35,30 +35,74 @@ pub fn should_ignore_file(path: &Path, project_root: &Path) -> bool {
 /// Whether a directory between `project_root` and `path` is hidden, checked
 /// from the top down. The walks never enter a hidden directory, so nothing
 /// below it is listed, and as in git a later negation of `path` does not
-/// bring it back. Each directory is decided by the path as given, not by
-/// where a symlink leads, and as a directory, since `path` lies inside it.
-/// A path outside `project_root`, or one that climbs out with `..`, is
-/// decided by its own name only.
+/// bring it back. Each directory is decided as a directory, since `path`
+/// lies inside it.
+///
+/// `path` is placed below the root twice, and it is hidden when either
+/// placement finds a hidden directory:
+/// - by name: joined onto the root with `.` and `..` removed, so a
+///   spelling such as `x/../secrets` or `../<root>/secrets` is read as the
+///   directories it names, a symlinked one among them;
+/// - on disk: its parent resolved, against the resolved root, so another
+///   spelling of the root (a symlink to it, `/tmp` against `/private/tmp`)
+///   is read too.
+///
+/// A path outside the root under both is decided by its own name only.
 fn hidden_parent(matcher: &IgnoreFile, path: &Path, project_root: &Path) -> bool {
-    let rel = path.strip_prefix(project_root).unwrap_or(path);
-    let Some(parent) = rel.parent() else {
+    let full = project_root.join(path);
+    let Some(parent) = full.parent() else {
         return false;
     };
-    let parts: Vec<Component<'_>> = parent.components().collect();
-    if parts
+    let by_name = lexically_normal(parent)
+        .strip_prefix(lexically_normal(project_root))
+        .ok()
+        .map(Path::to_path_buf);
+    let on_disk = parent
+        .canonicalize()
+        .ok()
+        .zip(project_root.canonicalize().ok())
+        .and_then(|(dir, root)| dir.strip_prefix(root).ok().map(Path::to_path_buf));
+    [by_name, on_disk]
         .iter()
-        .any(|part| !matches!(part, Component::Normal(_) | Component::CurDir))
+        .flatten()
+        .any(|rel| hidden_dir_on(matcher, rel, project_root))
+}
+
+/// Whether a directory on `rel`, a path of plain names below
+/// `project_root`, is hidden, from the top down.
+fn hidden_dir_on(matcher: &IgnoreFile, rel: &Path, project_root: &Path) -> bool {
+    if !rel
+        .components()
+        .all(|part| matches!(part, Component::Normal(_)))
     {
         return false;
     }
     let mut dir = project_root.to_path_buf();
-    parts.iter().any(|part| {
-        if matches!(part, Component::CurDir) {
-            return false;
-        }
+    rel.components().any(|part| {
         dir.push(part);
         matcher.decide(&dir, true, ignore_fold(&fold_dir(&dir, project_root))) == Some(true)
     })
+}
+
+/// `path` with `.` dropped and each `..` taking off the name before it,
+/// without reading the disk. A `..` at the top of an absolute path stays
+/// at the top; one at the start of a relative path is kept.
+fn lexically_normal(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if matches!(out.components().next_back(), Some(Component::Normal(_))) {
+                    out.pop();
+                } else if !out.has_root() {
+                    out.push(part);
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 /// The directory whose repository decides how `path` folds case: the
@@ -409,6 +453,77 @@ mod tests {
         let root = top.join("project");
         std::os::unix::fs::symlink(top.join("vault"), root.join("secrets")).expect("symlink");
         assert!(should_ignore_file(&root.join("secrets/a.key"), &root));
+    }
+
+    /// A `..` that climbs back into the root, or out of a directory inside
+    /// it, does not get past a hidden directory, given relative, with `./`
+    /// or absolute. A file it leads to beside the directory stays visible.
+    #[test]
+    fn a_dotdot_spelling_does_not_get_past_a_hidden_directory() {
+        let (_tmp, top) = tree(&[
+            ("proj/.caliche_ignore", "secrets/\n"),
+            ("proj/secrets/a.key", "x"),
+            ("proj/x/keep.rs", "x"),
+            ("proj/ok.rs", "x"),
+        ]);
+        let root = top.join("proj");
+        let hidden = |path: &str| should_ignore_file(Path::new(path), &root);
+        assert_eq!(
+            (
+                hidden("../proj/secrets/a.key"),
+                hidden("./x/../secrets/a.key"),
+                hidden("x/../secrets/a.key"),
+                should_ignore_file(&root.join("x/../secrets/a.key"), &root),
+                hidden("x/../ok.rs"),
+            ),
+            (true, true, true, true, false)
+        );
+    }
+
+    /// A `..` spelling of a hidden directory that is a symlink to a place
+    /// outside the root is read by name, so it still hides the file.
+    #[cfg(unix)]
+    #[test]
+    fn a_dotdot_spelling_of_a_symlinked_hidden_directory_is_hidden() {
+        let (_tmp, top) = tree(&[
+            ("proj/.caliche_ignore", "secrets/\n"),
+            ("proj/x/keep.rs", "x"),
+            ("vault/a.key", "x"),
+        ]);
+        let root = top.join("proj");
+        std::os::unix::fs::symlink(top.join("vault"), root.join("secrets")).expect("symlink");
+        assert_eq!(
+            (
+                should_ignore_file(Path::new("../proj/secrets/a.key"), &root),
+                should_ignore_file(&root.join("x/../secrets/a.key"), &root),
+            ),
+            (true, true)
+        );
+    }
+
+    /// Another spelling of the root, through a symlink to it, still hides
+    /// what is in a hidden directory: given the root by one spelling and
+    /// the path by the other, either way round. On macOS a temporary
+    /// directory has the same two spellings, `/tmp` and `/private/tmp`.
+    #[cfg(unix)]
+    #[test]
+    fn another_spelling_of_the_root_still_hides() {
+        let (_tmp, top) = tree(&[
+            ("proj/.caliche_ignore", "secrets/\n"),
+            ("proj/secrets/a.key", "x"),
+            ("proj/ok.rs", "x"),
+        ]);
+        let root = top.join("proj");
+        let link = top.join("link");
+        std::os::unix::fs::symlink(&root, &link).expect("symlink");
+        assert_eq!(
+            (
+                should_ignore_file(&link.join("secrets/a.key"), &root),
+                should_ignore_file(&root.join("secrets/a.key"), &link),
+                should_ignore_file(&link.join("ok.rs"), &root),
+            ),
+            (true, true, false)
+        );
     }
 
     /// A path outside the project root is decided by its own name only, as
