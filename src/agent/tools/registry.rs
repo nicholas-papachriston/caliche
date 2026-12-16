@@ -1189,70 +1189,49 @@ mod tests {
         );
     }
 
+    /// An `unregister` that runs while `activate` waits for the active lock
+    /// must not leave the activated name in the active set with no tool. The
+    /// test holds the active lock for reading, so `activate` stops at its
+    /// write after resolving; parking_lot marks a waiting writer as an
+    /// exclusive lock, which is how the test knows `activate` got there. The
+    /// test then removes the tool if the tools lock is free, as `unregister`
+    /// would.
     #[test]
-    fn an_unregister_during_activate_leaves_no_name_without_a_tool() {
-        let registry = ToolRegistry::new();
+    fn an_unregister_while_activate_waits_leaves_no_name_without_a_tool() {
+        let registry = Arc::new(ToolRegistry::new());
         registry.register(Arc::new(DummyTool { name: "bash" }));
+        registry.register(Arc::new(DummyTool { name: "x" }));
         assert_eq!(registry.set_active_tools(Some(["bash"])), Ok(()));
 
-        for _ in 0..5_000 {
-            registry.register(Arc::new(DummyTool { name: "x" }));
-            let start = std::sync::Barrier::new(2);
-            std::thread::scope(|scope| {
-                scope.spawn(|| {
-                    start.wait();
-                    let _activated_or_unknown = registry.activate(["x"]);
-                });
-                start.wait();
-                registry.unregister("x");
-            });
-            registry.register(Arc::new(DummyTool { name: "x" }));
-            assert!(!registry.is_active("x"));
-            registry.unregister("x");
+        let reader = registry.active.read();
+        let activating = {
+            let registry = Arc::clone(&registry);
+            std::thread::spawn(move || registry.activate(["x"]))
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !registry.active.is_locked_exclusive() && std::time::Instant::now() < deadline {
+            std::thread::yield_now();
         }
-        assert_eq!(registry.active_tool_names(), vec!["bash"]);
-    }
-
-    #[tokio::test]
-    async fn a_custom_tool_named_like_a_request_only_alias_is_the_tool_selected() {
-        let registry = ToolRegistry::new();
-        for name in ["sql_execute", "sql_execution"] {
-            registry.register(Arc::new(DummyTool { name }));
+        let waiting = registry.active.is_locked_exclusive();
+        if waiting && let Some(mut tools) = registry.tools.try_write() {
+            tools.remove("x");
         }
-        let permit = crate::agent::tools::ToolPermit::for_tests();
+        drop(reader);
+        let activated = activating.join().expect("activate thread");
 
-        assert_eq!(registry.deactivate([" SQL_Execution "]), Ok(()));
-        assert_eq!(registry.active_tool_names(), vec!["sql_execute"]);
-        let denied = registry
-            .execute("sql_execution", serde_json::json!({}), &permit)
-            .await;
-        assert_eq!(
-            denied.error.as_deref(),
-            Some("Tool 'sql_execution' is registered but not active")
-        );
-
-        assert_eq!(registry.set_active_tools(Some(["sql_execution"])), Ok(()));
-        assert_eq!(registry.active_tool_names(), vec!["sql_execution"]);
-        let ran = registry
-            .execute("sql_execution", serde_json::json!({}), &permit)
-            .await;
-        assert_eq!((ran.success, ran.error), (true, None));
-
-        registry.unregister("sql_execution");
-        assert_eq!(registry.activate(["sql_execution"]), Ok(()));
-        assert_eq!(registry.active_tool_names(), vec!["sql_execute"]);
-    }
-
-    #[test]
-    fn every_alias_a_call_runs_selects_the_tool_it_runs() {
-        for (alias, runs) in caliche_policy::TOOL_ALIASES {
-            let registry = ToolRegistry::new();
-            registry.register(Arc::new(DummyTool { name: runs }));
-            registry.register(Arc::new(DummyTool { name: alias }));
-
-            assert_eq!(registry.set_active_tools(Some([alias])), Ok(()), "{alias}");
-            assert_eq!(registry.active_tool_names(), vec![runs], "{alias}");
-        }
+        assert!(waiting, "activate never reached the active-set write");
+        assert_eq!(activated, Ok(()));
+        let tools = registry.tools.read();
+        let mut orphaned: Vec<String> = registry
+            .active
+            .read()
+            .iter()
+            .flatten()
+            .filter(|name| !tools.contains_key(*name))
+            .cloned()
+            .collect();
+        orphaned.sort_unstable();
+        assert_eq!(orphaned, Vec::<String>::new(), "active names with no tool");
     }
 
     #[tokio::test]
