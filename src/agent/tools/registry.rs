@@ -170,15 +170,16 @@ impl ToolRegistry {
     }
 
     /// Resolve every requested name before any change, so one bad name
-    /// leaves the active set as it was.
+    /// leaves the active set as it was. Callers hold the `tools` guard until
+    /// they have written the active set, so an `unregister` cannot land
+    /// between the two and leave a name with no tool behind it.
     fn resolve_requested_names(
-        &self,
+        tools: &HashMap<String, Arc<dyn Tool>>,
         names: impl IntoIterator<Item = impl AsRef<str>>,
     ) -> Result<HashSet<String>, ToolNameError> {
-        let tools = self.tools.read();
         let mut resolved = HashSet::new();
         for name in names {
-            resolved.extend(Self::resolve_requested_name(&tools, name.as_ref())?);
+            resolved.extend(Self::resolve_requested_name(tools, name.as_ref())?);
         }
         Ok(resolved)
     }
@@ -246,10 +247,12 @@ impl ToolRegistry {
         &self,
         names: Option<impl IntoIterator<Item = impl AsRef<str>>>,
     ) -> Result<(), ToolNameError> {
+        let tools = self.tools.read();
         let next = names
-            .map(|names| self.resolve_requested_names(names))
+            .map(|names| Self::resolve_requested_names(&tools, names))
             .transpose()?;
         *self.active.write() = next;
+        drop(tools);
         self.bump_version();
         Ok(())
     }
@@ -262,11 +265,13 @@ impl ToolRegistry {
         &self,
         names: impl IntoIterator<Item = impl AsRef<str>>,
     ) -> Result<(), ToolNameError> {
-        let resolved = self.resolve_requested_names(names)?;
+        let tools = self.tools.read();
+        let resolved = Self::resolve_requested_names(&tools, names)?;
         self.active
             .write()
             .get_or_insert_with(HashSet::new)
             .extend(resolved);
+        drop(tools);
         self.bump_version();
         Ok(())
     }
@@ -281,16 +286,16 @@ impl ToolRegistry {
         &self,
         names: impl IntoIterator<Item = impl AsRef<str>>,
     ) -> Result<(), ToolNameError> {
-        let resolved = self.resolve_requested_names(names)?;
-        // Read the registered names before taking the active lock: the
-        // registration paths lock `tools` before `active`.
-        let registered: HashSet<String> = self.tools.read().keys().cloned().collect();
+        // Every path locks `tools` before `active`.
+        let tools = self.tools.read();
+        let resolved = Self::resolve_requested_names(&tools, names)?;
         let mut guard = self.active.write();
-        let set = guard.get_or_insert(registered);
+        let set = guard.get_or_insert_with(|| tools.keys().cloned().collect());
         for name in &resolved {
             set.remove(name);
         }
         drop(guard);
+        drop(tools);
         self.bump_version();
         Ok(())
     }
@@ -353,9 +358,12 @@ impl ToolRegistry {
 
     /// Remove a tool by name (e.g. for plugin delete/update).
     pub fn unregister(&self, name: &str) {
-        self.tools.write().remove(name);
-        if let Some(set) = self.active.write().as_mut() {
-            set.remove(name);
+        {
+            let mut tools = self.tools.write();
+            tools.remove(name);
+            if let Some(set) = self.active.write().as_mut() {
+                set.remove(name);
+            }
         }
         self.bump_version();
     }
@@ -1221,6 +1229,87 @@ mod tests {
             assert_eq!(registry.set_active_tools(Some([alias])), Ok(()), "{alias}");
             assert_eq!(registry.active_tool_names(), vec![runs], "{alias}");
         }
+    }
+
+    /// Runs `call` on another thread and removes the tool `x` while `call`
+    /// waits for the active lock, as an `unregister` landing then would.
+    /// Returns the active names left with no tool behind them.
+    ///
+    /// The test holds the active lock for reading, so `call` stops at its
+    /// write after resolving names. parking_lot marks a waiting writer as an
+    /// exclusive lock, which is how the test knows `call` got there. The tool
+    /// is removed only if the tools lock is free at that point.
+    fn orphans_after_unregister_while_waiting(
+        registry: &Arc<ToolRegistry>,
+        call: impl FnOnce(&ToolRegistry) -> Result<(), ToolNameError> + Send + 'static,
+    ) -> Vec<String> {
+        let reader = registry.active.read();
+        let running = {
+            let registry = Arc::clone(registry);
+            std::thread::spawn(move || call(&registry))
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !registry.active.is_locked_exclusive() && std::time::Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        let waiting = registry.active.is_locked_exclusive();
+        if waiting && let Some(mut tools) = registry.tools.try_write() {
+            tools.remove("x");
+        }
+        drop(reader);
+        let result = running.join().expect("call thread");
+
+        assert!(waiting, "the call never reached the active-set write");
+        assert_eq!(result, Ok(()));
+        let tools = registry.tools.read();
+        let mut orphaned: Vec<String> = registry
+            .active
+            .read()
+            .iter()
+            .flatten()
+            .filter(|name| !tools.contains_key(*name))
+            .cloned()
+            .collect();
+        orphaned.sort_unstable();
+        orphaned
+    }
+
+    fn registry_with(names: &[&'static str]) -> Arc<ToolRegistry> {
+        let registry = Arc::new(ToolRegistry::new());
+        for &name in names {
+            registry.register(Arc::new(DummyTool { name }));
+        }
+        registry
+    }
+
+    #[test]
+    fn an_unregister_while_activate_waits_leaves_no_name_without_a_tool() {
+        let registry = registry_with(&["bash", "x"]);
+        assert_eq!(registry.set_active_tools(Some(["bash"])), Ok(()));
+
+        let orphaned =
+            orphans_after_unregister_while_waiting(&registry, |registry| registry.activate(["x"]));
+        assert_eq!(orphaned, Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_unregister_while_deactivate_waits_leaves_no_name_without_a_tool() {
+        let registry = registry_with(&["bash", "x", "y"]);
+
+        let orphaned = orphans_after_unregister_while_waiting(&registry, |registry| {
+            registry.deactivate(["y"])
+        });
+        assert_eq!(orphaned, Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_unregister_while_set_active_tools_waits_leaves_no_name_without_a_tool() {
+        let registry = registry_with(&["bash", "x"]);
+
+        let orphaned = orphans_after_unregister_while_waiting(&registry, |registry| {
+            registry.set_active_tools(Some(["bash", "x"]))
+        });
+        assert_eq!(orphaned, Vec::<String>::new());
     }
 
     #[tokio::test]
