@@ -97,18 +97,40 @@ impl ToolRegistry {
         caliche_policy::tool_name_as_run(name)
     }
 
+    /// The registered tools a request alias from
+    /// [`crate::agent::tools::names::TOOL_REQUEST_ALIASES`] selects, matched
+    /// without regard to ASCII case. `None` when the name is no request alias
+    /// or none of its tools are registered.
+    fn registered_alias_targets(
+        tools: &HashMap<String, Arc<dyn Tool>>,
+        name: &str,
+    ) -> Option<Vec<String>> {
+        let (_, aliased) = crate::agent::tools::names::TOOL_REQUEST_ALIASES
+            .iter()
+            .find(|(alias, _)| alias.eq_ignore_ascii_case(name))?;
+        let registered: Vec<String> = aliased
+            .iter()
+            .filter(|target| tools.contains_key(**target))
+            .map(|target| (*target).to_owned())
+            .collect();
+        (!registered.is_empty()).then_some(registered)
+    }
+
     /// The registered names a requested name selects in the active-tool
-    /// filter. The name is trimmed, then tried in this order:
+    /// filter. The filter acts on the tool a call with that name would run.
+    /// The name is trimmed, then tried in this order:
     ///
-    /// 1. A request alias from [`crate::agent::tools::names::TOOL_REQUEST_ALIASES`],
-    ///    matched without regard to ASCII case, selects those of its tools that
-    ///    are registered. Aliases come first because `execute` and the policy
-    ///    gate run an alias as its tool, so the filter acts on the tool a call
-    ///    with that name would run.
+    /// 1. An alias that `execute` and the policy gate also run as another
+    ///    tool (`shell`, `web`, `memory`, `session`, any case) selects those of
+    ///    its request-alias tools that are registered.
     /// 2. A registered name spelled exactly the same.
     /// 3. The one registered name equal to it without regard to ASCII case.
     ///    Registered names keep their case (custom tools may have capitals), so
     ///    this finds `getWeather` from `getweather` and `bash` from `Bash`.
+    /// 4. A request alias that only a tool list uses (`sql_generation`,
+    ///    `sql_execution`, any case) selects those of its tools that are
+    ///    registered. It comes after registered names because `execute` runs
+    ///    a tool registered under that name, not the alias target.
     ///
     /// More than one match in step 3 is [`ToolNameError::Ambiguous`], and no
     /// match at all is [`ToolNameError::Unknown`].
@@ -117,18 +139,13 @@ impl ToolRegistry {
         requested: &str,
     ) -> Result<Vec<String>, ToolNameError> {
         let trimmed = requested.trim();
-        if let Some((_, aliased)) = crate::agent::tools::names::TOOL_REQUEST_ALIASES
+        let runs_as_another_tool = caliche_policy::TOOL_ALIASES
             .iter()
-            .find(|(alias, _)| alias.eq_ignore_ascii_case(trimmed))
+            .any(|(alias, _)| alias.eq_ignore_ascii_case(trimmed));
+        if runs_as_another_tool
+            && let Some(registered) = Self::registered_alias_targets(tools, trimmed)
         {
-            let registered: Vec<String> = aliased
-                .iter()
-                .filter(|name| tools.contains_key(**name))
-                .map(|name| (*name).to_owned())
-                .collect();
-            if !registered.is_empty() {
-                return Ok(registered);
-            }
+            return Ok(registered);
         }
         if tools.contains_key(trimmed) {
             return Ok(vec![trimmed.to_owned()]);
@@ -139,7 +156,8 @@ impl ToolRegistry {
             .cloned()
             .collect();
         match matches.len() {
-            0 => Err(ToolNameError::Unknown(trimmed.to_owned())),
+            0 => Self::registered_alias_targets(tools, trimmed)
+                .ok_or_else(|| ToolNameError::Unknown(trimmed.to_owned())),
             1 => Ok(matches),
             _ => {
                 matches.sort_unstable();
@@ -216,12 +234,14 @@ impl ToolRegistry {
 
     /// Replace the active set. `None` activates all registered tools.
     ///
-    /// Each name is trimmed and selects registered tools in this order: a
-    /// request alias (`shell`, `web`, `memory`, `session`, `sql_generation`,
-    /// `sql_execution`, any case) selects its registered tools; else the
-    /// registered name spelled exactly the same; else the one registered name
-    /// equal to it without regard to ASCII case. An unknown or ambiguous name
-    /// is an error, and the active set stays as it was.
+    /// Each name is trimmed and selects the registered tools a call with that
+    /// name would run, in this order: an alias a call runs as another tool
+    /// (`shell`, `web`, `memory`, `session`, any case) selects its registered
+    /// tools; else the registered name spelled exactly the same; else the one
+    /// registered name equal to it without regard to ASCII case; else a
+    /// tool-list alias (`sql_generation`, `sql_execution`, any case) selects
+    /// its registered tools. An unknown or ambiguous name is an error, and the
+    /// active set stays as it was.
     pub fn set_active_tools(
         &self,
         names: Option<impl IntoIterator<Item = impl AsRef<str>>>,
@@ -1159,6 +1179,48 @@ mod tests {
             registry.get("web").map(|tool| tool.name().to_owned()),
             Some("http".to_owned())
         );
+    }
+
+    #[tokio::test]
+    async fn a_custom_tool_named_like_a_request_only_alias_is_the_tool_selected() {
+        let registry = ToolRegistry::new();
+        for name in ["sql_execute", "sql_execution"] {
+            registry.register(Arc::new(DummyTool { name }));
+        }
+        let permit = crate::agent::tools::ToolPermit::for_tests();
+
+        assert_eq!(registry.deactivate([" SQL_Execution "]), Ok(()));
+        assert_eq!(registry.active_tool_names(), vec!["sql_execute"]);
+        let denied = registry
+            .execute("sql_execution", serde_json::json!({}), &permit)
+            .await;
+        assert_eq!(
+            denied.error.as_deref(),
+            Some("Tool 'sql_execution' is registered but not active")
+        );
+
+        assert_eq!(registry.set_active_tools(Some(["sql_execution"])), Ok(()));
+        assert_eq!(registry.active_tool_names(), vec!["sql_execution"]);
+        let ran = registry
+            .execute("sql_execution", serde_json::json!({}), &permit)
+            .await;
+        assert_eq!((ran.success, ran.error), (true, None));
+
+        registry.unregister("sql_execution");
+        assert_eq!(registry.activate(["sql_execution"]), Ok(()));
+        assert_eq!(registry.active_tool_names(), vec!["sql_execute"]);
+    }
+
+    #[test]
+    fn every_alias_a_call_runs_selects_the_tool_it_runs() {
+        for (alias, runs) in caliche_policy::TOOL_ALIASES {
+            let registry = ToolRegistry::new();
+            registry.register(Arc::new(DummyTool { name: runs }));
+            registry.register(Arc::new(DummyTool { name: alias }));
+
+            assert_eq!(registry.set_active_tools(Some([alias])), Ok(()), "{alias}");
+            assert_eq!(registry.active_tool_names(), vec![runs], "{alias}");
+        }
     }
 
     #[tokio::test]
