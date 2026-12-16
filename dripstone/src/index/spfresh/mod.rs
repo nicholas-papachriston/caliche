@@ -28,6 +28,7 @@ use cluster::rebuild_record_to_cluster;
 use postings::ClusterPostingState;
 
 use crate::backend::chunk_envelope::{KEY_CONTENT, KEY_ORIGINAL_METADATA};
+use crate::clustering::{KMeansConfig, kmeans};
 use crate::embedding::{EmbeddingRecord, SimilarityMetric, SimilarityResult};
 use crate::errors::DripstoneError;
 use crate::index::{IndexSearchRequest, VectorIndex};
@@ -119,19 +120,6 @@ pub(crate) const fn dense_metric(metric: SimilarityMetric) -> simd::DenseMetric 
         SimilarityMetric::Euclidean => simd::DenseMetric::Euclidean,
         SimilarityMetric::Manhattan => simd::DenseMetric::Manhattan,
         SimilarityMetric::Chebyshev => simd::DenseMetric::Chebyshev,
-    }
-}
-
-/// Convert a raw score produced by `score_dense*` into a non-negative,
-/// monotonic "distance" (lower means closer) for cluster routing.
-#[inline]
-pub(crate) fn score_to_distance(metric: SimilarityMetric, score: f32) -> f32 {
-    match metric {
-        SimilarityMetric::Cosine => (1.0 - score).max(0.0),
-        SimilarityMetric::Dot => -score,
-        SimilarityMetric::Euclidean | SimilarityMetric::Manhattan | SimilarityMetric::Chebyshev => {
-            score
-        }
     }
 }
 
@@ -356,7 +344,13 @@ impl VectorIndex for CentroidIndex {
             records.iter().cloned().map(index_scoring_record).collect();
         let vectors: Vec<Vec<f32>> = stored.iter().map(|r| r.vector.to_vec()).collect();
 
-        let (centroids, assignments) = self.kmeans_clustering(&vectors)?;
+        let clustered = kmeans(
+            &vectors,
+            KMeansConfig::new(self.config.num_centroids, self.config.metric)
+                .with_max_iterations(self.config.max_iterations)
+                .with_convergence_threshold(self.config.convergence_threshold),
+        )?;
+        let (centroids, assignments) = (clustered.centroids, clustered.assignments);
 
         let centroids_for_storage = centroids.clone();
 
@@ -567,6 +561,44 @@ mod tests {
                 EmbeddingRecord::new(format!("record_{i}"), vector)
             })
             .collect()
+    }
+
+    fn two_pair_records() -> Vec<EmbeddingRecord> {
+        [[0.0, 0.0], [0.0, 1.0], [10.0, 0.0], [10.0, 1.0]]
+            .into_iter()
+            .enumerate()
+            .map(|(i, vector)| EmbeddingRecord::new(format!("record_{i}"), vector.to_vec()))
+            .collect()
+    }
+
+    async fn built_centroids(config: SPFreshConfig) -> Vec<Vec<f32>> {
+        fastrand::seed(7);
+        let index = CentroidIndex::new(config, 2);
+        index.build(&two_pair_records()).await.expect("build");
+        index.centroids.read().clone()
+    }
+
+    #[tokio::test]
+    async fn build_clusters_with_the_configured_k_and_metric() {
+        let centroids = built_centroids(SPFreshConfig {
+            num_centroids: 2,
+            metric: SimilarityMetric::Euclidean,
+            ..Default::default()
+        })
+        .await;
+        assert_eq!(centroids, vec![vec![0.0, 0.5], vec![10.0, 0.5]]);
+    }
+
+    #[tokio::test]
+    async fn build_with_no_passes_keeps_the_seeds() {
+        let centroids = built_centroids(SPFreshConfig {
+            num_centroids: 2,
+            max_iterations: 0,
+            metric: SimilarityMetric::Euclidean,
+            ..Default::default()
+        })
+        .await;
+        assert_eq!(centroids, vec![vec![0.0, 0.0], vec![10.0, 1.0]]);
     }
 
     #[tokio::test(flavor = "multi_thread")]

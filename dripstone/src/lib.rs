@@ -71,6 +71,7 @@ pub mod hashline;
 
 // Re-export main types at crate root
 pub use chunk_hash_store::{ChunkHashStore, MemoryChunkHashStore};
+pub use clustering::{KMeansConfig, KMeansResult, kmeans};
 pub use config::{
     ChunkStrategy, ChunkingConfig, DripstoneConfig, HashlineConfig, IndexConfig, IndexStrategy,
     SearchConfig,
@@ -324,6 +325,7 @@ pub mod builder;
 #[cfg(feature = "tokio")]
 pub mod distributed;
 // Shared embedding types and search option builders.
+pub mod clustering;
 #[cfg(feature = "corpus")]
 pub mod corpus;
 pub mod embedding;

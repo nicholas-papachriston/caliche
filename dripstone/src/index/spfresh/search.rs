@@ -4,7 +4,8 @@
 //! centroids, then scores records in those clusters. This scan is not a document
 //! store: it does not widen into per-chunk postings or chunk envelopes.
 
-use super::{CentroidIndex, ClusterPostingState, dense_metric, score_to_distance};
+use super::{CentroidIndex, ClusterPostingState, dense_metric};
+use crate::clustering::score_to_distance;
 use crate::embedding::{EmbeddingRecord, SimilarityMetric, SimilarityResult};
 use crate::errors::DripstoneError;
 use crate::index::IndexSearchRequest;
