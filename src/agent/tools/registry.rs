@@ -1189,6 +1189,48 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_custom_tool_named_like_a_request_only_alias_is_the_tool_selected() {
+        let registry = ToolRegistry::new();
+        for name in ["sql_execute", "sql_execution"] {
+            registry.register(Arc::new(DummyTool { name }));
+        }
+        let permit = crate::agent::tools::ToolPermit::for_tests();
+
+        assert_eq!(registry.deactivate([" SQL_Execution "]), Ok(()));
+        assert_eq!(registry.active_tool_names(), vec!["sql_execute"]);
+        let denied = registry
+            .execute("sql_execution", serde_json::json!({}), &permit)
+            .await;
+        assert_eq!(
+            denied.error.as_deref(),
+            Some("Tool 'sql_execution' is registered but not active")
+        );
+
+        assert_eq!(registry.set_active_tools(Some(["sql_execution"])), Ok(()));
+        assert_eq!(registry.active_tool_names(), vec!["sql_execution"]);
+        let ran = registry
+            .execute("sql_execution", serde_json::json!({}), &permit)
+            .await;
+        assert_eq!((ran.success, ran.error), (true, None));
+
+        registry.unregister("sql_execution");
+        assert_eq!(registry.activate(["sql_execution"]), Ok(()));
+        assert_eq!(registry.active_tool_names(), vec!["sql_execute"]);
+    }
+
+    #[test]
+    fn every_alias_a_call_runs_selects_the_tool_it_runs() {
+        for (alias, runs) in caliche_policy::TOOL_ALIASES {
+            let registry = ToolRegistry::new();
+            registry.register(Arc::new(DummyTool { name: runs }));
+            registry.register(Arc::new(DummyTool { name: alias }));
+
+            assert_eq!(registry.set_active_tools(Some([alias])), Ok(()), "{alias}");
+            assert_eq!(registry.active_tool_names(), vec![runs], "{alias}");
+        }
+    }
+
     /// Runs `call` on another thread and removes the tool `x` while `call`
     /// waits for the active lock, as an `unregister` landing then would.
     /// Returns the active names left with no tool behind them.
