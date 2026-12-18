@@ -1,7 +1,7 @@
 # Multi-stage build for Caliche Web (Dioxus/WASM)
 # Build context must be repo root so the workspace resolves.
 
-FROM rust:1.92-bookworm AS builder
+FROM rust:1.100.1-bookworm AS builder
 
 WORKDIR /app
 

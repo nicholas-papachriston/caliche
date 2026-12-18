@@ -30,7 +30,7 @@ The terms used throughout the documentation are defined in [Concepts](docs/conce
 
 - Caliche is at version `0.1.0`.
 - No package is published: not to crates.io, npm, or PyPI, and there are no release binaries. Build every component from this repository.
-- The minimum supported Rust version is 1.92. `rust-toolchain.toml` pins the toolchain to `1.92.0`.
+- The minimum supported Rust version is 1.92. `rust-toolchain.toml` pins the toolchain to `1.100.1`.
 - The CLI with the embedded web UI builds on macOS and Linux. On Windows, the supported build is the CLI without the web UI. See [Install](docs/install.md).
 
 ## Installation
