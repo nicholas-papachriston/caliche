@@ -1,7 +1,7 @@
 //! [`QueryableGraphBackend`] implementation for [`super::AgeBackend`].
 
 use super::AgeBackend;
-use super::backend::CLIENT_SIDE_NODE_LIMIT;
+use super::backend::{CLIENT_SIDE_NODE_LIMIT, CypherParams};
 use crate::graph::query::Record;
 use crate::graph::{
     EdgeLabel, GraphBackend, GraphError, GraphSchema, Node, PropertyDefinition, PropertyType,
@@ -30,18 +30,14 @@ impl AgeBackend {
         params: &QueryParams,
         access: Access,
     ) -> Result<QueryResult, GraphError> {
-        let quoted = super::quoting::dollar_quoted(query);
-        let graph = self.graph_name.replace('\'', "''");
-        let sql = if params.is_empty() {
-            format!(
-                "SELECT ag_catalog.agtype_out(result)::text FROM ag_catalog.cypher('{graph}', {quoted}) AS (result agtype)"
-            )
-        } else {
-            let map_sql = Self::query_params_to_agtype_map_sql(params)?;
-            format!(
-                "SELECT ag_catalog.agtype_out(result)::text FROM ag_catalog.cypher('{graph}', {quoted}, {map_sql}) AS (result agtype)"
-            )
-        };
+        let params: CypherParams = params
+            .iter()
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        let sql = format!(
+            "SELECT ag_catalog.agtype_out(result)::text FROM {} AS (result agtype)",
+            self.cypher_call(query, &params)
+        );
         let mut conn = self
             .pool
             .acquire()
@@ -49,26 +45,22 @@ impl AgeBackend {
             .map_err(|e| GraphError::Connection(e.to_string()))?;
         Self::set_search_path_on(&mut conn).await?;
         let rows = match access {
-            Access::ReadWrite => sqlx::query(&sql)
-                .fetch_all(conn.as_mut())
-                .await
-                .map_err(|e| GraphError::QueryError(e.to_string()))?,
+            Access::ReadWrite => Self::fetch_cypher_rows(conn.as_mut(), &sql, &params).await?,
             Access::ReadOnly => {
                 let mut tx = sqlx::Connection::begin(conn.as_mut())
                     .await
                     .map_err(|e| GraphError::Connection(e.to_string()))?;
-                sqlx::query("SET TRANSACTION READ ONLY")
+                let read = match sqlx::query("SET TRANSACTION READ ONLY")
                     .execute(&mut *tx)
                     .await
-                    .map_err(|e| GraphError::QueryError(e.to_string()))?;
-                let rows = sqlx::query(&sql)
-                    .fetch_all(&mut *tx)
-                    .await
-                    .map_err(|e| GraphError::QueryError(e.to_string()))?;
+                {
+                    Ok(_) => Self::fetch_cypher_rows(&mut tx, &sql, &params).await,
+                    Err(e) => Err(GraphError::QueryError(e.to_string())),
+                };
                 tx.rollback()
                     .await
                     .map_err(|e| GraphError::QueryError(e.to_string()))?;
-                rows
+                read?
             }
         };
 
@@ -213,7 +205,9 @@ impl QueryableGraphBackend for AgeBackend {
             self.get_nodes_by_type(ty).await?
         } else {
             let cypher = "MATCH (n) RETURN n";
-            let rows = self.execute_cypher_raw(cypher, "(n agtype)").await?;
+            let rows = self
+                .execute_cypher_raw(cypher, &CypherParams::new(), "(n agtype)")
+                .await?;
             rows.iter()
                 .filter_map(|r| r.first().and_then(Self::parse_age_vertex))
                 .collect()

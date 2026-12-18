@@ -14,36 +14,6 @@ pub use backend::{AgeBackend, AgeConfig};
 #[cfg(test)]
 mod age_query_params_tests {
     use super::AgeBackend;
-    use crate::graph::{GraphError, QueryParams};
-
-    #[test]
-    fn agtype_map_contains_build_map_and_keys() {
-        let mut p = QueryParams::new();
-        p.insert("name".to_string(), serde_json::json!("alice"));
-        p.insert("n".to_string(), serde_json::json!(42));
-        let sql = AgeBackend::query_params_to_agtype_map_sql(&p).expect("sql");
-        assert!(sql.contains("ag_catalog.agtype_build_map"));
-        assert!(sql.contains("'name'"));
-        assert!(sql.contains("'n'"));
-        assert!(sql.contains("42"));
-    }
-
-    #[test]
-    fn agtype_map_rejects_bad_key() {
-        let mut p = QueryParams::new();
-        p.insert("bad-key".to_string(), serde_json::json!(1));
-        assert!(AgeBackend::query_params_to_agtype_map_sql(&p).is_err());
-    }
-
-    #[test]
-    fn agtype_map_rejects_object_value() {
-        let mut p = QueryParams::new();
-        p.insert("x".to_string(), serde_json::json!({ "a": 1 }));
-        assert!(matches!(
-            AgeBackend::query_params_to_agtype_map_sql(&p),
-            Err(GraphError::Unsupported(_))
-        ));
-    }
 
     #[test]
     fn agtype_out_projection_avoids_scalar_text_cast() {
@@ -83,16 +53,5 @@ mod age_query_params_tests {
             super::backend::parse_age_count_text("45::numeric"),
             Some(45)
         );
-    }
-
-    #[test]
-    fn agtype_map_u64_beyond_i64() {
-        let mut p = QueryParams::new();
-        p.insert(
-            "big".to_string(),
-            serde_json::Value::Number(serde_json::Number::from(9_223_372_036_854_775_808u64)),
-        );
-        let sql = AgeBackend::query_params_to_agtype_map_sql(&p).expect("sql");
-        assert!(sql.contains("9223372036854775808"));
     }
 }

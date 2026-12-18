@@ -70,6 +70,13 @@ Both backends support:
 
 Query results include node and edge properties.
 
+Node types, edge types and property keys go into the Cypher text, so each
+must be a plain name: a letter or underscore, then letters, digits or
+underscores, at most 63 characters. Any other name is refused with
+`GraphError::InvalidOperation`; turn free text into such a name before
+storing it. Ids and property values are always sent as query parameters and
+stored exactly as given.
+
 ## Local Services
 
 Start Apache AGE and Neo4j from the example Compose file:

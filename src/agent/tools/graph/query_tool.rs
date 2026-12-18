@@ -7,7 +7,10 @@ use crate::agent::tools::common::params;
 use crate::agent::tools::{Tool, ToolMeta, ToolResult};
 use async_trait::async_trait;
 use dripstone::graph::Record;
-use dripstone::graph::{GraphSchema, GraphValue, QueryParams, QueryResult, QueryableGraphBackend};
+use dripstone::graph::{
+    GraphError, GraphSchema, GraphValue, QueryParams, QueryResult, QueryableGraphBackend,
+    checked_identifier,
+};
 use parking_lot::RwLock;
 use serde_json::json;
 use std::collections::HashMap;
@@ -36,52 +39,59 @@ impl GraphQueryTool {
         }
     }
 
+    /// Cypher and parameters for `find_nodes`. The node type and filter keys
+    /// are checked names; filter values travel as parameters.
     fn build_find_nodes_cypher(
         node_type: &str,
         filters: &serde_json::Value,
         limit: usize,
-    ) -> (String, QueryParams) {
+    ) -> Result<(String, QueryParams), GraphError> {
+        let label = checked_identifier("node type", node_type)?;
         let mut where_clauses = Vec::new();
         let mut params = QueryParams::new();
         if let Some(obj) = filters.as_object() {
             for (key, value) in obj {
-                where_clauses.push(format!("n.{key} = ${key}"));
-                params.insert(key.clone(), value.clone());
+                let key = checked_identifier("filter key", key)?;
+                where_clauses.push(format!("n.{key} = $p_{key}"));
+                params.insert(format!("p_{key}"), value.clone());
             }
         }
+        where_clauses.sort();
         let where_str = if where_clauses.is_empty() {
             String::new()
         } else {
             format!(" WHERE {}", where_clauses.join(" AND "))
         };
-        let type_escaped = node_type.replace('\'', "''");
-        (
-            format!("MATCH (n:{type_escaped}){where_str} RETURN n LIMIT {limit}"),
+        Ok((
+            format!("MATCH (n:{label}){where_str} RETURN n LIMIT {limit}"),
             params,
-        )
+        ))
     }
 
+    /// Cypher and parameters for `traverse`. Edge types are checked names;
+    /// the start node id travels as a parameter.
     fn build_traverse_cypher(
         node_id: &str,
         edge_types: Option<&[String]>,
         max_hops: usize,
         direction: &str,
-    ) -> String {
-        let id_escaped = node_id.replace('\'', "''");
-        let edge_filter = edge_types
-            .map(|t| {
-                t.iter()
-                    .map(|s| format!(":{}", s.replace('\'', "''")))
-                    .collect::<Vec<_>>()
-                    .join("|")
-            })
-            .unwrap_or_default();
-        let pattern = match direction {
-            "incoming" => format!("(s {{id: '{id_escaped}'}})<-[r{edge_filter}*1..{max_hops}]-(e)"),
-            "both" => format!("(s {{id: '{id_escaped}'}})-[r{edge_filter}*1..{max_hops}]-(e)"),
-            _ => format!("(s {{id: '{id_escaped}'}})-[r{edge_filter}*1..{max_hops}]->(e)"),
+    ) -> Result<(String, QueryParams), GraphError> {
+        let edge_filter = match edge_types {
+            Some(types) => types
+                .iter()
+                .map(|t| checked_identifier("edge type", t).map(|t| format!(":{t}")))
+                .collect::<Result<Vec<_>, _>>()?
+                .join("|"),
+            None => String::new(),
         };
-        format!("MATCH p = {pattern} RETURN p")
+        let pattern = match direction {
+            "incoming" => format!("(s {{id: $start_id}})<-[r{edge_filter}*1..{max_hops}]-(e)"),
+            "both" => format!("(s {{id: $start_id}})-[r{edge_filter}*1..{max_hops}]-(e)"),
+            _ => format!("(s {{id: $start_id}})-[r{edge_filter}*1..{max_hops}]->(e)"),
+        };
+        let mut params = QueryParams::new();
+        params.insert("start_id".to_owned(), json!(node_id));
+        Ok((format!("MATCH p = {pattern} RETURN p"), params))
     }
 
     async fn schema_result(&self) -> ToolResult {
@@ -138,7 +148,10 @@ impl GraphQueryTool {
         if filters_empty {
             return self.nodes_by_type(node_type, limit).await;
         }
-        let (cypher, params) = Self::build_find_nodes_cypher(node_type, filters, limit);
+        let (cypher, params) = match Self::build_find_nodes_cypher(node_type, filters, limit) {
+            Ok(built) => built,
+            Err(error) => return ToolResult::error(error.to_string()),
+        };
         let result = match self.backend.execute_read_query(&cypher, &params).await {
             Ok(result) => result,
             Err(error) => return ToolResult::error(error.to_string()),
@@ -182,9 +195,15 @@ impl GraphQueryTool {
         let max_hops = arguments["max_hops"].as_u64().unwrap_or(3) as usize;
         let max_hops = max_hops.clamp(1, 10);
         let direction = arguments["direction"].as_str().unwrap_or("outgoing");
-        let cypher =
-            Self::build_traverse_cypher(node_id, edge_types.as_deref(), max_hops, direction);
-        let params = QueryParams::new();
+        let (cypher, params) = match Self::build_traverse_cypher(
+            node_id,
+            edge_types.as_deref(),
+            max_hops,
+            direction,
+        ) {
+            Ok(built) => built,
+            Err(error) => return ToolResult::error(error.to_string()),
+        };
         let result = match self.backend.execute_read_query(&cypher, &params).await {
             Ok(result) => result,
             Err(error) => return ToolResult::error(error.to_string()),
@@ -474,6 +493,66 @@ mod tests {
                 supports_unified_hybrid: false,
             }
         }
+    }
+
+    /// The node type and filter keys must be plain names; filter values and
+    /// the start id travel as parameters, never as text.
+    #[test]
+    fn builders_check_names_and_pass_values_as_parameters() {
+        let refusals = vec![
+            GraphQueryTool::build_find_nodes_cypher("Person) DETACH DELETE (n", &json!({}), 5)
+                .map(|_| ())
+                .map_err(|e| e.to_string()),
+            GraphQueryTool::build_find_nodes_cypher("Person", &json!({"x}) DELETE (n": 1}), 5)
+                .map(|_| ())
+                .map_err(|e| e.to_string()),
+            GraphQueryTool::build_traverse_cypher(
+                "p1",
+                Some(&["A]-() DELETE (s) //".to_owned()]),
+                2,
+                "outgoing",
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string()),
+        ];
+        let rule = "is not a valid name: use a letter or underscore, then letters, digits or underscores, at most 63 characters";
+        assert_eq!(
+            refusals,
+            vec![
+                Err(format!(
+                    "Invalid operation: node type \"Person) DETACH DELETE (n\" {rule}"
+                )),
+                Err(format!(
+                    "Invalid operation: filter key \"x}) DELETE (n\" {rule}"
+                )),
+                Err(format!(
+                    "Invalid operation: edge type \"A]-() DELETE (s) //\" {rule}"
+                )),
+            ]
+        );
+
+        let value = "Ada' OR true //";
+        let (cypher, params) =
+            GraphQueryTool::build_find_nodes_cypher("Person", &json!({"name": value}), 5)
+                .expect("built");
+        assert_eq!(
+            cypher,
+            "MATCH (n:Person) WHERE n.name = $p_name RETURN n LIMIT 5"
+        );
+        assert_eq!(params.get("p_name"), Some(&json!(value)));
+
+        let (cypher, params) = GraphQueryTool::build_traverse_cypher(
+            value,
+            Some(&["KNOWS".to_owned()]),
+            2,
+            "incoming",
+        )
+        .expect("built");
+        assert_eq!(
+            cypher,
+            "MATCH p = (s {id: $start_id})<-[r:KNOWS*1..2]-(e) RETURN p"
+        );
+        assert_eq!(params.get("start_id"), Some(&json!(value)));
     }
 
     /// Every operation that sends Cypher uses the read-only path, so nothing

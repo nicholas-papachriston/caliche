@@ -2,7 +2,7 @@
 
 use super::parse::{parse_age_internal_value, split_age_map_parts};
 use crate::graph::query::json_to_graph_value;
-use crate::graph::{Edge, GraphError, GraphSchema, GraphValue, Node, Path, QueryParams};
+use crate::graph::{Edge, GraphError, GraphSchema, GraphValue, Node, Path};
 use parking_lot::RwLock;
 use sqlx::{Pool, Postgres, Row};
 use std::collections::HashMap;
@@ -226,12 +226,14 @@ impl AgeBackend {
     pub(crate) async fn execute_cypher_raw_text(
         &self,
         cypher: &str,
+        params: &CypherParams,
         result_columns: &str,
     ) -> Result<Vec<Vec<serde_json::Value>>, GraphError> {
         // Same text projection as [`Self::execute_cypher_raw`]. The previous
         // `column::text` cast called `agtype_to_text` and failed on `properties()`
         // maps with "agtype argument must resolve to a scalar value".
-        self.execute_cypher_raw(cypher, result_columns).await
+        self.execute_cypher_raw(cypher, params, result_columns)
+            .await
     }
 
     /// Parse result_columns e.g. "(r agtype, m agtype)" into column names ["r", "m"].
@@ -255,6 +257,7 @@ impl AgeBackend {
     pub(crate) async fn execute_cypher_raw(
         &self,
         cypher: &str,
+        params: &CypherParams,
         result_columns: &str,
     ) -> Result<Vec<Vec<serde_json::Value>>, GraphError> {
         let mut conn = self
@@ -263,17 +266,12 @@ impl AgeBackend {
             .await
             .map_err(|e| GraphError::Connection(e.to_string()))?;
         Self::set_search_path_on(&mut conn).await?;
-        let quoted = super::quoting::dollar_quoted(cypher);
         let projection = Self::agtype_out_projection(result_columns)?;
         let sql = format!(
-            "SELECT {projection} FROM ag_catalog.cypher('{}', {quoted}) AS {result_columns}",
-            self.graph_name.replace('\'', "''"),
+            "SELECT {projection} FROM {} AS {result_columns}",
+            self.cypher_call(cypher, params)
         );
-
-        let rows = sqlx::query(&sql)
-            .fetch_all(conn.as_mut())
-            .await
-            .map_err(|e| GraphError::QueryError(e.to_string()))?;
+        let rows = Self::fetch_cypher_rows(conn.as_mut(), &sql, params).await?;
 
         let num_cols = rows.first().map(|r| r.len()).unwrap_or(0);
         let mut results = Vec::with_capacity(rows.len());
@@ -311,30 +309,6 @@ impl AgeBackend {
             properties: props,
             embedding: None,
         })
-    }
-
-    pub(crate) fn props_to_cypher_map(props: &HashMap<String, serde_json::Value>) -> String {
-        let parts: Vec<String> = props
-            .iter()
-            .map(|(k, v)| {
-                let key_escaped = k.replace('\\', "\\\\").replace('"', "\\\"");
-                let val_str = match v {
-                    serde_json::Value::Null => "null".to_string(),
-                    serde_json::Value::Bool(b) => b.to_string(),
-                    serde_json::Value::Number(n) => {
-                        if n.is_i64() {
-                            n.as_i64().unwrap_or(0).to_string()
-                        } else {
-                            n.as_f64().unwrap_or(0.0).to_string()
-                        }
-                    }
-                    serde_json::Value::String(s) => format!("'{}'", s.replace('\'', "''")),
-                    _ => format!("'{}'", v.to_string().replace('\'', "''")),
-                };
-                format!("{}: {}", key_escaped, val_str)
-            })
-            .collect();
-        format!("{{{}}}", parts.join(", "))
     }
 
     pub(crate) fn parse_age_edge(val: &serde_json::Value) -> Option<Edge> {
@@ -446,10 +420,9 @@ impl AgeBackend {
                 "invalid AGE scalar column name {column_name:?}"
             )));
         }
-        let quoted = super::quoting::dollar_quoted(cypher);
         let sql = format!(
-            "SELECT ag_catalog.agtype_out({column_name})::text FROM ag_catalog.cypher('{}', {quoted}) AS ({column_name} agtype)",
-            self.graph_name.replace('\'', "''"),
+            "SELECT ag_catalog.agtype_out({column_name})::text FROM {} AS ({column_name} agtype)",
+            self.cypher_call(cypher, &CypherParams::new())
         );
         let rows = sqlx::query(&sql)
             .fetch_all(conn.as_mut())
@@ -465,68 +438,60 @@ impl AgeBackend {
         Ok(out)
     }
 
-    /// SQL expression for the third argument to `ag_catalog.cypher` from scalar [`QueryParams`]
-    /// (null, bool, number, string only).
-    ///
-    /// Keys must be valid Cypher parameter names (`$key` in the query): ASCII letters, digits, and `_`.
-    pub(crate) fn query_params_to_agtype_map_sql(
-        params: &QueryParams,
-    ) -> Result<String, GraphError> {
-        let mut chunks = Vec::with_capacity(params.len().saturating_mul(2));
-        for (k, v) in params {
-            if k.is_empty() || !k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-                return Err(GraphError::QueryError(format!(
-                    "invalid AGE Cypher parameter name {k:?}: use letters, digits, and underscore only"
-                )));
-            }
-            let key_sql = k.replace('\'', "''");
-            let value_sql = match v {
-                serde_json::Value::Null => "ag_catalog.agtype_in('null'::cstring)".to_string(),
-                serde_json::Value::Bool(true) => {
-                    "ag_catalog.agtype_in('true'::cstring)".to_string()
-                }
-                serde_json::Value::Bool(false) => {
-                    "ag_catalog.agtype_in('false'::cstring)".to_string()
-                }
-                serde_json::Value::Number(n) => {
-                    let lit = if let Some(i) = n.as_i64() {
-                        i.to_string()
-                    } else if let Some(u) = n.as_u64() {
-                        u.to_string()
-                    } else if let Some(f) = n.as_f64() {
-                        if !f.is_finite() {
-                            return Err(GraphError::QueryError(
-                                "non-finite number not allowed in AGE query parameters".into(),
-                            ));
-                        }
-                        format!("{f}")
-                    } else {
-                        return Err(GraphError::QueryError(
-                            "invalid number in AGE query parameters".into(),
-                        ));
-                    };
-                    let lit_esc = lit.replace('\'', "''");
-                    format!("ag_catalog.agtype_in('{lit_esc}'::cstring)")
-                }
-                serde_json::Value::String(s) => {
-                    let as_json_string = serde_json::to_string(s)
-                        .map_err(|e| GraphError::QueryError(e.to_string()))?;
-                    let cy_esc = as_json_string.replace('\'', "''");
-                    format!("ag_catalog.agtype_in('{cy_esc}'::cstring)")
-                }
-                serde_json::Value::Array(_) | serde_json::Value::Object(_) => {
-                    return Err(GraphError::Unsupported(
-                        "AGE Cypher parameters support only null, bool, number, and string JSON values"
-                            .to_string(),
-                    ));
-                }
-            };
-            chunks.push(format!("'{key_sql}', {value_sql}"));
+    /// `ag_catalog.cypher(...)` for this graph: `cypher` under a fresh quoting
+    /// tag, and `$1` as the parameter map when `params` is not empty. AGE
+    /// takes parameters only as a bound parameter, never as an expression.
+    pub(crate) fn cypher_call(&self, cypher: &str, params: &CypherParams) -> String {
+        let quoted = super::quoting::dollar_quoted(cypher);
+        let graph = self.graph_name.replace('\'', "''");
+        if params.is_empty() {
+            format!("ag_catalog.cypher('{graph}', {quoted})")
+        } else {
+            format!("ag_catalog.cypher('{graph}', {quoted}, $1)")
         }
-        Ok(format!(
-            "ag_catalog.agtype_build_map({})",
-            chunks.join(", ")
-        ))
+    }
+
+    /// Every row of `sql`, built by [`Self::cypher_call`] with the same
+    /// `params`, run on `conn`.
+    pub(crate) async fn fetch_cypher_rows(
+        conn: &mut sqlx::PgConnection,
+        sql: &str,
+        params: &CypherParams,
+    ) -> Result<Vec<sqlx::postgres::PgRow>, GraphError> {
+        let query = sqlx::query(sql);
+        let query = if params.is_empty() {
+            query
+        } else {
+            query.bind(AgtypeParams(params))
+        };
+        query
+            .fetch_all(conn)
+            .await
+            .map_err(|e| GraphError::QueryError(e.to_string()))
+    }
+}
+
+/// Values a Cypher query names as `$name`, sent to AGE as one bound map.
+pub(crate) type CypherParams = serde_json::Map<String, serde_json::Value>;
+
+/// [`CypherParams`] bound as an `agtype` parameter. `agtype` takes the
+/// binary format jsonb uses: a version byte, 1, then the JSON text.
+struct AgtypeParams<'a>(&'a CypherParams);
+
+impl sqlx::Type<Postgres> for AgtypeParams<'_> {
+    fn type_info() -> sqlx::postgres::PgTypeInfo {
+        sqlx::postgres::PgTypeInfo::with_name("ag_catalog.agtype")
+    }
+}
+
+impl sqlx::Encode<'_, Postgres> for AgtypeParams<'_> {
+    fn encode_by_ref(
+        &self,
+        buf: &mut sqlx::postgres::PgArgumentBuffer,
+    ) -> Result<sqlx::encode::IsNull, sqlx::error::BoxDynError> {
+        buf.push(1);
+        serde_json::to_writer(&mut **buf, self.0)?;
+        Ok(sqlx::encode::IsNull::No)
     }
 }
 

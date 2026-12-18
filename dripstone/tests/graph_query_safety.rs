@@ -10,7 +10,8 @@
 use dripstone::graph::age::{AgeBackend, AgeConfig};
 use dripstone::graph::neo4j::{Neo4jBackend, Neo4jConfig};
 use dripstone::graph::{
-    GraphBackend, GraphError, GraphValue, Node, QueryParams, QueryResult, QueryableGraphBackend,
+    Edge, GraphBackend, GraphError, GraphValue, Node, QueryParams, QueryResult,
+    QueryableGraphBackend,
 };
 use serde_json::json;
 
@@ -206,4 +207,108 @@ async fn age_query_text_stays_cypher() {
         other => panic!("expected the string back, got {other:?}"),
     }
     drop_age_graph(&graph).await;
+}
+
+fn invalid_name(kind: &str, name: &str) -> String {
+    format!(
+        "Invalid operation: {kind} {name:?} is not a valid name: use a letter or underscore, then letters, digits or underscores, at most 63 characters"
+    )
+}
+
+/// Names that are not plain identifiers are refused on the typed paths, and
+/// ids and values that look like Cypher are stored and matched literally.
+async fn check_typed_paths(backend: &dyn QueryableGraphBackend, prefix: &str) {
+    let id = format!("{prefix}a'}}) DETACH DELETE (n) //");
+    let value = "x' + 'y \" $$ $word$ \\' `z`";
+    backend
+        .add_node(
+            Node::new(id.clone(), "Person".to_owned())
+                .with_property("note".to_owned(), json!(value)),
+        )
+        .await
+        .expect("hostile id and value are stored");
+    let other = format!("{prefix}other");
+    backend
+        .add_node(Node::new(other.clone(), "Person".to_owned()))
+        .await
+        .expect("add node");
+
+    let refused = vec![
+        backend
+            .add_node(Node::new(
+                format!("{prefix}b"),
+                "Person) DETACH DELETE (m".to_owned(),
+            ))
+            .await,
+        backend
+            .add_node(
+                Node::new(format!("{prefix}c"), "Person".to_owned())
+                    .with_property("x}) DETACH DELETE (n".to_owned(), json!(1)),
+            )
+            .await,
+        backend
+            .add_edge(Edge::new(
+                id.clone(),
+                other.clone(),
+                "KNOWS]->(m) DETACH DELETE m //".to_owned(),
+            ))
+            .await,
+        backend
+            .get_nodes_by_type("Person) DETACH DELETE (n")
+            .await
+            .map(|_| ()),
+    ];
+    assert_eq!(
+        refused
+            .into_iter()
+            .map(|r| r.map_err(|e| e.to_string()))
+            .collect::<Vec<_>>(),
+        vec![
+            Err(invalid_name("node type", "Person) DETACH DELETE (m")),
+            Err(invalid_name("property key", "x}) DETACH DELETE (n")),
+            Err(invalid_name("edge type", "KNOWS]->(m) DETACH DELETE m //")),
+            Err(invalid_name("node type", "Person) DETACH DELETE (n")),
+        ]
+    );
+
+    let stored = backend
+        .get_node(&id)
+        .await
+        .expect("get node")
+        .expect("stored under its literal id");
+    assert_eq!(
+        (stored.id.as_str(), stored.properties.get("note")),
+        (id.as_str(), Some(&json!(value)))
+    );
+    // An id that would match every node if it were text matches none.
+    backend
+        .delete_node("x' OR true //")
+        .await
+        .expect("delete runs");
+    let neighbors = backend
+        .get_neighbors(&id, Some(&["KNOWS' OR true //"]))
+        .await
+        .expect("neighbors");
+    assert_eq!(neighbors.len(), 0);
+    for kept in [&id, &other] {
+        assert!(backend.get_node(kept).await.expect("get node").is_some());
+    }
+    backend.delete_node(&id).await.expect("clean up");
+    backend.delete_node(&other).await.expect("clean up");
+}
+
+#[tokio::test]
+#[ignore = "requires AGE_URL; run with --ignored"]
+async fn age_typed_paths_refuse_bad_names_and_store_values_literally() {
+    let (backend, graph) = age_backend().await;
+    check_typed_paths(&backend, "").await;
+    assert_eq!(backend.count_nodes().await.expect("count"), 0);
+    drop_age_graph(&graph).await;
+}
+
+#[tokio::test]
+#[ignore = "requires NEO4J_URI and NEO4J_PASSWORD; run with --ignored"]
+async fn neo4j_typed_paths_refuse_bad_names_and_store_values_literally() {
+    let backend = neo4j_backend().await;
+    check_typed_paths(&backend, &format!("typed-{}-", run_id())).await;
 }

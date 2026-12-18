@@ -243,6 +243,7 @@ pub enum GraphError {
 
 #[cfg(feature = "graph-age")]
 pub mod age;
+mod identifier;
 #[cfg(feature = "graph-neo4j")]
 pub mod neo4j;
 pub mod query;
@@ -252,6 +253,7 @@ pub mod schema;
 
 #[cfg(feature = "graph-age")]
 pub use age::AgeBackend;
+pub use identifier::checked_identifier;
 #[cfg(feature = "graph-neo4j")]
 pub use neo4j::Neo4jBackend;
 pub use query::*;
