@@ -294,17 +294,14 @@ mod rollback_tests {
             )
             .await
             .expect("AGE runs DETACH DELETE in a READ ONLY transaction");
-        let node = backend
+        let kept = backend
             .get_node("person-1")
             .await
             .expect("get node")
-            .expect("node kept");
+            .map(|node| node.properties.get("name").cloned());
         assert_eq!(
-            (
-                node.properties.get("name"),
-                backend.count_nodes().await.expect("count")
-            ),
-            (Some(&json!("Ada")), 1)
+            (kept, backend.count_nodes().await.expect("count")),
+            (Some(Some(json!("Ada"))), 1)
         );
         sqlx::query("SELECT ag_catalog.drop_graph($1, true)")
             .bind(&graph)
