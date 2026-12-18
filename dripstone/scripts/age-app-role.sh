@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Create or update the login role the application uses for Apache AGE.
 #
-# The role is not a superuser. It may use AGE, create graphs in the database,
-# and own the graphs it works on, and nothing else on the server.
+# The role is not a superuser. It may use AGE, read the graph and label lists,
+# create graphs in the database and own the graphs it works on, and nothing
+# else on the server.
 #
 # The AGE image runs this file once, from /docker-entrypoint-initdb.d, when it
 # creates a new data directory. For a data directory that already exists, run
@@ -37,6 +38,9 @@ SELECT format(
 SELECT format('GRANT CONNECT, CREATE ON DATABASE %I TO %I', current_database(), :'app_user')
 \gexec
 SELECT format('GRANT USAGE ON SCHEMA ag_catalog TO %I', :'app_user')
+\gexec
+-- The backend looks up its graph and lists labels for the schema.
+SELECT format('GRANT SELECT ON ag_catalog.ag_graph, ag_catalog.ag_label TO %I', :'app_user')
 \gexec
 SQL
 
