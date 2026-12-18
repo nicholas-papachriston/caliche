@@ -298,8 +298,10 @@ docker compose up -d age neo4j
 `AGE_URL` names `caliche_graph`, a role that is not a superuser. The `age`
 service creates it when it creates a new data directory, with the password
 from `STACK_AGE_APP_PASSWORD` (default `caliche_dev_age_app`). The
-`postgres` superuser is for administration only; do not put it in `AGE_URL`.
+`postgres` superuser is for administration only. Never put it in `AGE_URL`:
+graph queries run with the rights of the role that connects.
 
+If your `AGE_URL` still names `postgres`, switch it to `caliche_graph` now.
 A data directory made before this role existed does not have it. Create it,
 and hand it each graph the application uses, with:
 
