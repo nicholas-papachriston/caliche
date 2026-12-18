@@ -179,6 +179,73 @@ async fn neo4j_read_query_refuses_writes_and_keeps_the_graph() {
     backend.delete_node(&id).await.expect("clean up");
 }
 
+/// A schema-qualified name in AGE's Cypher calls a Postgres function, and a
+/// session lock it takes outlives the rollback, so the read-only path refuses
+/// the call and no lock is held afterwards.
+#[tokio::test]
+#[ignore = "requires AGE_URL; run with --ignored"]
+#[expect(
+    clippy::expect_used,
+    reason = "the ignored live tests need their services; a missing or failing one fails the run"
+)]
+async fn age_read_query_refuses_namespaced_functions() {
+    let (backend, graph) = age_backend().await;
+    let cypher = "RETURN pg_catalog.concat(pg_catalog.pg_advisory_lock(4242::pg_bigint))";
+    let got = error_text(
+        backend
+            .execute_read_query(cypher, &QueryParams::new())
+            .await,
+    );
+    let pool = sqlx::PgPool::connect(&required_env("AGE_URL"))
+        .await
+        .expect("connect to AGE");
+    let locks: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objid = 4242",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("count advisory locks");
+    assert_eq!(
+        (got, locks),
+        (
+            refusal("a call of the namespaced function pg_catalog.concat"),
+            0
+        )
+    );
+    drop_age_graph(&graph).await;
+}
+
+/// Neo4j refuses a namespaced function outside the built-in namespaces and
+/// runs a built-in one.
+#[tokio::test]
+#[ignore = "requires NEO4J_URI and NEO4J_PASSWORD; run with --ignored"]
+async fn neo4j_read_query_refuses_namespaced_functions_and_runs_built_ins() {
+    let backend = neo4j_backend().await;
+    let params = QueryParams::new();
+    let got = vec![
+        error_text(
+            backend
+                .execute_read_query("RETURN apoc.util.md5(['a']) AS hash", &params)
+                .await,
+        ),
+        error_text(
+            backend
+                .execute_read_query(
+                    "RETURN date.truncate('day', date('2026-12-18')) AS day",
+                    &params,
+                )
+                .await,
+        ),
+    ];
+    assert_eq!(
+        got,
+        vec![
+            refusal("a call of the namespaced function apoc.util.md5"),
+            "query ran and returned 1 rows".to_owned(),
+        ]
+    );
+}
+
 /// Values and query text holding dollar-quote sequences go through both AGE
 /// paths unchanged.
 #[tokio::test]

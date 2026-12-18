@@ -274,7 +274,7 @@ impl GraphQueryTool {
 }
 
 const NAME: &str = "graph_query";
-const DESCRIPTION: &str = "Query and traverse a graph database. Operations: 'get_schema' (discover vertex types, edge types, properties), 'query' (run a read-only Cypher query; write clauses and procedure calls are refused), 'find_nodes' (find nodes by type and property filters), 'traverse' (traverse from a node following edge types), 'find_paths' (shortest path between two nodes), 'get_neighbors' (1-hop neighbors with edge type filter). Always call get_schema first to understand the graph structure before writing queries.";
+const DESCRIPTION: &str = "Query and traverse a graph database. Operations: 'get_schema' (discover vertex types, edge types, properties), 'query' (run a read-only Cypher query; write clauses, procedure calls and namespaced functions other than the built-in date, time, duration, point and vector.similarity ones are refused), 'find_nodes' (find nodes by type and property filters), 'traverse' (traverse from a node following edge types), 'find_paths' (shortest path between two nodes), 'get_neighbors' (1-hop neighbors with edge type filter). Always call get_schema first to understand the graph structure before writing queries.";
 
 impl ToolMeta for GraphQueryTool {
     fn description(&self) -> &str {
