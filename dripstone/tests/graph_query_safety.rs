@@ -63,9 +63,9 @@ async fn neo4j_backend() -> Neo4jBackend {
     .expect("connect to Neo4j")
 }
 
-fn refusal(clause: &str) -> String {
+fn refusal(what: &str) -> String {
     format!(
-        "Query execution error: the query operation only reads the graph; {clause} is a write clause. Use the typed write operations to change the graph"
+        "Query execution error: the query operation only reads the graph and refuses {what}. Use the typed write operations to change the graph"
     )
 }
 
@@ -99,6 +99,8 @@ async fn check_writes_refused(backend: &dyn QueryableGraphBackend, id: &str) {
         format!("MATCH (n {{id: '{id}'}}) SET n.name = 'Bob' RETURN n"),
         format!("MATCH (n {{id: '{id}'}}) DETACH DELETE n"),
         format!("MERGE (n:Person {{id: '{id}-merged'}}) RETURN n"),
+        "CALL db.labels() YIELD label RETURN label".to_owned(),
+        "CALL { MATCH (n) RETURN n } IN TRANSACTIONS RETURN n".to_owned(),
     ];
     let mut got = Vec::new();
     for cypher in &attempts {
@@ -109,10 +111,12 @@ async fn check_writes_refused(backend: &dyn QueryableGraphBackend, id: &str) {
     assert_eq!(
         got,
         vec![
-            refusal("CREATE"),
-            refusal("SET"),
-            refusal("DETACH"),
-            refusal("MERGE")
+            refusal("the write clause CREATE"),
+            refusal("the write clause SET"),
+            refusal("the write clause DETACH"),
+            refusal("the write clause MERGE"),
+            refusal("a CALL of a named procedure"),
+            refusal("IN TRANSACTIONS"),
         ]
     );
     let node = backend
@@ -150,47 +154,38 @@ async fn neo4j_read_query_refuses_writes_and_keeps_the_graph() {
     backend.delete_node(&id).await.expect("clean up");
 }
 
-/// Text that holds a dollar-quote sequence is refused on both AGE paths
-/// before it reaches the server.
+/// Values and query text holding dollar-quote sequences go through both AGE
+/// paths unchanged.
 #[tokio::test]
 #[ignore = "requires AGE_URL; run with --ignored"]
-async fn age_refuses_dollar_quote_sequences_on_every_path() {
+async fn age_keeps_dollar_quote_sequences_unchanged() {
     let (backend, graph) = age_backend().await;
-    let params = QueryParams::new();
-    let mut got = Vec::new();
-    for cypher in ["RETURN 1 $$", "RETURN 1 $tag$", "RETURN '$cypher$' AS x"] {
-        got.push(error_text(
-            backend.execute_read_query(cypher, &params).await,
-        ));
-        got.push(error_text(backend.execute_query(cypher, &params).await));
-    }
-    let message = |sequence: &str| {
-        format!(
-            "Query execution error: Cypher text must not contain the dollar-quote sequence \"{sequence}\""
-        )
-    };
-    assert_eq!(
-        got,
-        vec![
-            message("$$"),
-            message("$$"),
-            message("$tag$"),
-            message("$tag$"),
-            message("$cypher$"),
-            message("$cypher$"),
-        ]
-    );
-    let stored = backend
+    let text = "costs $$5, $word$ and $cypher$ $$";
+    backend
         .add_node(
             Node::new("note-1".to_owned(), "Note".to_owned())
-                .with_property("text".to_owned(), json!("costs $$5")),
+                .with_property("text".to_owned(), json!(text)),
         )
-        .await;
-    assert_eq!(
-        stored.map_err(|e| e.to_string()),
-        Err(message("$$")),
-        "the typed write path quotes the same way"
-    );
+        .await
+        .expect("add node");
+    let node = backend
+        .get_node("note-1")
+        .await
+        .expect("get node")
+        .expect("node stored");
+    assert_eq!(node.properties.get("text"), Some(&json!(text)));
+    let params = QueryParams::new();
+    let cypher = format!("RETURN '{text}'");
+    for result in [
+        backend.execute_read_query(&cypher, &params).await,
+        backend.execute_query(&cypher, &params).await,
+    ] {
+        let result = result.expect("query runs");
+        match first_cell(&result) {
+            Some(GraphValue::String(value)) => assert_eq!(value, text),
+            other => panic!("expected the string back, got {other:?}"),
+        }
+    }
     drop_age_graph(&graph).await;
 }
 

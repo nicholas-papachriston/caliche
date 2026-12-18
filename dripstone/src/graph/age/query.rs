@@ -30,7 +30,7 @@ impl AgeBackend {
         params: &QueryParams,
         access: Access,
     ) -> Result<QueryResult, GraphError> {
-        let quoted = super::quoting::dollar_quoted(query)?;
+        let quoted = super::quoting::dollar_quoted(query);
         let graph = self.graph_name.replace('\'', "''");
         let sql = if params.is_empty() {
             format!(

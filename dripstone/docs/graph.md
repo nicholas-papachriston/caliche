@@ -59,9 +59,10 @@ Both backends support:
 - `get_edges_by_type`
 - `find_path`
 - `execute_query`
-- `execute_read_query`: refuses write clauses and rolls back whatever the
-  query did, so it cannot change the graph. Use it for query text you do not
-  control, such as text a model writes.
+- `execute_read_query`: refuses write clauses, `CALL` of a named procedure
+  and `IN TRANSACTIONS`, and rolls back whatever the query did, so it cannot
+  change the graph. Use it for query text you do not control, such as text a
+  model writes.
 - `get_schema`
 - `count_nodes`
 - `count_edges`
@@ -96,9 +97,9 @@ docker compose -f docker-compose.example.yml exec age \
   bash /docker-entrypoint-initdb.d/10-age-app-role.sh <graph>...
 ```
 
-Cypher text is sent inside an SQL dollar-quoted string whose tag changes on
-every call. Text that contains a dollar-quote sequence (`$$` or `$name$`) is
-refused, on every path, including property values given to `add_node`.
+Cypher text is sent inside an SQL dollar-quoted string under a random
+128-bit tag drawn for each call, and drawn again if the text contains it, so
+any text, `$$` and `$name$` included, stays Cypher and is stored unchanged.
 
 Run the comparison example:
 

@@ -263,7 +263,7 @@ impl AgeBackend {
             .await
             .map_err(|e| GraphError::Connection(e.to_string()))?;
         Self::set_search_path_on(&mut conn).await?;
-        let quoted = super::quoting::dollar_quoted(cypher)?;
+        let quoted = super::quoting::dollar_quoted(cypher);
         let projection = Self::agtype_out_projection(result_columns)?;
         let sql = format!(
             "SELECT {projection} FROM ag_catalog.cypher('{}', {quoted}) AS {result_columns}",
@@ -446,7 +446,7 @@ impl AgeBackend {
                 "invalid AGE scalar column name {column_name:?}"
             )));
         }
-        let quoted = super::quoting::dollar_quoted(cypher)?;
+        let quoted = super::quoting::dollar_quoted(cypher);
         let sql = format!(
             "SELECT ag_catalog.agtype_out({column_name})::text FROM ag_catalog.cypher('{}', {quoted}) AS ({column_name} agtype)",
             self.graph_name.replace('\'', "''"),

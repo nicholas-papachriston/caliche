@@ -2,7 +2,9 @@
 //!
 //! Backends also run such a query in a transaction that is rolled back, so
 //! nothing it does is kept even when this check misses a write. The check
-//! gives a clear refusal before the query reaches the server.
+//! gives a clear refusal before the query reaches the server, and it refuses
+//! what a rollback cannot undo: a named procedure (which may open its own
+//! transaction) and `IN TRANSACTIONS` (which commits as it goes).
 
 use super::GraphError;
 
@@ -11,26 +13,49 @@ const WRITE_CLAUSES: [&str; 9] = [
     "CREATE", "MERGE", "SET", "DELETE", "DETACH", "REMOVE", "FOREACH", "DROP", "LOAD",
 ];
 
-/// `Err` naming the first write clause in `cypher`, outside string literals,
-/// quoted names and comments. A word right after `.` or `:`, or right before
-/// `:`, is a property name, label or map key, not a clause.
+/// `Err` naming the first thing in `cypher` a read-only query may not hold:
+/// a write clause, a `CALL` of a named procedure (a `CALL { }` subquery is
+/// fine), or `IN TRANSACTIONS`. Words inside strings, quoted names and
+/// comments do not count, nor does a word right after `.` or `:`, or right
+/// before `:`, which is a property name, label or map key.
 pub(crate) fn refuse_writes(cypher: &str) -> Result<(), GraphError> {
-    match words_outside_literals(cypher).into_iter().find(|word| {
-        WRITE_CLAUSES
-            .iter()
-            .any(|clause| clause.eq_ignore_ascii_case(word))
-    }) {
-        Some(word) => Err(GraphError::QueryError(format!(
-            "the query operation only reads the graph; {} is a write clause. Use the typed write operations to change the graph",
-            word.to_ascii_uppercase()
+    let words = words_outside_literals(cypher);
+    let refused = words.iter().enumerate().find_map(|(index, word)| {
+        let is = |name: &str| word.text.eq_ignore_ascii_case(name);
+        let after_in = index
+            .checked_sub(1)
+            .and_then(|before| words.get(before))
+            .is_some_and(|before| before.text.eq_ignore_ascii_case("IN"));
+        if WRITE_CLAUSES.iter().any(|clause| is(clause)) {
+            Some(format!(
+                "the write clause {}",
+                word.text.to_ascii_uppercase()
+            ))
+        } else if is("CALL") && word.next != Some(b'{') {
+            Some("a CALL of a named procedure".to_owned())
+        } else if is("TRANSACTIONS") && after_in {
+            Some("IN TRANSACTIONS".to_owned())
+        } else {
+            None
+        }
+    });
+    match refused {
+        Some(what) => Err(GraphError::QueryError(format!(
+            "the query operation only reads the graph and refuses {what}. Use the typed write operations to change the graph"
         ))),
         None => Ok(()),
     }
 }
 
+/// A bare word and the first byte after it that is not white space.
+struct Word<'a> {
+    text: &'a str,
+    next: Option<u8>,
+}
+
 /// Bare words of `cypher` that can be clauses, skipping '...' and "..."
 /// strings, `...` names, // line comments and /* */ block comments.
-fn words_outside_literals(cypher: &str) -> Vec<&str> {
+fn words_outside_literals(cypher: &str) -> Vec<Word<'_>> {
     let bytes = cypher.as_bytes();
     let mut words = Vec::new();
     let mut i = 0;
@@ -54,10 +79,13 @@ fn words_outside_literals(cypher: &str) -> Vec<&str> {
                     i += 1;
                 }
                 let before = cypher[..start].trim_end().as_bytes().last();
-                let after = cypher[i..].trim_start().as_bytes().first();
-                let is_name = matches!(before, Some(b'.' | b':')) || after == Some(&b':');
+                let next = cypher[i..].trim_start().as_bytes().first().copied();
+                let is_name = matches!(before, Some(b'.' | b':')) || next == Some(b':');
                 if !is_name {
-                    words.push(&cypher[start..i]);
+                    words.push(Word {
+                        text: &cypher[start..i],
+                        next,
+                    });
                 }
             }
             _ => i += 1,
@@ -93,10 +121,14 @@ mod tests {
         })
     }
 
-    fn refusal(clause: &str) -> Result<(), String> {
+    fn refusal(what: &str) -> Result<(), String> {
         Err(format!(
-            "the query operation only reads the graph; {clause} is a write clause. Use the typed write operations to change the graph"
+            "the query operation only reads the graph and refuses {what}. Use the typed write operations to change the graph"
         ))
+    }
+
+    fn clause(name: &str) -> Result<(), String> {
+        refusal(&format!("the write clause {name}"))
     }
 
     #[test]
@@ -116,13 +148,40 @@ mod tests {
         assert_eq!(
             got,
             vec![
-                refusal("CREATE"),
-                refusal("DETACH"),
-                refusal("SET"),
-                refusal("MERGE"),
-                refusal("REMOVE"),
-                refusal("FOREACH"),
-                refusal("DELETE"),
+                clause("CREATE"),
+                clause("DETACH"),
+                clause("SET"),
+                clause("MERGE"),
+                clause("REMOVE"),
+                clause("FOREACH"),
+                clause("DELETE"),
+            ]
+        );
+    }
+
+    /// A rollback cannot undo a named procedure or `IN TRANSACTIONS`, so both
+    /// are refused; a `CALL { }` subquery that only reads is not.
+    #[test]
+    fn procedures_and_in_transactions_are_refused() {
+        let got: Vec<_> = [
+            "CALL db.labels()",
+            "MATCH (n) call  apoc.periodic.iterate('a', 'b', {}) YIELD batches RETURN batches",
+            "CALL { MATCH (n) RETURN n } IN TRANSACTIONS OF 10 ROWS",
+            "CALL { MATCH (n) RETURN n } in\ntransactions",
+            "MATCH (n) CALL { WITH n MATCH (n)-->(m) RETURN m } RETURN m",
+        ]
+        .iter()
+        .map(|cypher| verdict(cypher))
+        .collect();
+        let procedure = refusal("a CALL of a named procedure");
+        assert_eq!(
+            got,
+            vec![
+                procedure.clone(),
+                procedure,
+                refusal("IN TRANSACTIONS"),
+                refusal("IN TRANSACTIONS"),
+                Ok(()),
             ]
         );
     }
@@ -142,10 +201,11 @@ mod tests {
             "MATCH (n) /* SET */ RETURN n",
             "MATCH (n) RETURN n.created_at, n.dataset, n.offset",
             "MATCH (n:Delete) WHERE n.load > 1 RETURN {set: n.set}",
+            "MATCH (n) WHERE n.state IN ['CALL'] RETURN n.call, n.transactions",
         ]
         .iter()
         .map(|cypher| verdict(cypher))
         .collect();
-        assert_eq!(got, vec![Ok(()); 10]);
+        assert_eq!(got, vec![Ok(()); 11]);
     }
 }

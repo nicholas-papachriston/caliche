@@ -1,109 +1,71 @@
 //! Cypher text as the SQL string constant `ag_catalog.cypher` takes.
 
-use crate::graph::GraphError;
-
-/// `cypher` as an SQL dollar-quoted string constant, under a tag drawn for
-/// this call.
+/// `cypher` as an SQL dollar-quoted string constant, under a random 128-bit
+/// tag drawn for this call.
 ///
-/// Text that holds any dollar-quote sequence (`$$`, or `$name$`) is refused,
-/// so no part of it can end the constant early, whatever tag is chosen.
-pub(crate) fn dollar_quoted(cypher: &str) -> Result<String, GraphError> {
-    if let Some(sequence) = dollar_quote_sequence(cypher) {
-        return Err(GraphError::QueryError(format!(
-            "Cypher text must not contain the dollar-quote sequence {sequence:?}"
-        )));
-    }
-    let tag = format!("$cypher_{:016x}$", fastrand::u64(..));
-    if cypher.contains(&tag) {
-        return Err(GraphError::QueryError(
-            "Cypher text must not contain the quoting tag".to_owned(),
-        ));
-    }
-    Ok(format!("{tag} {cypher} {tag}"))
+/// The constant ends at the first copy of its tag. The tag has no space and
+/// the text sits between two spaces, so a copy can only come from inside the
+/// text; a tag the text contains is drawn again. Any text, `$` included,
+/// therefore stays inside the constant unchanged.
+pub(crate) fn dollar_quoted(cypher: &str) -> String {
+    dollar_quoted_with(cypher, || format!("$cypher_{:032x}$", fastrand::u128(..)))
 }
 
-/// The first `$`, then letters, digits or `_`, then `$` in `text`: anything
-/// Postgres could read as a dollar-quote tag. Letters outside ASCII count,
-/// as Postgres takes them in a tag.
-fn dollar_quote_sequence(text: &str) -> Option<&str> {
-    text.match_indices('$').find_map(|(start, _)| {
-        let rest = &text[start + 1..];
-        let name_len = rest
-            .find(|c: char| !(c.is_alphanumeric() || c == '_'))
-            .unwrap_or(rest.len());
-        rest[name_len..]
-            .starts_with('$')
-            .then(|| &text[start..start + name_len + 2])
-    })
+fn dollar_quoted_with(cypher: &str, mut next_tag: impl FnMut() -> String) -> String {
+    let tag = std::iter::repeat_with(&mut next_tag)
+        .find(|tag| !cypher.contains(tag.as_str()))
+        .unwrap_or_default();
+    format!("{tag} {cypher} {tag}")
 }
 
 #[cfg(test)]
 mod tests {
-    use super::dollar_quoted;
-    use crate::graph::GraphError;
+    use super::{dollar_quoted, dollar_quoted_with};
 
-    fn refused(text: &str) -> Option<String> {
-        match dollar_quoted(text) {
-            Err(GraphError::QueryError(message)) => Some(message),
-            Err(other) => Some(format!("unexpected error {other:?}")),
-            Ok(_) => None,
-        }
+    /// The tag and the text between its two copies.
+    fn split(quoted: &str) -> (&str, &str) {
+        let tag = &quoted[..quoted.find(' ').expect("tag")];
+        let body = quoted
+            .strip_prefix(tag)
+            .and_then(|rest| rest.strip_suffix(tag))
+            .expect("closing tag");
+        (tag, &body[1..body.len() - 1])
     }
 
-    /// Every dollar-quote sequence is refused: empty, named, the old fixed
-    /// tag, one that overlaps another, repeated, nested, and one with a
-    /// letter outside ASCII.
+    /// Text holding dollar-quote sequences, overlapping, nested and repeated,
+    /// is quoted unchanged, and its tag appears nowhere inside it.
     #[test]
-    fn text_holding_a_dollar_quote_sequence_is_refused() {
-        let cases = [
-            ("RETURN 1 $$", "\"$$\""),
-            ("RETURN 1 $a$", "\"$a$\""),
-            ("RETURN 1 $cypher$", "\"$cypher$\""),
-            ("RETURN 1 $cypher$cypher$", "\"$cypher$\""),
-            ("RETURN 1 $$$$", "\"$$\""),
-            ("RETURN $x$ $y$ 1 $y$ $x$", "\"$x$\""),
-            ("RETURN 1 $é$", "\"$é$\""),
-        ];
-        let got: Vec<(&str, Option<String>)> = cases
-            .iter()
-            .map(|(text, _)| (*text, refused(text)))
-            .collect();
-        let want: Vec<(&str, Option<String>)> = cases
-            .iter()
-            .map(|(text, sequence)| {
-                (
-                    *text,
-                    Some(format!(
-                        "Cypher text must not contain the dollar-quote sequence {sequence}"
-                    )),
-                )
-            })
-            .collect();
-        assert_eq!(got, want);
-    }
-
-    /// Cypher parameters and a lone `$` are not dollar-quote sequences.
-    #[test]
-    fn parameters_and_a_lone_dollar_are_quoted() {
+    fn text_with_dollar_quote_sequences_is_quoted_unchanged() {
         for text in [
+            "RETURN 1 $$",
+            "RETURN 1 $cypher$",
+            "RETURN 1 $cypher$cypher$",
+            "RETURN '$x$ $y$ 1 $y$ $x$'",
+            "RETURN '$$$$ $a$$a$'",
+            "RETURN 'a $word$ and $$5'",
             "MATCH (n {id: $id}) RETURN n",
-            "MATCH (n) WHERE n.a = $a AND n.b = $b RETURN n",
-            "RETURN 'costs $5 and $ 6'",
         ] {
-            let quoted = dollar_quoted(text).expect("quoted");
-            let tag = &quoted[..quoted.find(' ').expect("tag")];
-            assert_eq!(quoted, format!("{tag} {text} {tag}"));
+            let quoted = dollar_quoted(text);
+            let (tag, body) = split(&quoted);
+            assert_eq!(body, text);
+            assert!(!body.contains(tag));
+            assert_eq!(quoted.matches(tag).count(), 2);
         }
     }
 
-    /// Each call draws its own tag: `$cypher_` then 16 hex digits then `$`.
+    /// A tag the text already holds is drawn again.
     #[test]
-    fn each_call_draws_a_new_tag() {
+    fn a_tag_the_text_holds_is_drawn_again() {
+        let mut tags = ["$t1$", "$t2$", "$t3$"].into_iter().map(str::to_owned);
+        let quoted = dollar_quoted_with("RETURN '$t1$ and $t2$'", || tags.next().expect("tag"));
+        assert_eq!(quoted, "$t3$ RETURN '$t1$ and $t2$' $t3$");
+    }
+
+    /// Each call draws its own tag: `$cypher_` then 32 hex digits then `$`.
+    #[test]
+    fn each_call_draws_a_new_128_bit_tag() {
         let tags: Vec<String> = (0..2)
-            .map(|_| {
-                let quoted = dollar_quoted("RETURN 1").expect("quoted");
-                quoted[..quoted.find(' ').expect("tag")].to_owned()
-            })
+            .map(|_| split(&dollar_quoted("RETURN 1")).0.to_owned())
             .collect();
         for tag in &tags {
             let digits = tag
@@ -112,7 +74,7 @@ mod tests {
                 .expect("tag shape");
             assert_eq!(
                 (digits.len(), digits.chars().all(|c| c.is_ascii_hexdigit())),
-                (16, true)
+                (32, true)
             );
         }
         assert_ne!(tags[0], tags[1]);
