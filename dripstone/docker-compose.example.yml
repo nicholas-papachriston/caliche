@@ -98,6 +98,8 @@ services:
     ports:
       - "127.0.0.1:8081:8080"
 
+  # Applications connect as caliche_graph, a role that is not a superuser:
+  # AGE_URL=postgres://caliche_graph:age_app@127.0.0.1:5455/age
   age:
     profiles: ["graph"]
     image: apache/age:release_PG16_1.5.0
@@ -105,6 +107,10 @@ services:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
       POSTGRES_DB: age
+      AGE_APP_USER: caliche_graph
+      AGE_APP_PASSWORD: age_app
+    volumes:
+      - ./scripts/age-app-role.sh:/docker-entrypoint-initdb.d/10-age-app-role.sh:ro
     ports:
       - "127.0.0.1:5455:5432"
 

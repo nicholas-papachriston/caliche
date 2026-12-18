@@ -283,7 +283,7 @@ Dripstone stores and searches the vectors for the process.
 ## Graph backends
 
 ```bash
-AGE_URL=postgres://postgres:postgres@127.0.0.1:5455/age
+AGE_URL=postgres://caliche_graph:caliche_dev_age_app@127.0.0.1:5455/age
 NEO4J_URI=bolt://127.0.0.1:7687
 NEO4J_USER=neo4j
 NEO4J_PASSWORD=password
@@ -294,6 +294,22 @@ To start local graph services:
 ```bash
 docker compose up -d age neo4j
 ```
+
+`AGE_URL` names `caliche_graph`, a role that is not a superuser. The `age`
+service creates it when it creates a new data directory, with the password
+from `STACK_AGE_APP_PASSWORD` (default `caliche_dev_age_app`). The
+`postgres` superuser is for administration only; do not put it in `AGE_URL`.
+
+A data directory made before this role existed does not have it. Create it,
+and hand it each graph the application uses, with:
+
+```bash
+STACK_AGE_APP_PASSWORD=<password> docker compose up -d age
+docker compose exec age bash /docker-entrypoint-initdb.d/10-age-app-role.sh <graph>...
+```
+
+Then change `AGE_URL` to the `caliche_graph` role. The script is safe to run
+again.
 
 ## Gateway credentials
 

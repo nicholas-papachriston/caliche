@@ -297,12 +297,19 @@ services:
       retries: 5
     restart: unless-stopped
 
+  # Applications connect as caliche_graph, a role that is not a superuser:
+  # AGE_URL=postgres://caliche_graph:<STACK_AGE_APP_PASSWORD>@127.0.0.1:5455/age
+  # postgres stays for administration only.
   age:
     image: apache/age:release_PG16_1.5.0
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: ${STACK_POSTGRES_PASSWORD:-caliche_dev_pg}
       POSTGRES_DB: age
+      AGE_APP_USER: caliche_graph
+      AGE_APP_PASSWORD: ${STACK_AGE_APP_PASSWORD:-caliche_dev_age_app}
+    volumes:
+      - ./dripstone/scripts/age-app-role.sh:/docker-entrypoint-initdb.d/10-age-app-role.sh:ro
     ports:
       - "127.0.0.1:5455:5432"
     healthcheck:

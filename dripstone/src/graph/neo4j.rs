@@ -4,7 +4,7 @@ use crate::graph::query::{Record, json_to_graph_value};
 use crate::graph::{
     Edge, EdgeLabel, GraphBackend, GraphError, GraphSchema, GraphValue, Neighbor, Node, Path,
     PropertyDefinition, PropertyType, QueryCapabilities, QueryParams, QueryResult,
-    QueryableGraphBackend, VertexLabel,
+    QueryableGraphBackend, VertexLabel, checked_identifier,
 };
 use crate::simd;
 use async_trait::async_trait;
@@ -309,31 +309,16 @@ fn row_to_graph_value(row: &neo4rs::Row, key: &str) -> Result<GraphValue, GraphE
 #[async_trait]
 impl GraphBackend for Neo4jBackend {
     async fn add_node(&self, node: Node) -> Result<(), GraphError> {
-        let type_escaped = sanitize_label(&node.node_type);
+        let label = checked_identifier("node type", &node.node_type)?;
         let mut props = node.properties;
         props.insert("id".to_string(), serde_json::Value::String(node.id.clone()));
-        let q = build_create_node_query(&type_escaped, &props);
-        let mut query_builder = query(&q);
-        for (k, v) in &props {
-            match v {
-                serde_json::Value::String(s) => {
-                    query_builder = query_builder.param(k.as_str(), s.as_str());
-                }
-                serde_json::Value::Number(n) => {
-                    if let Some(i) = n.as_i64() {
-                        query_builder = query_builder.param(k.as_str(), i);
-                    } else if let Some(f) = n.as_f64() {
-                        query_builder = query_builder.param(k.as_str(), f);
-                    }
-                }
-                serde_json::Value::Bool(b) => {
-                    query_builder = query_builder.param(k.as_str(), *b);
-                }
-                _ => {}
-            }
-        }
+        let set = set_properties("n", &props)?;
+        let q = bind_properties(
+            query(&format!("CREATE (n:{label}) SET {set} RETURN n")),
+            &props,
+        );
         self.graph
-            .run(query_builder)
+            .run(q)
             .await
             .map_err(|e| GraphError::QueryError(e.to_string()))?;
         Ok(())
@@ -355,47 +340,20 @@ impl GraphBackend for Neo4jBackend {
     }
 
     async fn add_edge(&self, edge: Edge) -> Result<(), GraphError> {
-        let type_escaped = sanitize_label(&edge.edge_type);
-        let set_parts: Vec<String> = edge
-            .properties
-            .keys()
-            .map(|k| format!("r.{} = ${}", k, k))
-            .collect();
-        let q = if set_parts.is_empty() {
-            format!(
-                "MATCH (a {{id: $src}}), (b {{id: $tgt}}) CREATE (a)-[r:{}]->(b) RETURN r",
-                type_escaped
-            )
+        let edge_type = checked_identifier("edge type", &edge.edge_type)?;
+        let set = if edge.properties.is_empty() {
+            String::new()
         } else {
-            format!(
-                "MATCH (a {{id: $src}}), (b {{id: $tgt}}) CREATE (a)-[r:{}]->(b) SET {} RETURN r",
-                type_escaped,
-                set_parts.join(", ")
-            )
+            format!(" SET {}", set_properties("r", &edge.properties)?)
         };
-        let mut qb = query(&q)
-            .param("src", edge.source_id.as_str())
-            .param("tgt", edge.target_id.as_str());
-        for (k, v) in &edge.properties {
-            match v {
-                serde_json::Value::String(s) => {
-                    qb = qb.param(k.as_str(), s.as_str());
-                }
-                serde_json::Value::Number(n) => {
-                    if let Some(i) = n.as_i64() {
-                        qb = qb.param(k.as_str(), i);
-                    } else if let Some(f) = n.as_f64() {
-                        qb = qb.param(k.as_str(), f);
-                    }
-                }
-                serde_json::Value::Bool(b) => {
-                    qb = qb.param(k.as_str(), *b);
-                }
-                _ => {}
-            }
-        }
+        let cypher = format!(
+            "MATCH (a {{id: $from_id}}), (b {{id: $to_id}}) CREATE (a)-[r:{edge_type}]->(b){set} RETURN r"
+        );
+        let q = query(&cypher)
+            .param("from_id", edge.source_id.as_str())
+            .param("to_id", edge.target_id.as_str());
         self.graph
-            .run(qb)
+            .run(bind_properties(q, &edge.properties))
             .await
             .map_err(|e| GraphError::QueryError(e.to_string()))?;
         Ok(())
@@ -477,8 +435,8 @@ impl GraphBackend for Neo4jBackend {
     }
 
     async fn get_nodes_by_type(&self, node_type: &str) -> Result<Vec<Node>, GraphError> {
-        let type_escaped = sanitize_label(node_type);
-        let cypher = format!("MATCH (n:{}) RETURN n", type_escaped);
+        let label = checked_identifier("node type", node_type)?;
+        let cypher = format!("MATCH (n:{label}) RETURN n");
         let mut result = self
             .graph
             .execute(query(&cypher))
@@ -494,11 +452,8 @@ impl GraphBackend for Neo4jBackend {
     }
 
     async fn get_edges_by_type(&self, edge_type: &str) -> Result<Vec<Edge>, GraphError> {
-        let type_escaped = sanitize_label(edge_type);
-        let cypher = format!(
-            "MATCH (a)-[r:{}]->(b) RETURN r, a.id AS aid, b.id AS bid",
-            type_escaped
-        );
+        let edge_type = checked_identifier("edge type", edge_type)?;
+        let cypher = format!("MATCH (a)-[r:{edge_type}]->(b) RETURN r, a.id AS aid, b.id AS bid");
         let mut result = self
             .graph
             .execute(query(&cypher))
@@ -531,11 +486,8 @@ impl GraphBackend for Neo4jBackend {
         target_id: &str,
         edge_type: &str,
     ) -> Result<(), GraphError> {
-        let type_escaped = sanitize_label(edge_type);
-        let cypher = format!(
-            "MATCH (a {{id: $src}})-[r:{}]->(b {{id: $tgt}}) DELETE r",
-            type_escaped
-        );
+        let edge_type = checked_identifier("edge type", edge_type)?;
+        let cypher = format!("MATCH (a {{id: $src}})-[r:{edge_type}]->(b {{id: $tgt}}) DELETE r");
         self.graph
             .run(
                 query(&cypher)
@@ -582,16 +534,95 @@ impl GraphBackend for Neo4jBackend {
     }
 }
 
-fn sanitize_label(s: &str) -> String {
-    s.chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
-        .collect::<String>()
+/// `var.key = $p_key, ...` for each key of `props`, each checked.
+fn set_properties(
+    var: &str,
+    props: &HashMap<String, serde_json::Value>,
+) -> Result<String, GraphError> {
+    let mut parts = Vec::with_capacity(props.len());
+    for key in props.keys() {
+        let key = checked_identifier("property key", key)?;
+        parts.push(format!("{var}.{key} = $p_{key}"));
+    }
+    parts.sort();
+    Ok(parts.join(", "))
 }
 
-fn build_create_node_query(label: &str, props: &HashMap<String, serde_json::Value>) -> String {
-    let keys: Vec<String> = props.keys().cloned().collect();
-    let set_parts: Vec<String> = keys.iter().map(|k| format!("n.{} = ${}", k, k)).collect();
-    format!("CREATE (n:{}) SET {} RETURN n", label, set_parts.join(", "))
+/// `q` with each scalar of `props` bound as `p_<key>`.
+fn bind_properties(
+    mut q: neo4rs::Query,
+    props: &HashMap<String, serde_json::Value>,
+) -> neo4rs::Query {
+    for (key, value) in props {
+        let name = format!("p_{key}");
+        match value {
+            serde_json::Value::String(s) => q = q.param(&name, s.as_str()),
+            serde_json::Value::Number(n) => {
+                if let Some(i) = n.as_i64() {
+                    q = q.param(&name, i);
+                } else if let Some(f) = n.as_f64() {
+                    q = q.param(&name, f);
+                }
+            }
+            serde_json::Value::Bool(b) => q = q.param(&name, *b),
+            _ => {}
+        }
+    }
+    q
+}
+
+impl Neo4jBackend {
+    /// Runs `query_str` in an explicit transaction that is always rolled
+    /// back, so nothing it does is kept.
+    pub(crate) async fn run_rolled_back(
+        &self,
+        query_str: &str,
+        params: &QueryParams,
+    ) -> Result<QueryResult, GraphError> {
+        let columns = parse_return_columns(query_str);
+        let q = add_params_to_query(query(query_str), params)?;
+        let mut txn = self
+            .graph
+            .start_txn()
+            .await
+            .map_err(|e| GraphError::Connection(e.to_string()))?;
+        let start = Instant::now();
+        let rows = Self::read_rows(&mut txn, q, &columns).await;
+        txn.rollback()
+            .await
+            .map_err(|e| GraphError::QueryError(e.to_string()))?;
+        let records = rows?;
+        let execution_time_ms = start.elapsed().as_millis() as u64;
+        Ok(QueryResult {
+            columns,
+            records,
+            execution_time_ms: Some(execution_time_ms),
+            rows_affected: None,
+        })
+    }
+
+    /// Every row of `q`, run inside `txn`.
+    async fn read_rows(
+        txn: &mut neo4rs::Txn,
+        q: neo4rs::Query,
+        columns: &[String],
+    ) -> Result<Vec<Record>, GraphError> {
+        let mut stream = txn
+            .execute(q)
+            .await
+            .map_err(|e| GraphError::QueryError(e.to_string()))?;
+        let mut records = Vec::new();
+        while let Some(row) = stream
+            .next(txn.handle())
+            .await
+            .map_err(|e| GraphError::QueryError(e.to_string()))?
+        {
+            if let Ok(rec) = Self::row_to_record(&row, columns) {
+                records.push(rec);
+            }
+        }
+        Ok(records)
+    }
 }
 
 #[async_trait]
@@ -624,6 +655,17 @@ impl QueryableGraphBackend for Neo4jBackend {
             execution_time_ms: Some(execution_time_ms),
             rows_affected: None,
         })
+    }
+
+    /// Refuses write clauses, then runs the query in an explicit transaction
+    /// that is always rolled back, so nothing it does is kept.
+    async fn execute_read_query(
+        &self,
+        query_str: &str,
+        params: &QueryParams,
+    ) -> Result<QueryResult, GraphError> {
+        crate::graph::read_only::refuse_writes(query_str)?;
+        self.run_rolled_back(query_str, params).await
     }
 
     async fn get_schema(&self) -> Result<GraphSchema, GraphError> {
@@ -674,10 +716,12 @@ impl QueryableGraphBackend for Neo4jBackend {
         }
 
         for vl in &mut vertex_labels {
-            let cypher = format!(
-                "MATCH (n:{}) RETURN keys(n) AS k LIMIT 1",
-                sanitize_label(&vl.name)
-            );
+            // A stored label that is not a plain name cannot go into the
+            // query text; its properties stay unlisted.
+            let Ok(label) = checked_identifier("node type", &vl.name) else {
+                continue;
+            };
+            let cypher = format!("MATCH (n:{label}) RETURN keys(n) AS k LIMIT 1");
             if let Ok(mut res) = self.graph.execute(query(&cypher)).await {
                 if let Ok(Some(row)) = res.next().await {
                     if let Ok(keys) = row.get::<Vec<String>>("k") {
@@ -727,7 +771,7 @@ impl QueryableGraphBackend for Neo4jBackend {
             None => "MATCH (n) WHERE n.embedding IS NOT NULL RETURN n".to_string(),
             Some(t) => format!(
                 "MATCH (n:{}) WHERE n.embedding IS NOT NULL RETURN n",
-                sanitize_label(t)
+                checked_identifier("node type", t)?
             ),
         };
         let mut result = self
@@ -783,5 +827,41 @@ mod return_column_tests {
             parse_return_columns("MATCH (n {k:'İ'}) RETURN é, n.name AS naïve"),
             vec!["é".to_string(), "naïve".to_string()]
         );
+    }
+}
+
+#[cfg(test)]
+mod rollback_tests {
+    use super::{Neo4jBackend, Neo4jConfig};
+    use crate::graph::{GraphBackend, QueryParams};
+    use serde_json::json;
+
+    /// A write run through the rolled-back transaction leaves nothing behind.
+    #[tokio::test]
+    #[ignore = "requires NEO4J_URI and NEO4J_PASSWORD; run with --ignored"]
+    async fn rolled_back_run_keeps_nothing_a_write_did() {
+        let backend = Neo4jBackend::new(Neo4jConfig {
+            uri: std::env::var("NEO4J_URI").expect("set NEO4J_URI to run this test"),
+            username: std::env::var("NEO4J_USER").unwrap_or_else(|_| "neo4j".to_owned()),
+            password: std::env::var("NEO4J_PASSWORD").expect("set NEO4J_PASSWORD to run this test"),
+            ..Neo4jConfig::default()
+        })
+        .await
+        .expect("connect");
+        let id = format!(
+            "rollback-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        );
+        let mut params = QueryParams::new();
+        params.insert("id".to_owned(), json!(id));
+        let created = backend
+            .run_rolled_back("CREATE (n:Person {id: $id}) RETURN n.id AS id", &params)
+            .await
+            .expect("Neo4j runs CREATE in the transaction");
+        assert_eq!(created.records.len(), 1);
+        assert!(backend.get_node(&id).await.expect("get node").is_none());
     }
 }
