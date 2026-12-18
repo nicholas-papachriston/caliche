@@ -7,6 +7,7 @@ mod backend;
 mod graph_ops;
 mod parse;
 mod query;
+mod quoting;
 
 pub use backend::{AgeBackend, AgeConfig};
 

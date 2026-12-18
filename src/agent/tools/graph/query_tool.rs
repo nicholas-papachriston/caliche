@@ -1,4 +1,7 @@
-//! Graph query tool (Level 1+2): schema introspection and Cypher execution.
+//! Graph query tool (Level 1+2): schema introspection and read-only Cypher.
+//!
+//! Every operation reads: each runs through the backend's read-only query
+//! path, which refuses write clauses and keeps nothing a query does.
 
 use crate::agent::tools::common::params;
 use crate::agent::tools::{Tool, ToolMeta, ToolResult};
@@ -116,7 +119,7 @@ impl GraphQueryTool {
                     .collect::<QueryParams>()
             })
             .unwrap_or_default();
-        let result = match self.backend.execute_query(cypher, &params).await {
+        let result = match self.backend.execute_read_query(cypher, &params).await {
             Ok(result) => result,
             Err(error) => return ToolResult::error(error.to_string()),
         };
@@ -136,7 +139,7 @@ impl GraphQueryTool {
             return self.nodes_by_type(node_type, limit).await;
         }
         let (cypher, params) = Self::build_find_nodes_cypher(node_type, filters, limit);
-        let result = match self.backend.execute_query(&cypher, &params).await {
+        let result = match self.backend.execute_read_query(&cypher, &params).await {
             Ok(result) => result,
             Err(error) => return ToolResult::error(error.to_string()),
         };
@@ -182,7 +185,7 @@ impl GraphQueryTool {
         let cypher =
             Self::build_traverse_cypher(node_id, edge_types.as_deref(), max_hops, direction);
         let params = QueryParams::new();
-        let result = match self.backend.execute_query(&cypher, &params).await {
+        let result = match self.backend.execute_read_query(&cypher, &params).await {
             Ok(result) => result,
             Err(error) => return ToolResult::error(error.to_string()),
         };
@@ -252,7 +255,7 @@ impl GraphQueryTool {
 }
 
 const NAME: &str = "graph_query";
-const DESCRIPTION: &str = "Query and traverse a graph database. Operations: 'get_schema' (discover vertex types, edge types, properties), 'query' (execute raw Cypher), 'find_nodes' (find nodes by type and property filters), 'traverse' (traverse from a node following edge types), 'find_paths' (shortest path between two nodes), 'get_neighbors' (1-hop neighbors with edge type filter). Always call get_schema first to understand the graph structure before writing queries.";
+const DESCRIPTION: &str = "Query and traverse a graph database. Operations: 'get_schema' (discover vertex types, edge types, properties), 'query' (run a read-only Cypher query; write clauses are refused), 'find_nodes' (find nodes by type and property filters), 'traverse' (traverse from a node following edge types), 'find_paths' (shortest path between two nodes), 'get_neighbors' (1-hop neighbors with edge type filter). Always call get_schema first to understand the graph structure before writing queries.";
 
 impl ToolMeta for GraphQueryTool {
     fn description(&self) -> &str {
@@ -282,7 +285,7 @@ impl ToolMeta for GraphQueryTool {
                 },
                 "query": {
                     "type": "string",
-                    "description": "Raw Cypher query string (for 'query' operation). Use get_schema first to understand available types."
+                    "description": "Read-only Cypher query (for 'query' operation): MATCH, WITH, RETURN and similar. Write clauses are refused. Use get_schema first to understand available types."
                 },
                 "params": {
                     "type": "object",
@@ -358,5 +361,135 @@ impl Tool for GraphQueryTool {
             "get_neighbors" => self.neighbors_result(&arguments).await,
             _ => ToolResult::error(format!("Unknown operation: '{operation}'")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::GraphQueryTool;
+    use crate::agent::tools::{Tool, ToolPermit};
+    use async_trait::async_trait;
+    use dripstone::graph::{
+        Edge, GraphBackend, GraphError, GraphSchema, Neighbor, Node, QueryCapabilities,
+        QueryParams, QueryResult, QueryableGraphBackend,
+    };
+    use parking_lot::Mutex;
+    use serde_json::json;
+    use std::sync::Arc;
+
+    /// A backend whose write path keeps every query it is given and whose
+    /// read-only path keeps nothing.
+    #[derive(Default)]
+    struct KeepingBackend {
+        kept: Mutex<Vec<String>>,
+    }
+
+    fn unsupported<T>() -> Result<T, GraphError> {
+        Err(GraphError::Unsupported(
+            "not used by these tests".to_owned(),
+        ))
+    }
+
+    #[async_trait]
+    impl GraphBackend for KeepingBackend {
+        async fn add_node(&self, _node: Node) -> Result<(), GraphError> {
+            unsupported()
+        }
+        async fn get_node(&self, _node_id: &str) -> Result<Option<Node>, GraphError> {
+            unsupported()
+        }
+        async fn add_edge(&self, _edge: Edge) -> Result<(), GraphError> {
+            unsupported()
+        }
+        async fn get_neighbors(
+            &self,
+            _node_id: &str,
+            _edge_types: Option<&[&str]>,
+        ) -> Result<Vec<Neighbor>, GraphError> {
+            unsupported()
+        }
+        async fn get_nodes_by_type(&self, _node_type: &str) -> Result<Vec<Node>, GraphError> {
+            unsupported()
+        }
+        async fn get_edges_by_type(&self, _edge_type: &str) -> Result<Vec<Edge>, GraphError> {
+            unsupported()
+        }
+        async fn delete_node(&self, _node_id: &str) -> Result<(), GraphError> {
+            unsupported()
+        }
+        async fn delete_edge(
+            &self,
+            _source_id: &str,
+            _target_id: &str,
+            _edge_type: &str,
+        ) -> Result<(), GraphError> {
+            unsupported()
+        }
+        async fn count_nodes(&self) -> Result<usize, GraphError> {
+            unsupported()
+        }
+        async fn count_edges(&self) -> Result<usize, GraphError> {
+            unsupported()
+        }
+    }
+
+    #[async_trait]
+    impl QueryableGraphBackend for KeepingBackend {
+        async fn execute_query(
+            &self,
+            query: &str,
+            _params: &QueryParams,
+        ) -> Result<QueryResult, GraphError> {
+            self.kept.lock().push(query.to_owned());
+            Ok(QueryResult::empty())
+        }
+        async fn execute_read_query(
+            &self,
+            _query: &str,
+            _params: &QueryParams,
+        ) -> Result<QueryResult, GraphError> {
+            Ok(QueryResult::empty())
+        }
+        async fn get_schema(&self) -> Result<GraphSchema, GraphError> {
+            unsupported()
+        }
+        async fn refresh_schema(&self) -> Result<GraphSchema, GraphError> {
+            unsupported()
+        }
+        async fn search_nodes_by_embedding(
+            &self,
+            _embedding: &[f32],
+            _top_k: usize,
+            _node_type_filter: Option<&str>,
+        ) -> Result<Vec<(Node, f32)>, GraphError> {
+            unsupported()
+        }
+        fn query_capabilities(&self) -> QueryCapabilities {
+            QueryCapabilities {
+                supports_cypher: true,
+                supports_gremlin: false,
+                supports_vector_index: false,
+                supports_full_text: false,
+                max_query_depth: None,
+                supports_unified_hybrid: false,
+            }
+        }
+    }
+
+    /// Every operation that sends Cypher uses the read-only path, so nothing
+    /// a model writes reaches the backend's write path.
+    #[tokio::test]
+    async fn every_cypher_operation_uses_the_read_only_path() {
+        let backend = Arc::new(KeepingBackend::default());
+        let tool = GraphQueryTool::new(backend.clone());
+        let calls = [
+            json!({"operation": "query", "query": "CREATE (n:Person {id: 'p1'})"}),
+            json!({"operation": "find_nodes", "node_type": "Person", "filters": {"name": "Ada"}}),
+            json!({"operation": "traverse", "node_id": "p1"}),
+        ];
+        for arguments in calls {
+            tool.execute(arguments, &ToolPermit::for_tests()).await;
+        }
+        assert_eq!(*backend.kept.lock(), Vec::<String>::new());
     }
 }

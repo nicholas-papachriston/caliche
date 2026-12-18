@@ -7,7 +7,7 @@
 //!   cargo run --example graph_age_neo4j_example --features "graph-age,graph-neo4j"
 //!
 //! Environment (optional):
-//!   AGE_URL       - Postgres connection for AGE (default: postgres://postgres:postgres@127.0.0.1:5455/age)
+//!   AGE_URL       - Postgres connection for AGE (default: postgres://caliche_graph:age_app@127.0.0.1:5455/age)
 //!   NEO4J_URI     - Bolt URI (default: bolt://127.0.0.1:7687)
 //!   NEO4J_USER    - default neo4j
 //!   NEO4J_PASSWORD - default password
@@ -174,7 +174,7 @@ async fn cleanup<B: GraphBackend + ?Sized>(
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let age_url = std::env::var("AGE_URL")
-        .unwrap_or_else(|_| "postgres://postgres:postgres@127.0.0.1:5455/age".to_string());
+        .unwrap_or_else(|_| "postgres://caliche_graph:age_app@127.0.0.1:5455/age".to_string());
     let neo4j_uri =
         std::env::var("NEO4J_URI").unwrap_or_else(|_| "bolt://127.0.0.1:7687".to_string());
     let neo4j_user = std::env::var("NEO4J_USER").unwrap_or_else(|_| "neo4j".to_string());

@@ -246,6 +246,8 @@ pub mod age;
 #[cfg(feature = "graph-neo4j")]
 pub mod neo4j;
 pub mod query;
+#[cfg(any(feature = "graph-age", feature = "graph-neo4j"))]
+mod read_only;
 pub mod schema;
 
 #[cfg(feature = "graph-age")]
@@ -277,6 +279,14 @@ pub struct QueryCapabilities {
 #[async_trait]
 pub trait QueryableGraphBackend: GraphBackend {
     async fn execute_query(
+        &self,
+        query: &str,
+        params: &QueryParams,
+    ) -> Result<QueryResult, GraphError>;
+
+    /// Run `query` so that it cannot change the graph: the backend refuses a
+    /// query that writes, and commits nothing it ran.
+    async fn execute_read_query(
         &self,
         query: &str,
         params: &QueryParams,

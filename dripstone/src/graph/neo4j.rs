@@ -594,6 +594,60 @@ fn build_create_node_query(label: &str, props: &HashMap<String, serde_json::Valu
     format!("CREATE (n:{}) SET {} RETURN n", label, set_parts.join(", "))
 }
 
+impl Neo4jBackend {
+    /// Runs `query_str` in an explicit transaction that is always rolled
+    /// back, so nothing it does is kept.
+    pub(crate) async fn run_rolled_back(
+        &self,
+        query_str: &str,
+        params: &QueryParams,
+    ) -> Result<QueryResult, GraphError> {
+        let columns = parse_return_columns(query_str);
+        let q = add_params_to_query(query(query_str), params)?;
+        let mut txn = self
+            .graph
+            .start_txn()
+            .await
+            .map_err(|e| GraphError::Connection(e.to_string()))?;
+        let start = Instant::now();
+        let rows = Self::read_rows(&mut txn, q, &columns).await;
+        txn.rollback()
+            .await
+            .map_err(|e| GraphError::QueryError(e.to_string()))?;
+        let records = rows?;
+        let execution_time_ms = start.elapsed().as_millis() as u64;
+        Ok(QueryResult {
+            columns,
+            records,
+            execution_time_ms: Some(execution_time_ms),
+            rows_affected: None,
+        })
+    }
+
+    /// Every row of `q`, run inside `txn`.
+    async fn read_rows(
+        txn: &mut neo4rs::Txn,
+        q: neo4rs::Query,
+        columns: &[String],
+    ) -> Result<Vec<Record>, GraphError> {
+        let mut stream = txn
+            .execute(q)
+            .await
+            .map_err(|e| GraphError::QueryError(e.to_string()))?;
+        let mut records = Vec::new();
+        while let Some(row) = stream
+            .next(txn.handle())
+            .await
+            .map_err(|e| GraphError::QueryError(e.to_string()))?
+        {
+            if let Ok(rec) = Self::row_to_record(&row, columns) {
+                records.push(rec);
+            }
+        }
+        Ok(records)
+    }
+}
+
 #[async_trait]
 impl QueryableGraphBackend for Neo4jBackend {
     async fn execute_query(
@@ -624,6 +678,17 @@ impl QueryableGraphBackend for Neo4jBackend {
             execution_time_ms: Some(execution_time_ms),
             rows_affected: None,
         })
+    }
+
+    /// Refuses write clauses, then runs the query in an explicit transaction
+    /// that is always rolled back, so nothing it does is kept.
+    async fn execute_read_query(
+        &self,
+        query_str: &str,
+        params: &QueryParams,
+    ) -> Result<QueryResult, GraphError> {
+        crate::graph::read_only::refuse_writes(query_str)?;
+        self.run_rolled_back(query_str, params).await
     }
 
     async fn get_schema(&self) -> Result<GraphSchema, GraphError> {
@@ -783,5 +848,41 @@ mod return_column_tests {
             parse_return_columns("MATCH (n {k:'İ'}) RETURN é, n.name AS naïve"),
             vec!["é".to_string(), "naïve".to_string()]
         );
+    }
+}
+
+#[cfg(test)]
+mod rollback_tests {
+    use super::{Neo4jBackend, Neo4jConfig};
+    use crate::graph::{GraphBackend, QueryParams};
+    use serde_json::json;
+
+    /// A write run through the rolled-back transaction leaves nothing behind.
+    #[tokio::test]
+    #[ignore = "requires NEO4J_URI and NEO4J_PASSWORD; run with --ignored"]
+    async fn rolled_back_run_keeps_nothing_a_write_did() {
+        let backend = Neo4jBackend::new(Neo4jConfig {
+            uri: std::env::var("NEO4J_URI").expect("set NEO4J_URI to run this test"),
+            username: std::env::var("NEO4J_USER").unwrap_or_else(|_| "neo4j".to_owned()),
+            password: std::env::var("NEO4J_PASSWORD").expect("set NEO4J_PASSWORD to run this test"),
+            ..Neo4jConfig::default()
+        })
+        .await
+        .expect("connect");
+        let id = format!(
+            "rollback-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        );
+        let mut params = QueryParams::new();
+        params.insert("id".to_owned(), json!(id));
+        let created = backend
+            .run_rolled_back("CREATE (n:Person {id: $id}) RETURN n.id AS id", &params)
+            .await
+            .expect("Neo4j runs CREATE in the transaction");
+        assert_eq!(created.records.len(), 1);
+        assert!(backend.get_node(&id).await.expect("get node").is_none());
     }
 }
