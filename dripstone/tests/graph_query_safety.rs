@@ -184,10 +184,6 @@ async fn neo4j_read_query_refuses_writes_and_keeps_the_graph() {
 /// the call and no lock is held afterwards.
 #[tokio::test]
 #[ignore = "requires AGE_URL; run with --ignored"]
-#[expect(
-    clippy::expect_used,
-    reason = "the ignored live tests need their services; a missing or failing one fails the run"
-)]
 async fn age_read_query_refuses_namespaced_functions() {
     let (backend, graph) = age_backend().await;
     let cypher = "RETURN pg_catalog.concat(pg_catalog.pg_advisory_lock(4242::pg_bigint))";
