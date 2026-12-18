@@ -177,16 +177,18 @@ async fn age_keeps_dollar_quote_sequences_unchanged() {
     assert_eq!(node.properties.get("text"), Some(&json!(text)));
     let params = QueryParams::new();
     let cypher = format!("RETURN '{text}'");
-    for result in [
+    let returned: Vec<Result<String, String>> = [
         backend.execute_read_query(&cypher, &params).await,
         backend.execute_query(&cypher, &params).await,
-    ] {
-        let result = result.expect("query runs");
-        match first_cell(&result) {
-            Some(GraphValue::String(value)) => assert_eq!(value, text),
-            other => panic!("expected the string back, got {other:?}"),
-        }
-    }
+    ]
+    .into_iter()
+    .map(|result| match result {
+        Ok(result) => Ok(format!("{:?}", first_cell(&result))),
+        Err(error) => Err(error.to_string()),
+    })
+    .collect();
+    let expected = format!("{:?}", Some(&GraphValue::String(text.to_owned())));
+    assert_eq!(returned, vec![Ok(expected.clone()), Ok(expected)]);
     drop_age_graph(&graph).await;
 }
 
@@ -274,12 +276,9 @@ async fn check_typed_paths(backend: &dyn QueryableGraphBackend, prefix: &str) {
     let stored = backend
         .get_node(&id)
         .await
-        .expect("get node")
-        .expect("stored under its literal id");
-    assert_eq!(
-        (stored.id.as_str(), stored.properties.get("note")),
-        (id.as_str(), Some(&json!(value)))
-    );
+        .map(|node| node.map(|node| (node.id, node.properties.get("note").cloned())))
+        .map_err(|e| e.to_string());
+    assert_eq!(stored, Ok(Some((id.clone(), Some(json!(value))))));
     // An id that would match every node if it were text matches none.
     backend
         .delete_node("x' OR true //")
