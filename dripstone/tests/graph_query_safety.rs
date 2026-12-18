@@ -15,6 +15,10 @@ use dripstone::graph::{
 };
 use serde_json::json;
 
+#[expect(
+    clippy::expect_used,
+    reason = "the ignored live tests need their services; a missing or failing one fails the run"
+)]
 fn run_id() -> String {
     format!(
         "{}",
@@ -25,10 +29,18 @@ fn run_id() -> String {
     )
 }
 
+#[expect(
+    clippy::panic,
+    reason = "the ignored live tests need their services; a missing or failing one fails the run"
+)]
 fn required_env(name: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| panic!("set {name} to run this test"))
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "the ignored live tests need their services; a missing or failing one fails the run"
+)]
 async fn age_backend() -> (AgeBackend, String) {
     let graph_name = format!("query_safety_{}", run_id());
     let config = AgeConfig {
@@ -42,6 +54,10 @@ async fn age_backend() -> (AgeBackend, String) {
 }
 
 /// Drops the graph a test made, so runs leave nothing behind.
+#[expect(
+    clippy::expect_used,
+    reason = "the ignored live tests need their services; a missing or failing one fails the run"
+)]
 async fn drop_age_graph(graph: &str) {
     let pool = sqlx::PgPool::connect(&required_env("AGE_URL"))
         .await
@@ -53,6 +69,10 @@ async fn drop_age_graph(graph: &str) {
         .expect("drop test graph");
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "the ignored live tests need their services; a missing or failing one fails the run"
+)]
 async fn neo4j_backend() -> Neo4jBackend {
     Neo4jBackend::new(Neo4jConfig {
         uri: required_env("NEO4J_URI"),
@@ -86,6 +106,10 @@ fn first_cell(result: &QueryResult) -> Option<&GraphValue> {
 
 /// Write clauses sent to the read-only path are refused and the graph keeps
 /// its one node, unchanged.
+#[expect(
+    clippy::expect_used,
+    reason = "the ignored live tests need their services; a missing or failing one fails the run"
+)]
 async fn check_writes_refused(backend: &dyn QueryableGraphBackend, id: &str) {
     backend
         .add_node(
@@ -219,6 +243,10 @@ fn invalid_name(kind: &str, name: &str) -> String {
 
 /// Names that are not plain identifiers are refused on the typed paths, and
 /// ids and values that look like Cypher are stored and matched literally.
+#[expect(
+    clippy::expect_used,
+    reason = "the ignored live tests need their services; a missing or failing one fails the run"
+)]
 async fn check_typed_paths(backend: &dyn QueryableGraphBackend, prefix: &str) {
     let id = format!("{prefix}a'}}) DETACH DELETE (n) //");
     let value = "x' + 'y \" $$ $word$ \\' `z`";

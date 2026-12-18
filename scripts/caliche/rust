@@ -624,7 +624,7 @@ EOF
     step "Running Clippy on dripstone"
     (
       cd "$DRIPSTONE_DIR"
-      cargo clippy --features memory-backend,mmap-backend,sqlite-backend,s3-backend,coldforge-backend,hnsw \
+      cargo clippy --features memory-backend,mmap-backend,sqlite-backend,s3-backend,coldforge-backend,hnsw,graph-age,graph-neo4j \
         --lib --tests -- -D warnings
     )
     step "Checking dripstone default dependencies"
