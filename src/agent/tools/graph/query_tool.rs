@@ -523,7 +523,7 @@ mod tests {
                     "Invalid operation: node type \"Person) DETACH DELETE (n\" {rule}"
                 )),
                 Err(format!(
-                    "Invalid operation: filter key \"x}) DELETE (n\" {rule}"
+                    "Invalid operation: filter key \"x}}) DELETE (n\" {rule}"
                 )),
                 Err(format!(
                     "Invalid operation: edge type \"A]-() DELETE (s) //\" {rule}"
