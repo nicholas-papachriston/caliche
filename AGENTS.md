@@ -161,7 +161,7 @@ bun run develop     # debug native binding, TypeScript build, import smoke test
 
 ### Rust
 
-- **Edition and toolchain:** Rust 2024 edition, minimum supported Rust version 1.92 (`rust-toolchain.toml`).
+- **Edition and toolchain:** Rust 2024 edition, minimum supported Rust version 1.100 (`rust-toolchain.toml`).
 - **Error handling:** never use `unwrap()` or `panic!()` in production code. Use `anyhow::Result<T>` or `thiserror` enums, propagate errors with `?`, and add context with `.context()`.
 - **Strings:** use `beef::lean::Cow` for performance-critical strings where the surrounding code already does.
 - **Async:** use the Tokio runtime, `#[tokio::main]` for binaries, and `async-trait` for async traits.
