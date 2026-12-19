@@ -288,6 +288,19 @@ Weaviate (`127.0.0.1:8081`, container port 8080).
 `milvus` adds Milvus gRPC and REST v2 (`127.0.0.1:19530`) and metrics
 `GET /healthz` (`127.0.0.1:9091`). `GET /healthz` on `:19530` is 404.
 
+Milvus supports moving to 2.6 only from 2.5.16 or later. If the `milvus-etcd`
+and `milvus-data` volumes hold data from an older 2.5 release (the earlier pin
+was `v2.5.10`), run `v2.5.27` on them once, wait until Milvus is healthy, and
+then start the pinned image:
+
+```bash
+printf 'services:\n  milvus:\n    image: milvusdb/milvus:v2.5.27\n' | docker compose -f docker-compose.example.yml -f - --profile milvus up -d --wait milvus
+docker compose -f docker-compose.example.yml --profile milvus up -d --wait milvus
+```
+
+`MQ_TYPE: rocksmq` keeps the message queue that 2.5 standalone uses, because
+Milvus does not support changing it during an upgrade.
+
 `scripts/check-default-deps.sh` reads this crate's dependency tree with
 `--no-default-features` and with the default features, prints each dependency
 count, and fails if a remote backend, ONNX/model, or HTTP crate appears.

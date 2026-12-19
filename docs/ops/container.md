@@ -22,3 +22,12 @@ The image sets `CALICHE_CONFIG_DIR=/app/data`, a directory owned by the unprivil
 Setting `CALICHE_ALLOW_INSECURE_PRODUCTION=1` starts the image without these authentication settings. Use it only for a local test.
 
 `docker-compose.yml` publishes the ports of its development services on `127.0.0.1` only. The development passwords for those services are in `.env.example`, under the `STACK_*` variables. Prometheus reads its basic auth user from `deploy/prometheus-web.yml`, which is not committed: write it with `./caliche stack prometheus-web` before `docker compose up prometheus`. That command needs `htpasswd`.
+
+Milvus supports moving to 2.6 only from 2.5.16 or later. If the Milvus volumes of a stack hold data from an older 2.5 release (the earlier pins were `v2.5.0` here and `v2.5.10` in `dripstone/docker-compose.example.yml`), run `v2.5.27` on them once, wait until Milvus is healthy, and then start the pinned image:
+
+```bash
+printf 'services:\n  milvus:\n    image: milvusdb/milvus:v2.5.27\n' | docker compose -f docker-compose.yml -f - up -d --wait milvus
+docker compose up -d --wait milvus
+```
+
+Both compose files set `MQ_TYPE: rocksmq`, the message queue that 2.5 standalone uses, because Milvus does not support changing the queue during an upgrade. A new stack with empty volumes can start the pinned image directly.

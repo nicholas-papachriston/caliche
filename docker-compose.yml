@@ -443,6 +443,9 @@ services:
     restart: unless-stopped
 
   milvus:
+    # Milvus supports moving to 2.6 only from 2.5.16 or later. A stack whose
+    # volumes hold data from an older 2.5 release must run
+    # milvusdb/milvus:v2.5.27 once first; see docs/ops/container.md.
     image: milvusdb/milvus:v2.6.28
     command: ["milvus", "run", "standalone"]
     security_opt:
@@ -450,6 +453,9 @@ services:
     environment:
       ETCD_ENDPOINTS: milvus-etcd:2379
       MINIO_ADDRESS: milvus-minio:9000
+      # Keep the message queue that 2.5 standalone uses. Milvus does not
+      # support changing it during an upgrade.
+      MQ_TYPE: rocksmq
     volumes:
       - milvus-data:/var/lib/milvus
     ports:
