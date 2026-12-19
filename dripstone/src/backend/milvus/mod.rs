@@ -333,25 +333,31 @@ impl MilvusEmbeddingBackend {
         Ok(collection)
     }
 
+    /// Wait until `collection` is loaded, asking Milvus to load it when it
+    /// is not. Creating a collection with its index is not atomic, so a
+    /// concurrent writer can see the collection before its index exists and
+    /// have its load request refused; such a refusal is retried until
+    /// [`LOAD_TIMEOUT`].
     async fn wait_loaded(&self, collection: &str) -> Result<(), DripstoneError> {
         let payload = json!({ "collectionName": collection });
         let deadline = tokio::time::Instant::now() + LOAD_TIMEOUT;
-        let mut requested = false;
+        let mut last_error = None;
         loop {
             let data = self.call(op::COLLECTIONS_GET_LOAD_STATE, &payload).await?;
             let state = data.get("loadState").and_then(Value::as_str).unwrap_or("");
             if state == LOADED_STATE {
                 return Ok(());
             }
-            if state == "LoadStateNotLoad" && !requested {
-                self.call(op::COLLECTIONS_LOAD, &payload).await?;
-                requested = true;
+            if state == "LoadStateNotLoad" {
+                last_error = self.call(op::COLLECTIONS_LOAD, &payload).await.err();
             }
             if tokio::time::Instant::now() >= deadline {
-                return Err(DripstoneError::storage(format!(
-                    "milvus collection {collection} did not load within {}s (state {state})",
-                    LOAD_TIMEOUT.as_secs()
-                )));
+                return Err(last_error.unwrap_or_else(|| {
+                    DripstoneError::storage(format!(
+                        "milvus collection {collection} did not load within {}s (state {state})",
+                        LOAD_TIMEOUT.as_secs()
+                    ))
+                }));
             }
             tokio::time::sleep(LOAD_POLL).await;
         }
