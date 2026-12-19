@@ -298,24 +298,20 @@ impl Backend for MemoryBackend {
         let scores = prepared.score_dense_batch(&candidate_vectors)?;
 
         let mut results = Vec::with_capacity(candidate_chunks.len());
-        for (chunk, score) in candidate_chunks.into_iter().zip(scores) {
-            results.push(SearchResult::new(chunk.as_ref().clone(), score, 0));
+        for (chunk, raw) in candidate_chunks.into_iter().zip(scores) {
+            results.push(SearchResult::new(
+                chunk.as_ref().clone(),
+                query.metric.score(raw),
+                0,
+            ));
         }
 
-        // Sort by score
-        if query.metric.higher_is_better() {
-            results.sort_by(|a, b| {
-                b.score
-                    .partial_cmp(&a.score)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            });
-        } else {
-            results.sort_by(|a, b| {
-                a.score
-                    .partial_cmp(&b.score)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            });
-        }
+        // Contract scores are higher-is-better for every metric.
+        results.sort_by(|a, b| {
+            b.score
+                .partial_cmp(&a.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
 
         let keep = if query.query_multi_vectors.is_some() {
             crate::search::overfetch_limit(query)

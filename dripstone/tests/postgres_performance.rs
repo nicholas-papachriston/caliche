@@ -154,6 +154,8 @@ async fn run_performance_suite(url: &str) -> Result<(), DripstoneError> {
     );
 
     let radius_distance = env_max_distance();
+    // Scores are 1 / (1 + d), so d <= radius exactly when score >= min_score.
+    let min_score = Metric::Euclidean.score(radius_distance);
     let radius_start = Instant::now();
     let query_euclidean = SearchQuery::new(query_vec)
         .metric(Metric::Euclidean)
@@ -163,7 +165,7 @@ async fn run_performance_suite(url: &str) -> Result<(), DripstoneError> {
         .search(&query_euclidean)
         .await?
         .into_iter()
-        .filter(|r| r.score <= radius_distance + f32::EPSILON)
+        .filter(|r| r.score >= min_score - f32::EPSILON)
         .collect();
     let radius_span = radius_start.elapsed();
     outputln!(
@@ -175,7 +177,7 @@ async fn run_performance_suite(url: &str) -> Result<(), DripstoneError> {
     assert!(
         euclidean
             .iter()
-            .all(|entry| entry.score <= radius_distance + f32::EPSILON),
+            .all(|entry| entry.score >= min_score - f32::EPSILON),
         "Euclidean radius search exceeded distance budget"
     );
 

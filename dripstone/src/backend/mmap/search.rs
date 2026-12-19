@@ -22,8 +22,8 @@ struct ArchivedSearchCandidateV2<'a> {
 #[derive(Debug)]
 struct HeapCandidate<T> {
     candidate: T,
+    /// Contract score (higher is better).
     score: f32,
-    higher_is_better: bool,
     ordinal: usize,
 }
 
@@ -43,13 +43,11 @@ impl<T> PartialOrd for HeapCandidate<T> {
 
 impl<T> Ord for HeapCandidate<T> {
     fn cmp(&self, other: &Self) -> CmpOrdering {
-        let score_cmp = if self.higher_is_better {
-            other.score.total_cmp(&self.score)
-        } else {
-            self.score.total_cmp(&other.score)
-        };
-
-        score_cmp.then_with(|| self.ordinal.cmp(&other.ordinal))
+        // The heap top is the worst kept candidate: the lowest score.
+        other
+            .score
+            .total_cmp(&self.score)
+            .then_with(|| self.ordinal.cmp(&other.ordinal))
     }
 }
 
@@ -119,7 +117,6 @@ impl MmapBackend {
     ) -> Result<Vec<SearchResult>, DripstoneError> {
         let row_meta_table = Self::rkyv_row_meta_v1_unchecked(mmap, header);
         let scorer = query.metric.prepare(query.query())?;
-        let higher_is_better = query.metric.higher_is_better();
         let mut heap: BinaryHeap<HeapCandidate<ArchivedSearchCandidateV2<'_>>> =
             BinaryHeap::with_capacity(query.limit);
         let mut ordinal = 0usize;
@@ -141,7 +138,8 @@ impl MmapBackend {
             };
 
             let candidate_bytes = Self::vector_bytes_v2(mmap, header, row_index)?;
-            let score = Self::score_row_v2(&scorer, mmap, header, row_index, candidate_bytes)?;
+            let raw = Self::score_row_v2(&scorer, mmap, header, row_index, candidate_bytes)?;
+            let score = query.metric.score(raw);
             let candidate = ArchivedSearchCandidateV2 {
                 row: row_meta,
                 row_index,
@@ -151,7 +149,6 @@ impl MmapBackend {
             let heap_entry = HeapCandidate {
                 candidate,
                 score,
-                higher_is_better,
                 ordinal,
             };
             ordinal = ordinal.saturating_add(1);
@@ -161,13 +158,7 @@ impl MmapBackend {
                 continue;
             }
 
-            let should_replace = heap.peek().is_some_and(|worst| {
-                if higher_is_better {
-                    score > worst.score
-                } else {
-                    score < worst.score
-                }
-            });
+            let should_replace = heap.peek().is_some_and(|worst| score > worst.score);
             if should_replace {
                 let _ = heap.pop();
                 heap.push(heap_entry);
@@ -205,7 +196,6 @@ impl MmapBackend {
     ) -> Result<Vec<SearchResult>, DripstoneError> {
         let row_meta_table = Self::rkyv_row_meta_v2_unchecked(mmap, header);
         let scorer = query.metric.prepare(query.query())?;
-        let higher_is_better = query.metric.higher_is_better();
         let mut heap: BinaryHeap<HeapCandidate<ArchivedSearchCandidateV2<'_>>> =
             BinaryHeap::with_capacity(query.limit);
         let mut ordinal = 0usize;
@@ -227,7 +217,8 @@ impl MmapBackend {
             };
 
             let candidate_bytes = Self::vector_bytes_v3(mmap, header, row_index)?;
-            let score = Self::score_row_v3(&scorer, mmap, header, row_index, candidate_bytes)?;
+            let raw = Self::score_row_v3(&scorer, mmap, header, row_index, candidate_bytes)?;
+            let score = query.metric.score(raw);
             let candidate = ArchivedSearchCandidateV2 {
                 row: row_meta,
                 row_index,
@@ -237,7 +228,6 @@ impl MmapBackend {
             let heap_entry = HeapCandidate {
                 candidate,
                 score,
-                higher_is_better,
                 ordinal,
             };
             ordinal = ordinal.saturating_add(1);
@@ -247,13 +237,7 @@ impl MmapBackend {
                 continue;
             }
 
-            let should_replace = heap.peek().is_some_and(|worst| {
-                if higher_is_better {
-                    score > worst.score
-                } else {
-                    score < worst.score
-                }
-            });
+            let should_replace = heap.peek().is_some_and(|worst| score > worst.score);
             if should_replace {
                 let _ = heap.pop();
                 heap.push(heap_entry);

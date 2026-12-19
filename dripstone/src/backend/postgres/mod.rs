@@ -503,7 +503,9 @@ impl Backend for PostgresBackend {
                 continue;
             }
 
-            let score = query.metric.compute(&query.vector, &chunk.vector)?;
+            let score = query
+                .metric
+                .score(query.metric.compute(&query.vector, &chunk.vector)?);
             results.push(SearchResult::new(chunk, score, results.len()));
 
             if results.len() >= query.limit {
@@ -511,19 +513,11 @@ impl Backend for PostgresBackend {
             }
         }
 
-        if query.metric.higher_is_better() {
-            results.sort_by(|a, b| {
-                b.score
-                    .partial_cmp(&a.score)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            });
-        } else {
-            results.sort_by(|a, b| {
-                a.score
-                    .partial_cmp(&b.score)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            });
-        }
+        results.sort_by(|a, b| {
+            b.score
+                .partial_cmp(&a.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
 
         for (i, result) in results.iter_mut().enumerate() {
             result.rank = i;

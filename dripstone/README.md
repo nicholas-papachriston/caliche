@@ -183,6 +183,12 @@ async fn main() -> Result<(), dripstone::DripstoneError> {
 
 See [backends](docs/backends.md) and [indexing](docs/indexing.md) for usage details.
 
+## Search scores
+
+`SearchResult::score` is always higher-is-better, and results come back in descending score order. For `Metric::Cosine` the score is the cosine similarity, in [-1, 1]. For `Metric::DotProduct` it is the raw dot product. For `Metric::Euclidean` and `Metric::Manhattan` it is `1 / (1 + d)` of the plain distance `d`, so an exact match scores 1.0. `Metric::score` applies this mapping to a raw value from `Metric::compute`.
+
+This is a breaking change for Euclidean and Manhattan search on memory, mmap, sqlite, postgres, redis, `IndexedBackend` (HNSW and SPFresh), sharded, tiered, ColdForge, and `SearchPipeline`. Those searches used to return the raw distance (lower is better) and now return `1 / (1 + d)` (higher is better). To keep a distance radius `r`, keep results with `score >= Metric::Euclidean.score(r)` (or the Manhattan equivalent). The index layer (`VectorIndex`, `SimilarityResult`) returns raw metric values, best first. HNSW already did; SPFresh used to return `1 / (1 + d)` for Euclidean and Manhattan and now returns the raw distance, in ascending order, so direct SPFresh index callers are affected too. `SearchOptions::with_max_distance` still takes a distance.
+
 ## Distributed reads and durability
 
 ColdForge search runs against an in-process SPFresh index. `upsert` is not a durability barrier: the WAL buffer reaches object storage on `flush`, on a full batch (`wal_max_batch_size`), or after `wal_batch_interval_ms` (default 1000). A failed flush keeps the buffer and returns the error. `WalCompactor::compact` deletes older segments only when a membership snapshot is a fixed point of the log and every live envelope in the dropped prefix matches a chunk-id body. `ColdForgeBackend::compact_wal` saves that snapshot first. Direct `compact` without a snapshot still refuses and deletes nothing. Split and merge move chunk ids between clusters; body keys stay `{prefix}bodies/{namespace}/{chunk_id}`.

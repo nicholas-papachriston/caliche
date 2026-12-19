@@ -67,17 +67,12 @@ impl Backend for TestBackend {
     async fn search(&self, query: &SearchQuery) -> Result<Vec<SearchResult>, DripstoneError> {
         let mut results = Vec::new();
         for chunk in self.filtered_chunks(query.namespace.as_deref()) {
-            let score = query.metric.compute(&query.vector, &chunk.vector)?;
-            results.push(SearchResult::new(chunk.clone(), score, 0));
+            let raw = query.metric.compute(&query.vector, &chunk.vector)?;
+            results.push(SearchResult::new(chunk.clone(), query.metric.score(raw), 0));
         }
 
-        results.sort_by(|a, b| {
-            if query.metric.higher_is_better() {
-                partial_cmp_f32(b.score, a.score).unwrap_or(Ordering::Equal)
-            } else {
-                partial_cmp_f32(a.score, b.score).unwrap_or(Ordering::Equal)
-            }
-        });
+        // Backend contract: scores are higher-is-better for every metric.
+        results.sort_by(|a, b| partial_cmp_f32(b.score, a.score).unwrap_or(Ordering::Equal));
 
         if results.len() > query.limit {
             results.truncate(query.limit);

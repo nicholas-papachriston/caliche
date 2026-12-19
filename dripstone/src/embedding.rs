@@ -288,11 +288,19 @@ impl SearchOptions {
         self
     }
 
+    /// Rejects results whose raw metric value is below `min_score`.
+    ///
+    /// Thresholds compare raw index-layer values (similarity for `Cosine` and
+    /// `Dot`, distance for the distance metrics), not the higher-is-better
+    /// `SearchResult::score`.
     pub const fn with_min_score(mut self, min_score: f32) -> Self {
         self.min_score = Some(min_score);
         self
     }
 
+    /// Rejects results whose raw metric value is above `max_distance`.
+    ///
+    /// For distance metrics this is a radius in the metric's own units.
     pub const fn with_max_distance(mut self, max_distance: f32) -> Self {
         self.max_distance = Some(max_distance);
         self

@@ -15,9 +15,15 @@ use crate::errors::DripstoneError;
 use crate::simd;
 
 /// Similarity metrics for vector comparison.
+///
+/// [`Metric::compute`] and [`Metric::prepare`] return the raw metric value:
+/// a similarity for `Cosine` and `DotProduct` (higher is better) and a
+/// distance for `Euclidean` and `Manhattan` (lower is better).
+/// [`Metric::score`] maps a raw value to the [`SearchResult::score`]
+/// contract, where higher is always better.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Metric {
-    /// Cosine similarity (default) - angle between vectors, [-1, 1] normalized to [0, 1]
+    /// Cosine similarity (default) - cosine of the angle between vectors, in [-1, 1]
     #[default]
     Cosine,
     /// Euclidean distance (L2) - straight-line distance between vectors
@@ -63,6 +69,21 @@ impl Metric {
     #[must_use]
     pub const fn higher_is_better(&self) -> bool {
         matches!(self, Self::Cosine | Self::DotProduct)
+    }
+
+    /// Maps a raw value from [`Metric::compute`] or [`Metric::prepare`] to a
+    /// [`SearchResult::score`], where higher is always better.
+    ///
+    /// Similarities (`Cosine`, `DotProduct`) pass through unchanged.
+    /// Distances (`Euclidean`, `Manhattan`) map to `1 / (1 + d)`, so an exact
+    /// match scores `1.0` and the score falls toward `0.0` as `d` grows.
+    #[must_use]
+    pub fn score(self, raw: f32) -> f32 {
+        if self.higher_is_better() {
+            raw
+        } else {
+            1.0 / (1.0 + raw)
+        }
     }
 
     const fn as_dense_metric(self) -> simd::DenseMetric {
@@ -396,7 +417,12 @@ impl Chunk {
 pub struct SearchResult {
     /// The matched chunk
     pub chunk: Chunk,
-    /// Similarity/relevance score (interpretation depends on metric)
+    /// Relevance score; higher is always better.
+    ///
+    /// For vector search this is [`Metric::score`] of the raw metric value:
+    /// the similarity itself for `Cosine` (in [-1, 1]) and `DotProduct`, and
+    /// `1 / (1 + d)` of the plain distance `d` for `Euclidean` and
+    /// `Manhattan`. Results are ordered by descending score.
     pub score: f32,
     /// Rank in the result set (0-indexed)
     pub rank: usize,
@@ -769,6 +795,25 @@ mod tests {
                 .abs()
                 < 1e-6
         );
+    }
+
+    #[test]
+    fn metric_score_maps_raw_values_to_higher_is_better() {
+        let cases = [
+            (Metric::Cosine, 0.6, 0.6),
+            (Metric::Cosine, -0.5, -0.5),
+            (Metric::DotProduct, 2.0, 2.0),
+            (Metric::Euclidean, 1.0, 0.5),
+            (Metric::Euclidean, 0.0, 1.0),
+            (Metric::Manhattan, 3.0, 0.25),
+        ];
+        for (metric, raw, expected) in cases {
+            let score = metric.score(raw);
+            assert!(
+                (score - expected).abs() < 1e-6,
+                "{metric:?}.score({raw}) = {score}, expected {expected}"
+            );
+        }
     }
 
     #[test]
