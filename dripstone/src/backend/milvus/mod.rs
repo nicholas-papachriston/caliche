@@ -7,6 +7,7 @@ use time::OffsetDateTime;
 use crate::backend::http::HttpClient;
 use crate::embedding::{DEFAULT_NAMESPACE, EmbeddingRecord};
 use crate::errors::DripstoneError;
+use crate::search::filter_to_milvus::escape_milvus_string;
 use crate::utils::numeric::checked_f64_to_f32;
 
 const DEFAULT_COLLECTION_PREFIX: &str = "dripstone_";
@@ -79,6 +80,101 @@ impl MilvusBackendOptions {
     }
 }
 
+/// Milvus REST v2 operations (`POST /v2/vectordb/<operation>`).
+mod op {
+    pub const COLLECTIONS_CREATE: &str = "collections/create";
+    pub const COLLECTIONS_DROP: &str = "collections/drop";
+    pub const COLLECTIONS_FLUSH: &str = "collections/flush";
+    pub const COLLECTIONS_GET_LOAD_STATE: &str = "collections/get_load_state";
+    pub const COLLECTIONS_HAS: &str = "collections/has";
+    pub const COLLECTIONS_LIST: &str = "collections/list";
+    pub const COLLECTIONS_LOAD: &str = "collections/load";
+    pub const ENTITIES_DELETE: &str = "entities/delete";
+    pub const ENTITIES_QUERY: &str = "entities/query";
+    pub const ENTITIES_SEARCH: &str = "entities/search";
+    pub const ENTITIES_UPSERT: &str = "entities/upsert";
+}
+
+/// The most rows one Milvus query returns (`limit` + `offset`).
+const MAX_QUERY_WINDOW: usize = 16_384;
+/// How long a new collection may take to load before writes fail.
+const LOAD_TIMEOUT: Duration = Duration::from_secs(120);
+const LOAD_POLL: Duration = Duration::from_millis(250);
+const LOADED_STATE: &str = "LoadStateLoaded";
+/// Reads see every write that returned before them.
+const STRONG: &str = "Strong";
+const RECORD_FIELDS: [&str; 5] = ["id", "vector", "metadata", CREATED_KEY, UPDATED_KEY];
+
+/// Map a namespace to the suffix of its collection name.
+///
+/// Milvus collection names allow only ASCII letters, digits and `_`. Letters
+/// and digits stay as they are, `_` becomes `__`, and every other byte becomes
+/// `_` and two lower-case hex digits, so distinct namespaces never share a
+/// collection and [`decode_namespace`] recovers the namespace.
+fn encode_namespace(namespace: &str) -> String {
+    let mut out = String::with_capacity(namespace.len());
+    for byte in namespace.bytes() {
+        match byte {
+            b'_' => out.push_str("__"),
+            b if b.is_ascii_alphanumeric() => out.push(char::from(b)),
+            b => out.push_str(&format!("_{b:02x}")),
+        }
+    }
+    out
+}
+
+/// Inverse of [`encode_namespace`]; `None` when `encoded` is not its output.
+fn decode_namespace(encoded: &str) -> Option<String> {
+    let bytes = encoded.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'_' if bytes.get(i + 1) == Some(&b'_') => {
+                out.push(b'_');
+                i += 2;
+            }
+            b'_' => {
+                let hex = encoded.get(i + 1..i + 3)?;
+                let byte = u8::from_str_radix(hex, 16).ok()?;
+                if byte == b'_' || byte.is_ascii_alphanumeric() || hex.to_ascii_lowercase() != hex {
+                    return None;
+                }
+                out.push(byte);
+                i += 3;
+            }
+            b if b.is_ascii_alphanumeric() => {
+                out.push(b);
+                i += 1;
+            }
+            _ => return None,
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn validate_prefix(prefix: &str) -> Result<(), DripstoneError> {
+    let starts_ok = prefix
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
+    if starts_ok
+        && prefix
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return Ok(());
+    }
+    Err(DripstoneError::Misconfiguration(format!(
+        "milvus collection prefix {prefix:?} must start with a letter or '_' and hold only ASCII letters, digits and '_'"
+    )))
+}
+
+/// Milvus filter matching one primary key.
+fn id_filter(id: &str) -> Result<String, DripstoneError> {
+    Ok(format!("id == \"{}\"", escape_milvus_string(id)?))
+}
+
 impl MilvusEmbeddingBackend {
     ///
     /// # Errors
@@ -104,6 +200,7 @@ impl MilvusEmbeddingBackend {
             .collection_prefix
             .filter(|value| !value.is_empty())
             .unwrap_or_else(|| DEFAULT_COLLECTION_PREFIX.to_string());
+        validate_prefix(&prefix)?;
         let batch_size = options.batch_size.unwrap_or(DEFAULT_BATCH_SIZE).max(1);
         let index_type = options.index_type.unwrap_or_else(|| "IVF_FLAT".to_string());
         let metric_type = options.metric_type.unwrap_or_else(|| "COSINE".to_string());
@@ -123,6 +220,26 @@ impl MilvusEmbeddingBackend {
         Ok(backend)
     }
 
+    /// Run one REST v2 operation and return its `data`.
+    ///
+    /// Milvus answers REST v2 errors with HTTP 200 and a non-zero `code`, so
+    /// the `code` decides success.
+    async fn call(&self, operation: &str, payload: &Value) -> Result<Value, DripstoneError> {
+        let path = format!("/v2/vectordb/{operation}");
+        let response = self.http.post_json(&path, payload).await?;
+        let mut body: Value = response.json().await.map_err(DripstoneError::from)?;
+        match body.get("code").and_then(Value::as_i64) {
+            Some(0) => Ok(body.get_mut("data").map(Value::take).unwrap_or(Value::Null)),
+            code => {
+                let message = body.get("message").and_then(Value::as_str).unwrap_or("");
+                Err(DripstoneError::storage(format!(
+                    "milvus {operation} failed with code {}: {message}",
+                    code.map_or_else(|| "none".to_string(), |c| c.to_string())
+                )))
+            }
+        }
+    }
+
     /// Run a Milvus `flush` request subject to the configured policy.
     /// Errors from the flush itself are surfaced only when the policy
     /// requires durability.
@@ -130,186 +247,142 @@ impl MilvusEmbeddingBackend {
         if matches!(self.flush_policy, FlushPolicy::Never) {
             return Ok(());
         }
-        let flush_path = "/api/v1/collection/flush";
-        let flush_payload = json!({ "collection_name": collection });
-        let response = self.http.post_json(flush_path, &flush_payload).await;
-        let propagate = matches!(self.flush_policy, FlushPolicy::Required);
-        match response {
-            Ok(response) => {
-                let status = response.status();
-                if status.is_success() {
-                    return Ok(());
-                }
-                let body = response.text().await.unwrap_or_default();
-                let err = DripstoneError::storage(format!(
-                    "milvus flush for collection {collection} failed with status {status}: {body}"
-                ));
-                if propagate {
-                    Err(err)
-                } else {
-                    tracing::warn!(error = %err, "milvus flush failed; policy=best_effort so it is ignored");
-                    Ok(())
-                }
-            }
-            Err(e) => {
-                if propagate {
-                    Err(e)
-                } else {
-                    tracing::warn!(error = %e, "milvus flush request failed; policy=best_effort so it is ignored");
-                    Ok(())
-                }
+        let result = self
+            .call(
+                op::COLLECTIONS_FLUSH,
+                &json!({ "collectionName": collection }),
+            )
+            .await;
+        match result {
+            Ok(_) => Ok(()),
+            Err(err) if matches!(self.flush_policy, FlushPolicy::Required) => Err(err),
+            Err(err) => {
+                tracing::warn!(error = %err, "milvus flush failed; policy=best_effort so it is ignored");
+                Ok(())
             }
         }
     }
 
     fn collection_name(&self, namespace: &str) -> String {
-        format!("{}{}", self.collection_prefix, namespace)
+        format!("{}{}", self.collection_prefix, encode_namespace(namespace))
     }
 
     async fn health_check(&self) -> Result<(), DripstoneError> {
         // Metrics `/healthz` listens on Milvus :9091. Compose publishes the
-        // gRPC and REST API on :19530, where GET /healthz is HTTP 404.
-        // Milvus 2.5 REST liveness is POST /v2/vectordb/collections/list.
+        // gRPC and REST v2 API on :19530, where GET /healthz is HTTP 404.
         if let Ok(response) = self.http.get("/healthz").await
             && response.status().is_success()
         {
             return Ok(());
         }
-        match self
-            .http
-            .post_json(
-                "/v2/vectordb/collections/list",
-                &json!({ "dbName": "default" }),
-            )
+        self.call(op::COLLECTIONS_LIST, &json!({}))
             .await
-        {
-            Ok(response) if response.status().is_success() => Ok(()),
-            Ok(response) => Err(DripstoneError::storage(format!(
-                "milvus health check failed with status {} (tried GET /healthz and POST /v2/vectordb/collections/list). GET /healthz is on :9091; REST v2 is on :19530. This client still uses legacy /api/v1 for reads and writes.",
-                response.status()
-            ))),
-            Err(error) => Err(DripstoneError::storage(format!(
-                "milvus health check failed: {error}. GET /healthz is on :9091; REST v2 is POST /v2/vectordb/collections/list on :19530. This client still uses legacy /api/v1 for reads and writes."
-            ))),
-        }
-    }
-
-    async fn ensure_collection(&self, namespace: &str) -> Result<(), DripstoneError> {
-        let collection = self.collection_name(namespace);
-
-        if self.collection_exists(&collection).await? {
-            return Ok(());
-        }
-
-        // Create collection schema
-        let schema = json!({
-            "collection_name": collection,
-            "description": format!("Dripstone embedding collection for namespace: {}", namespace),
-            "fields": [
-                {
-                    "field_id": 100,
-                    "name": "id",
-                    "is_primary": true,
-                    "data_type": "VarChar",
-                    "max_length": 65535
-                },
-                {
-                    "field_id": 101,
-                    "name": "vector",
-                    "is_primary": false,
-                    "data_type": "FloatVector",
-                    "dim": self.vector_dimension
-                },
-                {
-                    "field_id": 102,
-                    "name": "metadata",
-                    "is_primary": false,
-                    "data_type": "JSON"
-                },
-                {
-                    "field_id": 103,
-                    "name": CREATED_KEY,
-                    "is_primary": false,
-                    "data_type": "VarChar",
-                    "max_length": 100
-                },
-                {
-                    "field_id": 104,
-                    "name": UPDATED_KEY,
-                    "is_primary": false,
-                    "data_type": "VarChar",
-                    "max_length": 100
-                }
-            ]
-        });
-
-        let create_path = "/api/v1/collection";
-        let create_response = self.http.post_json(create_path, &schema).await?;
-        let create_status = create_response.status();
-        let create_status_code = create_status.as_u16();
-        if !create_status.is_success() {
-            let body = create_response.text().await.unwrap_or_default();
-            return Err(DripstoneError::storage(format!(
-                "failed to create milvus collection {collection}: status {create_status_code} body {body}"
-            )));
-        }
-
-        // Create index on vector field
-        let index_params = json!({
-            "collection_name": collection,
-            "field_name": "vector",
-            "index_name": format!("{}_vector_idx", collection),
-            "index_type": self.index_type,
-            "metric_type": self.metric_type,
-            "params": {
-                "nlist": self.nlist
-            }
-        });
-
-        let index_path = "/api/v1/index";
-        let index_response = self.http.post_json(index_path, &index_params).await?;
-        let index_status = index_response.status();
-        let index_status_code = index_status.as_u16();
-        if !index_status.is_success() {
-            let body = index_response.text().await.unwrap_or_default();
-            // Index creation might fail if it already exists, which is OK
-            if !body.contains("already exists") {
-                return Err(DripstoneError::storage(format!(
-                    "failed to create milvus index: status {index_status_code} body {body}"
-                )));
-            }
-        }
-
-        // Load collection
-        let load_path = "/api/v1/collection/load";
-        let load_payload = json!({ "collection_name": collection });
-        let load_response = self.http.post_json(load_path, &load_payload).await?;
-        let load_status = load_response.status();
-        let load_status_code = load_status.as_u16();
-        if !load_status.is_success() {
-            let body = load_response.text().await.unwrap_or_default();
-            // Collection might already be loaded
-            if !body.contains("already loaded") {
-                return Err(DripstoneError::storage(format!(
-                    "failed to load milvus collection: status {load_status_code} body {body}"
-                )));
-            }
-        }
-
-        Ok(())
+            .map(|_| ())
+            .map_err(|error| {
+                DripstoneError::storage(format!(
+                    "milvus health check failed: {error}. GET /healthz is on :9091; REST v2 is POST /v2/vectordb/collections/list on :19530."
+                ))
+            })
     }
 
     async fn collection_exists(&self, collection: &str) -> Result<bool, DripstoneError> {
-        let payload = json!({ "collection_name": collection });
-        let response = self
-            .http
-            .post_json("/api/v1/collection/existence", &payload)
+        let data = self
+            .call(
+                op::COLLECTIONS_HAS,
+                &json!({ "collectionName": collection }),
+            )
             .await?;
-        if !response.status().is_success() {
-            return Ok(false);
+        Ok(data.get("has").and_then(Value::as_bool) == Some(true))
+    }
+
+    /// Create the namespace's collection if it is missing, and wait until it
+    /// is loaded. Create is idempotent for the same schema, so concurrent
+    /// writers to a new namespace converge on one collection.
+    async fn ensure_collection(&self, namespace: &str) -> Result<String, DripstoneError> {
+        let collection = self.collection_name(namespace);
+        if !self.collection_exists(&collection).await? {
+            let varchar = |name: &str, max: u32| json!({ "fieldName": name, "dataType": "VarChar", "elementTypeParams": { "max_length": max } });
+            let mut id = varchar("id", 65_535);
+            id["isPrimary"] = json!(true);
+            let payload = json!({
+                "collectionName": collection,
+                "description": format!("Dripstone embedding collection for namespace: {namespace}"),
+                "schema": {
+                    "autoId": false,
+                    "enableDynamicField": false,
+                    "fields": [
+                        id,
+                        { "fieldName": "vector", "dataType": "FloatVector",
+                          "elementTypeParams": { "dim": self.vector_dimension } },
+                        { "fieldName": "metadata", "dataType": "JSON" },
+                        varchar(CREATED_KEY, 100),
+                        varchar(UPDATED_KEY, 100),
+                    ]
+                },
+                "indexParams": [{
+                    "fieldName": "vector",
+                    "indexName": "vector_idx",
+                    "metricType": self.metric_type,
+                    "indexType": self.index_type,
+                    "params": { "nlist": self.nlist }
+                }]
+            });
+            self.call(op::COLLECTIONS_CREATE, &payload).await?;
         }
-        let body: Value = response.json().await.map_err(DripstoneError::from)?;
-        Ok(body.get("value").and_then(Value::as_bool) == Some(true))
+        self.wait_loaded(&collection).await?;
+        Ok(collection)
+    }
+
+    async fn wait_loaded(&self, collection: &str) -> Result<(), DripstoneError> {
+        let payload = json!({ "collectionName": collection });
+        let deadline = tokio::time::Instant::now() + LOAD_TIMEOUT;
+        let mut requested = false;
+        loop {
+            let data = self.call(op::COLLECTIONS_GET_LOAD_STATE, &payload).await?;
+            let state = data.get("loadState").and_then(Value::as_str).unwrap_or("");
+            if state == LOADED_STATE {
+                return Ok(());
+            }
+            if state == "LoadStateNotLoad" && !requested {
+                self.call(op::COLLECTIONS_LOAD, &payload).await?;
+                requested = true;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err(DripstoneError::storage(format!(
+                    "milvus collection {collection} did not load within {}s (state {state})",
+                    LOAD_TIMEOUT.as_secs()
+                )));
+            }
+            tokio::time::sleep(LOAD_POLL).await;
+        }
+    }
+
+    /// The namespace's collection, or `None` when it does not exist. Reads use
+    /// this so they never create a collection.
+    async fn existing_collection(&self, namespace: &str) -> Result<Option<String>, DripstoneError> {
+        let collection = self.collection_name(namespace);
+        if !self.collection_exists(&collection).await? {
+            return Ok(None);
+        }
+        self.wait_loaded(&collection).await?;
+        Ok(Some(collection))
+    }
+
+    fn row(&self, mut record: EmbeddingRecord) -> Result<Value, DripstoneError> {
+        if record.vector.len() != self.vector_dimension {
+            return Err(DripstoneError::InvalidVectorLength {
+                expected: self.vector_dimension,
+                actual: record.vector.len(),
+            });
+        }
+        record.touch();
+        Ok(json!({
+            "id": record.id.as_ref(),
+            "vector": record.vector.as_ref(),
+            "metadata": record.metadata.unwrap_or_else(|| json!({})),
+            CREATED_KEY: EmbeddingRecord::format_timestamp(&record.created_at)?,
+            UPDATED_KEY: EmbeddingRecord::format_timestamp(&record.updated_at)?,
+        }))
     }
 
     async fn upsert_entities(
@@ -320,63 +393,59 @@ impl MilvusEmbeddingBackend {
         if records.is_empty() {
             return Ok(());
         }
-
-        self.ensure_collection(namespace).await?;
-        let collection = self.collection_name(namespace);
-
-        let mut ids = Vec::with_capacity(records.len());
-        let mut vectors = Vec::with_capacity(records.len());
-        let mut metadatas = Vec::with_capacity(records.len());
-        let mut created_ats = Vec::with_capacity(records.len());
-        let mut updated_ats = Vec::with_capacity(records.len());
-
-        for mut record in records {
-            if record.vector.len() != self.vector_dimension {
-                return Err(DripstoneError::InvalidVectorLength {
-                    expected: self.vector_dimension,
-                    actual: record.vector.len(),
-                });
-            }
-            record.touch();
-
-            ids.push(record.id.to_string());
-            vectors.push(record.vector);
-
-            let metadata_json = record.metadata.map_or_else(
-                || "{}".to_string(),
-                |meta| serde_json::to_string(&meta).unwrap_or_else(|_| "{}".to_string()),
-            );
-            metadatas.push(metadata_json);
-
-            created_ats.push(EmbeddingRecord::format_timestamp(&record.created_at)?);
-            updated_ats.push(EmbeddingRecord::format_timestamp(&record.updated_at)?);
+        let rows = records
+            .into_iter()
+            .map(|record| self.row(record))
+            .collect::<Result<Vec<_>, _>>()?;
+        let collection = self.ensure_collection(namespace).await?;
+        for batch in rows.chunks(self.batch_size) {
+            self.call(
+                op::ENTITIES_UPSERT,
+                &json!({ "collectionName": collection, "data": batch }),
+            )
+            .await?;
         }
+        self.maybe_flush(&collection).await
+    }
 
-        let payload = json!({
-            "collection_name": collection,
-            "data": [
-                ids,
-                vectors,
-                metadatas,
-                created_ats,
-                updated_ats
-            ]
+    async fn query(
+        &self,
+        collection: &str,
+        filter: &str,
+        output_fields: &[&str],
+        limit: Option<usize>,
+    ) -> Result<Vec<Value>, DripstoneError> {
+        let mut payload = json!({
+            "collectionName": collection,
+            "filter": filter,
+            "outputFields": output_fields,
+            "consistencyLevel": STRONG,
         });
-
-        let insert_path = "/api/v1/entities";
-        let response = self.http.post_json(insert_path, &payload).await?;
-        let status = response.status();
-
-        if !status.is_success() {
-            let body = response.text().await.unwrap_or_default();
-            return Err(DripstoneError::storage(format!(
-                "failed to upsert milvus entities: status {status} body {body}"
-            )));
+        if let Some(limit) = limit {
+            payload["limit"] = json!(limit.min(MAX_QUERY_WINDOW));
         }
+        match self.call(op::ENTITIES_QUERY, &payload).await? {
+            Value::Array(rows) => Ok(rows),
+            Value::Null => Ok(Vec::new()),
+            other => Err(DripstoneError::storage(format!(
+                "milvus query returned unexpected data: {other}"
+            ))),
+        }
+    }
 
-        self.maybe_flush(&collection).await?;
-
-        Ok(())
+    async fn count_matching(
+        &self,
+        collection: &str,
+        filter: &str,
+    ) -> Result<usize, DripstoneError> {
+        let rows = self.query(collection, filter, &["count(*)"], None).await?;
+        let count = rows
+            .first()
+            .and_then(|row| row.get("count(*)"))
+            .and_then(Value::as_u64)
+            .ok_or_else(|| DripstoneError::storage("milvus count response missing count(*)"))?;
+        usize::try_from(count)
+            .map_err(|_| DripstoneError::storage("milvus count exceeds addressable size"))
     }
 
     async fn query_entity(
@@ -384,271 +453,97 @@ impl MilvusEmbeddingBackend {
         namespace: &str,
         id: &str,
     ) -> Result<Option<EmbeddingRecord>, DripstoneError> {
-        self.ensure_collection(namespace).await?;
-        let collection = self.collection_name(namespace);
-
-        let payload = json!({
-            "collection_name": collection,
-            "expr": format!("id == \"{}\"", id),
-            "output_fields": ["id", "vector", "metadata", CREATED_KEY, UPDATED_KEY],
-            "limit": 1
-        });
-
-        let query_path = "/api/v1/entities";
-        let response = self.http.post_json(query_path, &payload).await?;
-        let status = response.status();
-
-        if status == reqwest::StatusCode::NOT_FOUND {
+        let Some(collection) = self.existing_collection(namespace).await? else {
             return Ok(None);
-        }
-
-        if !status.is_success() {
-            let body = response.text().await.unwrap_or_default();
-            return Err(DripstoneError::storage(format!(
-                "failed to query milvus entity: status {status} body {body}"
-            )));
-        }
-
-        let body: Value = response.json().await.map_err(DripstoneError::from)?;
-        let empty_vec: Vec<Value> = Vec::new();
-        let entities = body
-            .get("data")
-            .and_then(Value::as_array)
-            .unwrap_or(&empty_vec);
-
-        if entities.is_empty() {
-            return Ok(None);
-        }
-
-        extract_record(
-            namespace,
-            entities.first().ok_or_else(|| {
-                DripstoneError::storage("Expected at least one entity in response")
-            })?,
-        )
-    }
-
-    async fn delete_entity(&self, namespace: &str, id: &str) -> Result<(), DripstoneError> {
-        self.ensure_collection(namespace).await?;
-        let collection = self.collection_name(namespace);
-
-        let payload = json!({
-            "collection_name": collection,
-            "expr": format!("id == \"{}\"", id)
-        });
-
-        let delete_path = "/api/v1/entities";
-        let response = self.http.post_json(delete_path, &payload).await?;
-        let status = response.status();
-
-        if status == reqwest::StatusCode::NOT_FOUND {
-            return Ok(());
-        }
-
-        if !status.is_success() {
-            let body = response.text().await.unwrap_or_default();
-            return Err(DripstoneError::storage(format!(
-                "failed to delete milvus entity: status {status} body {body}"
-            )));
-        }
-
-        self.maybe_flush(&collection).await?;
-
-        Ok(())
-    }
-
-    #[expect(dead_code, reason = "nothing calls it yet")]
-    async fn search_collection(
-        &self,
-        namespace: &str,
-        vector: &[f32],
-        limit: usize,
-        filter: Option<Value>,
-    ) -> Result<Value, DripstoneError> {
-        self.ensure_collection(namespace).await?;
-        let collection = self.collection_name(namespace);
-
-        let expr = if let Some(filter_obj) = filter {
-            build_filter_expr(&filter_obj)?
-        } else {
-            String::new()
         };
-
-        let payload = json!({
-            "collection_name": collection,
-            "vector": vector,
-            "limit": limit,
-            "output_fields": ["id", "vector", "metadata", CREATED_KEY, UPDATED_KEY],
-            "expr": expr,
-            "metric_type": self.metric_type
-        });
-
-        let search_path = "/api/v1/entities/search";
-        let response = self.http.post_json(search_path, &payload).await?;
-        let status = response.status();
-
-        if !status.is_success() {
-            let body = response.text().await.unwrap_or_default();
-            return Err(DripstoneError::storage(format!(
-                "failed to search milvus collection: status {status} body {body}"
-            )));
-        }
-
-        let body: Value = response.json().await.map_err(DripstoneError::from)?;
-        Ok(body)
+        let rows = self
+            .query(&collection, &id_filter(id)?, &RECORD_FIELDS, Some(1))
+            .await?;
+        rows.first()
+            .map(|row| extract_record(namespace, row))
+            .transpose()
     }
 
-    #[expect(dead_code, reason = "nothing calls it yet")]
-    async fn list_collections(&self) -> Result<Vec<String>, DripstoneError> {
-        let response = self.http.get("/api/v1/collections").await?;
-        let status = response.status();
-
-        if !status.is_success() {
-            let body = response.text().await.unwrap_or_default();
-            return Err(DripstoneError::storage(format!(
-                "failed to list milvus collections: status {status} body {body}"
-            )));
-        }
-
-        let body: Value = response.json().await.map_err(DripstoneError::from)?;
-        let empty_vec: Vec<Value> = Vec::new();
-        let collections = body
-            .get("collection_names")
-            .and_then(Value::as_array)
-            .unwrap_or(&empty_vec);
-
-        let mut namespaces = Vec::new();
-        for collection in collections {
-            if let Some(name) = collection.as_str()
-                && let Some(stripped) = name.strip_prefix(&self.collection_prefix)
-            {
-                namespaces.push(stripped.to_string());
-            }
-        }
-        Ok(namespaces)
-    }
-
-    #[expect(dead_code, reason = "nothing calls it yet")]
-    async fn count_collection(&self, namespace: &str) -> Result<usize, DripstoneError> {
-        self.ensure_collection(namespace).await?;
-        let collection = self.collection_name(namespace);
-
-        let payload = json!({
-            "collection_name": collection,
-            "expr": ""
-        });
-
-        let query_path = "/api/v1/entities";
-        let response = self.http.post_json(query_path, &payload).await?;
-        let status = response.status();
-
-        if !status.is_success() {
-            let body = response.text().await.unwrap_or_default();
-            return Err(DripstoneError::storage(format!(
-                "failed to count milvus collection: status {status} body {body}"
-            )));
-        }
-
-        let body: Value = response.json().await.map_err(DripstoneError::from)?;
-        let count = body
-            .get("num_entities")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-
-        usize::try_from(count)
-            .map_err(|_| DripstoneError::storage("milvus count exceeds addressable size"))
+    /// Delete the rows matching `filter`; a missing collection holds none.
+    async fn delete_matching(&self, namespace: &str, filter: &str) -> Result<(), DripstoneError> {
+        let Some(collection) = self.existing_collection(namespace).await? else {
+            return Ok(());
+        };
+        self.call(
+            op::ENTITIES_DELETE,
+            &json!({ "collectionName": collection, "filter": filter }),
+        )
+        .await?;
+        self.maybe_flush(&collection).await
     }
 
     async fn list_collection_entities(
         &self,
         namespace: &str,
+        limit: Option<usize>,
     ) -> Result<Vec<EmbeddingRecord>, DripstoneError> {
-        self.ensure_collection(namespace).await?;
-        let collection = self.collection_name(namespace);
-
-        let payload = json!({
-            "collection_name": collection,
-            "expr": "",
-            "output_fields": ["id", "vector", "metadata", CREATED_KEY, UPDATED_KEY],
-            "limit": 10000
-        });
-
-        let query_path = "/api/v1/entities";
-        let response = self.http.post_json(query_path, &payload).await?;
-        let status = response.status();
-
-        if !status.is_success() {
-            let body = response.text().await.unwrap_or_default();
-            return Err(DripstoneError::storage(format!(
-                "failed to list milvus entities: status {status} body {body}"
-            )));
-        }
-
-        let body: Value = response.json().await.map_err(DripstoneError::from)?;
-        let empty_vec: Vec<Value> = Vec::new();
-        let entities = body
-            .get("data")
-            .and_then(Value::as_array)
-            .unwrap_or(&empty_vec);
-
-        let mut records = Vec::new();
-        for entity in entities {
-            if let Ok(Some(record)) = extract_record(namespace, entity) {
-                records.push(record);
+        let Some(collection) = self.existing_collection(namespace).await? else {
+            return Ok(Vec::new());
+        };
+        if limit.is_none() {
+            let total = self.count_matching(&collection, "").await?;
+            if total > MAX_QUERY_WINDOW {
+                return Err(DripstoneError::storage(format!(
+                    "milvus namespace {namespace} holds {total} records; list returns at most {MAX_QUERY_WINDOW}, so pass a limit"
+                )));
             }
         }
-        Ok(records)
+        let rows = self
+            .query(
+                &collection,
+                "",
+                &RECORD_FIELDS,
+                Some(limit.unwrap_or(MAX_QUERY_WINDOW)),
+            )
+            .await?;
+        rows.iter()
+            .map(|row| extract_record(namespace, row))
+            .collect()
     }
 }
 
-fn extract_record(
-    namespace: &str,
-    entity: &Value,
-) -> Result<Option<EmbeddingRecord>, DripstoneError> {
+/// A field of a Milvus row; JSON columns come back as JSON text.
+fn json_field(entity: &Value, key: &str) -> Option<Value> {
+    match entity.get(key)? {
+        Value::String(text) => serde_json::from_str(text).ok(),
+        Value::Null => None,
+        other => Some(other.clone()),
+    }
+}
+
+fn extract_record(namespace: &str, entity: &Value) -> Result<EmbeddingRecord, DripstoneError> {
     let id = entity
         .get("id")
-        .or_else(|| entity.get("data").and_then(|d| d.get("id")))
         .and_then(Value::as_str)
         .ok_or_else(|| DripstoneError::storage("milvus entity missing id"))?;
 
-    let vector = match entity
-        .get("vector")
-        .or_else(|| entity.get("data").and_then(|d| d.get("vector")))
-    {
+    let vector = match entity.get("vector") {
         Some(v) => parse_vector_value(v)?,
         None => return Err(DripstoneError::storage("milvus entity missing vector")),
     };
 
-    let metadata_str = entity
-        .get("metadata")
-        .or_else(|| entity.get("data").and_then(|d| d.get("metadata")))
-        .and_then(Value::as_str);
-    let metadata = metadata_str
-        .and_then(|s| serde_json::from_str::<Value>(s).ok())
-        .filter(|v| {
-            !(v.is_null()
-                || (v.is_object() && v.as_object().is_some_and(serde_json::Map::is_empty)))
-        });
+    let metadata = json_field(entity, "metadata")
+        .filter(|v| !(v.is_null() || v.as_object().is_some_and(serde_json::Map::is_empty)));
 
-    let created_at_str = entity
+    let created_at = entity
         .get(CREATED_KEY)
-        .or_else(|| entity.get("data").and_then(|d| d.get(CREATED_KEY)))
-        .and_then(Value::as_str);
-    let updated_at_str = entity
-        .get(UPDATED_KEY)
-        .or_else(|| entity.get("data").and_then(|d| d.get(UPDATED_KEY)))
-        .and_then(Value::as_str);
-
-    let created_at = created_at_str
+        .and_then(Value::as_str)
         .map(EmbeddingRecord::parse_timestamp)
         .transpose()?
         .unwrap_or_else(OffsetDateTime::now_utc);
-    let updated_at = updated_at_str
+    let updated_at = entity
+        .get(UPDATED_KEY)
+        .and_then(Value::as_str)
         .map(EmbeddingRecord::parse_timestamp)
         .transpose()?
         .unwrap_or(created_at);
 
-    Ok(Some(EmbeddingRecord {
+    Ok(EmbeddingRecord {
         id: std::sync::Arc::from(id),
         vector: vector.into(),
         namespace: Some(std::sync::Arc::from(namespace)),
@@ -657,7 +552,7 @@ fn extract_record(
         multi_vectors: None,
         created_at,
         updated_at,
-    }))
+    })
 }
 
 fn parse_vector_value(value: &Value) -> Result<Vec<f32>, DripstoneError> {
@@ -676,21 +571,6 @@ fn parse_vector_value(value: &Value) -> Result<Vec<f32>, DripstoneError> {
     Err(DripstoneError::storage(
         "expected array of vector components from milvus",
     ))
-}
-
-fn build_filter_expr(filter: &Value) -> Result<String, DripstoneError> {
-    // Build Milvus filter expression
-    let Some(obj) = filter.as_object() else {
-        return Err(DripstoneError::storage("invalid filter format for milvus"));
-    };
-    let mut exprs = Vec::new();
-    for (key, value) in obj {
-        let value_str = value.to_string().trim_matches('"').to_string();
-        exprs.push(format!(
-            "JSON_EXTRACT(metadata, \"$.{key}\") == \"{value_str}\""
-        ));
-    }
-    Ok(exprs.join(" && "))
 }
 
 // =============================================================================
@@ -790,7 +670,7 @@ impl Backend for MilvusBackend {
 
     async fn delete(&self, id: &str, namespace: Option<&str>) -> Result<(), DripstoneError> {
         let namespace = namespace.unwrap_or(DEFAULT_NAMESPACE);
-        self.inner.delete_entity(namespace, id).await
+        self.inner.delete_matching(namespace, &id_filter(id)?).await
     }
 
     async fn delete_document(
@@ -798,50 +678,27 @@ impl Backend for MilvusBackend {
         doc_id: &str,
         namespace: Option<&str>,
     ) -> Result<usize, DripstoneError> {
-        // Query for all chunks with this doc_id, then delete them
         let namespace = namespace.unwrap_or(DEFAULT_NAMESPACE);
-        let collection = self.inner.collection_name(namespace);
-        let expr = format!("metadata['doc_id'] == \"{doc_id}\"");
-
-        let query_payload = json!({
-            "collection_name": collection,
-            "expr": expr,
-            "output_fields": ["id"],
-            "limit": 10000
-        });
-
-        let response = self
-            .inner
-            .http
-            .post_json("/api/v1/entities", &query_payload)
-            .await?;
-        let body: Value = response.json().await.map_err(DripstoneError::from)?;
-        let empty: Vec<Value> = Vec::new();
-        let entities = body.get("data").and_then(Value::as_array).unwrap_or(&empty);
-
-        if entities.is_empty() {
+        let Some(collection) = self.inner.existing_collection(namespace).await? else {
             return Ok(0);
+        };
+        let filter = format!(
+            "metadata[\"{}\"] == \"{}\"",
+            chunk_envelope::KEY_DOC_ID,
+            escape_milvus_string(doc_id)?
+        );
+        let matched = self.inner.count_matching(&collection, &filter).await?;
+        if matched > 0 {
+            self.inner.delete_matching(namespace, &filter).await?;
         }
-
-        let ids: Vec<String> = entities
-            .iter()
-            .filter_map(|e| {
-                e.get(0)
-                    .and_then(Value::as_str)
-                    .map(std::string::ToString::to_string)
-            })
-            .collect();
-
-        for id in &ids {
-            self.inner.delete_entity(namespace, id).await?;
-        }
-
-        Ok(ids.len())
+        Ok(matched)
     }
 
     async fn search(&self, query: &SearchQuery) -> Result<Vec<SearchResult>, DripstoneError> {
         let namespace = query.namespace.as_deref().unwrap_or(DEFAULT_NAMESPACE);
-        let collection = self.inner.collection_name(namespace);
+        let Some(collection) = self.inner.existing_collection(namespace).await? else {
+            return Ok(Vec::new());
+        };
 
         let metric = match query.metric {
             Metric::Cosine => "COSINE",
@@ -851,32 +708,37 @@ impl Backend for MilvusBackend {
         };
 
         let mut search_payload = json!({
-            "collection_name": collection,
-            "vector": query.vector,
+            "collectionName": collection,
+            "data": [query.vector.as_ref()],
+            "annsField": "vector",
             "limit": query.limit,
-            "metric_type": metric,
-            "output_fields": ["id", "vector", "metadata", CREATED_KEY, UPDATED_KEY],
+            "outputFields": RECORD_FIELDS,
+            "searchParams": { "metricType": metric },
+            "consistencyLevel": STRONG,
         });
 
         if let Some(ref filter) = query.filter {
             let expr = crate::search::filter_to_milvus::filter_to_milvus(filter)?;
-            search_payload["expr"] = json!(expr);
+            search_payload["filter"] = json!(expr);
         }
 
-        let response = self
+        let hits = match self
             .inner
-            .http
-            .post_json("/api/v1/entities/search", &search_payload)
-            .await?;
-        let body: Value = response.json().await.map_err(DripstoneError::from)?;
-        let results_array = body
-            .get("data")
-            .and_then(Value::as_array)
-            .ok_or_else(|| DripstoneError::storage("milvus search response missing data"))?;
+            .call(op::ENTITIES_SEARCH, &search_payload)
+            .await?
+        {
+            Value::Array(hits) => hits,
+            Value::Null => Vec::new(),
+            other => {
+                return Err(DripstoneError::storage(format!(
+                    "milvus search returned unexpected data: {other}"
+                )));
+            }
+        };
 
-        let mut results = Vec::new();
-        for (i, result_obj) in results_array.iter().enumerate() {
-            let distance = result_obj
+        let mut results = Vec::with_capacity(hits.len());
+        for (i, hit) in hits.iter().enumerate() {
+            let distance = hit
                 .get("distance")
                 .and_then(Value::as_f64)
                 .map(|distance| {
@@ -889,12 +751,7 @@ impl Backend for MilvusBackend {
             // Convert distance to similarity score (lower distance = higher similarity)
             let score = 1.0 / (1.0 + distance);
 
-            let entity = result_obj
-                .get("entity")
-                .ok_or_else(|| DripstoneError::storage("milvus result missing entity"))?;
-
-            let record = extract_record(namespace, entity)?
-                .ok_or_else(|| DripstoneError::storage("milvus entity extraction failed"))?;
+            let record = extract_record(namespace, hit)?;
             let chunk = chunk_envelope::decode_chunk(&record, Some(namespace))?;
             results.push(SearchResult::new(chunk, score, i));
         }
@@ -903,45 +760,34 @@ impl Backend for MilvusBackend {
     }
 
     async fn namespaces(&self) -> Result<Vec<String>, DripstoneError> {
-        // Milvus doesn't have a direct way to list collections, return empty for now
-        // Could be enhanced to query collections
-        Ok(Vec::new())
+        let data = self.inner.call(op::COLLECTIONS_LIST, &json!({})).await?;
+        let names = data.as_array().map(Vec::as_slice).unwrap_or_default();
+        Ok(names
+            .iter()
+            .filter_map(Value::as_str)
+            .filter_map(|name| name.strip_prefix(self.inner.collection_prefix.as_str()))
+            .filter_map(decode_namespace)
+            .collect())
     }
 
     async fn delete_namespace(&self, namespace: &str) -> Result<(), DripstoneError> {
         let collection = self.inner.collection_name(namespace);
-        let path = format!("/api/v1/collection/delete?collection_name={collection}");
-        let response = self.inner.http.delete(path.as_str()).await?;
-        let status = response.status();
-        if !status.is_success() && status != reqwest::StatusCode::NOT_FOUND {
-            let body = response.text().await.unwrap_or_default();
-            return Err(DripstoneError::storage(format!(
-                "milvus delete namespace failed: status {status} body {body}"
-            )));
-        }
-        Ok(())
+        // Dropping a missing collection succeeds, so this is idempotent.
+        self.inner
+            .call(
+                op::COLLECTIONS_DROP,
+                &json!({ "collectionName": collection }),
+            )
+            .await
+            .map(|_| ())
     }
 
     async fn count(&self, namespace: Option<&str>) -> Result<usize, DripstoneError> {
         let namespace = namespace.unwrap_or(DEFAULT_NAMESPACE);
-        let collection = self.inner.collection_name(namespace);
-        let payload = json!({
-            "collection_name": collection
-        });
-        let response = self
-            .inner
-            .http
-            .post_json("/api/v1/collection/stats", &payload)
-            .await?;
-        let body: Value = response.json().await.map_err(DripstoneError::from)?;
-        let row_count = body
-            .get("data")
-            .and_then(Value::as_object)
-            .and_then(|obj| obj.get("row_count"))
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        usize::try_from(row_count)
-            .map_err(|_| DripstoneError::storage("milvus row count exceeds addressable size"))
+        match self.inner.existing_collection(namespace).await? {
+            Some(collection) => self.inner.count_matching(&collection, "").await,
+            None => Ok(0),
+        }
     }
 
     async fn list(
@@ -950,17 +796,65 @@ impl Backend for MilvusBackend {
         limit: Option<usize>,
     ) -> Result<Vec<Chunk>, DripstoneError> {
         let namespace = namespace.unwrap_or(DEFAULT_NAMESPACE);
-        let records = self.inner.list_collection_entities(namespace).await?;
+        let records = self
+            .inner
+            .list_collection_entities(namespace, limit)
+            .await?;
+        records
+            .iter()
+            .map(|record| chunk_envelope::decode_chunk(record, Some(namespace)))
+            .collect()
+    }
+}
 
-        let mut chunks = Vec::with_capacity(records.len());
-        for record in records {
-            chunks.push(chunk_envelope::decode_chunk(&record, Some(namespace))?);
+#[cfg(test)]
+mod tests {
+    use super::{decode_namespace, encode_namespace, validate_prefix};
+
+    #[test]
+    fn namespace_encoding_is_a_valid_collection_suffix() {
+        assert_eq!(encode_namespace("default"), "default");
+        assert_eq!(encode_namespace("a_b"), "a__b");
+        assert_eq!(encode_namespace("milvus-func-1"), "milvus_2dfunc_2d1");
+        assert_eq!(encode_namespace("a.b/c d"), "a_2eb_2fc_20d");
+        assert_eq!(encode_namespace("世"), "_e4_b8_96");
+    }
+
+    #[test]
+    fn namespace_encoding_keeps_distinct_namespaces_apart() {
+        // "a-" and "a_2d" would collide if '_' were kept as it is.
+        assert_eq!(encode_namespace("a-"), "a_2d");
+        assert_eq!(encode_namespace("a_2d"), "a__2d");
+    }
+
+    #[test]
+    fn namespace_decoding_inverts_encoding() {
+        for ns in [
+            "default",
+            "a_b",
+            "milvus-func-1",
+            "a.b/c d",
+            "世界",
+            "a_2d",
+            "__",
+        ] {
+            assert_eq!(decode_namespace(&encode_namespace(ns)).as_deref(), Some(ns));
         }
+    }
 
-        if let Some(limit) = limit {
-            chunks.truncate(limit);
-        }
+    #[test]
+    fn namespace_decoding_rejects_names_it_did_not_make() {
+        assert_eq!(decode_namespace("a_"), None);
+        assert_eq!(decode_namespace("a_zz"), None);
+        assert_eq!(decode_namespace("a_61"), None); // 'a' is never escaped
+        assert_eq!(decode_namespace("a_2D"), None); // escapes are lower case
+    }
 
-        Ok(chunks)
+    #[test]
+    fn collection_prefix_must_be_a_valid_name_start() {
+        assert!(validate_prefix("dripstone_").is_ok());
+        assert!(validate_prefix("_x1").is_ok());
+        assert!(validate_prefix("1abc").is_err());
+        assert!(validate_prefix("bad-prefix").is_err());
     }
 }

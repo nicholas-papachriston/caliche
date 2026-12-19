@@ -47,16 +47,9 @@ async fn milvus_backend_smoke() -> Result<(), DripstoneError> {
         }
     };
 
-    if let Err(error) = backend.delete_namespace(&namespace).await {
-        if milvus_error_is_legacy_rest(&error) {
-            errorln!(
-                "milvus REST v2 health succeeded, but CRUD still uses /api/v1 which Milvus 2.5 does not serve (HTTP 404). gRPC :19530 is the data plane; GET /healthz is on :9091. Skipping CRUD."
-            );
-            return Ok(());
-        }
-        errorln!("skipping milvus backend smoke test during flush: {error}");
-        return Ok(());
-    }
+    // Only an unreachable server skips the test. Every step from here on
+    // fails it, so a Milvus that does not serve the CRUD path cannot pass.
+    backend.delete_namespace(&namespace).await?;
 
     let mut chunks = Vec::new();
     for index in 0..8 {
@@ -77,40 +70,20 @@ async fn milvus_backend_smoke() -> Result<(), DripstoneError> {
         );
         chunks.push(chunk);
     }
-    if let Err(error) = backend.upsert(&chunks).await {
-        errorln!("skipping milvus backend smoke test during upsert: {error}");
-        return Ok(());
-    }
+    backend.upsert(&chunks).await?;
 
-    let stored = match backend.get("item-3", Some(&namespace)).await {
-        Ok(Some(chunk)) => chunk,
-        Ok(None) => {
-            errorln!("skipping milvus backend smoke test: missing expected record");
-            return Ok(());
-        }
-        Err(error) => {
-            errorln!("skipping milvus backend smoke test during get: {error}");
-            return Ok(());
-        }
-    };
-    assert_eq!(stored.id, "item-3");
+    let stored = backend
+        .get("item-3#0", Some(&namespace))
+        .await?
+        .ok_or_else(|| DripstoneError::NotFound("item-3#0".to_string()))?;
+    assert_eq!(stored.id, "item-3#0");
+    assert_eq!(stored.doc_id, "item-3");
+    assert_eq!(stored.metadata["ordinal"], 3);
 
-    let count = match backend.count(Some(&namespace)).await {
-        Ok(count) => count,
-        Err(error) => {
-            errorln!("skipping milvus backend smoke test during count: {error}");
-            return Ok(());
-        }
-    };
+    let count = backend.count(Some(&namespace)).await?;
     assert_eq!(count, 8);
 
-    let namespaces = match backend.namespaces().await {
-        Ok(namespaces) => namespaces,
-        Err(error) => {
-            errorln!("skipping milvus backend smoke test during namespace listing: {error}");
-            return Ok(());
-        }
-    };
+    let namespaces = backend.namespaces().await?;
     assert!(
         namespaces.iter().any(|value| value == namespace.as_str()),
         "expected namespace to be discoverable"
@@ -120,13 +93,7 @@ async fn milvus_backend_smoke() -> Result<(), DripstoneError> {
         .metric(Metric::Cosine)
         .limit(5)
         .namespace(&namespace);
-    let search = match backend.search(&query).await {
-        Ok(results) => results,
-        Err(error) => {
-            errorln!("skipping milvus backend smoke test during similarity search: {error}");
-            return Ok(());
-        }
-    };
+    let search = backend.search(&query).await?;
     assert!(
         !search.is_empty(),
         "similarity search should return results"
@@ -140,16 +107,18 @@ async fn milvus_backend_smoke() -> Result<(), DripstoneError> {
             field: "segment".to_string(),
             value: json!("beta"),
         });
-    let filtered: Vec<_> = match backend.search(&query_filtered).await {
-        Ok(results) => {
-            // Client-side filtering for min_score
-            results.into_iter().filter(|r| r.score >= 0.1).collect()
-        }
-        Err(error) => {
-            errorln!("skipping milvus backend smoke test during filtered search: {error}");
-            return Ok(());
-        }
-    };
+    let filtered = backend.search(&query_filtered).await?;
+    assert_eq!(
+        filtered.len(),
+        4,
+        "four of the eight records are in segment beta"
+    );
+    assert!(
+        filtered
+            .iter()
+            .all(|entry| entry.chunk.metadata["segment"] == "beta"),
+        "the filter should keep only segment beta"
+    );
     assert!(
         filtered.iter().all(|entry| !entry.chunk.metadata.is_null()),
         "metadata should be preserved"
@@ -161,14 +130,14 @@ async fn milvus_backend_smoke() -> Result<(), DripstoneError> {
         "unexpected namespace in filtered results"
     );
 
-    let _ = backend.delete_namespace(&namespace).await;
+    backend.delete("item-0#0", Some(&namespace)).await?;
+    assert_eq!(backend.count(Some(&namespace)).await?, 7);
+    assert!(backend.get("item-0#0", Some(&namespace)).await?.is_none());
+
+    backend.delete_namespace(&namespace).await?;
+    assert_eq!(backend.count(Some(&namespace)).await?, 0);
 
     Ok(())
-}
-
-fn milvus_error_is_legacy_rest(error: &DripstoneError) -> bool {
-    let message = error.to_string().to_ascii_lowercase();
-    message.contains("404") || message.contains("/api/v1")
 }
 
 fn build_vector(seed: usize) -> Vec<f32> {
