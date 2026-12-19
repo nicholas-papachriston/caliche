@@ -285,6 +285,23 @@ Published ports bind to `127.0.0.1` only. Default services: Redis
 `graph` adds Apache AGE (`127.0.0.1:5455`) and Neo4j Bolt (`127.0.0.1:7687`).
 `search` adds Valkey (`127.0.0.1:6380`), Chroma (`127.0.0.1:8000`), and
 Weaviate (`127.0.0.1:8081`, container port 8080).
+
+The default `minio` service keeps its objects on the `minio-data` named volume.
+Earlier versions of this file kept them in `/tmp/data` inside the container,
+with no volume, and recreating that container on this file loses them. Before
+the first `up` on this file, save the objects to a tar file (which is also the
+backup), create the new volume, and restore the objects into it:
+
+```bash
+compose() { docker compose -f docker-compose.example.yml "$@"; }
+compose stop minio
+docker cp "$(compose ps -aq minio)":/tmp/data - > minio-data.tar
+compose up --no-start minio
+volume=$(docker inspect -f '{{range .Mounts}}{{.Name}}{{end}}' "$(compose ps -aq minio)")
+docker run --rm -i -v "$volume":/data alpine \
+  sh -c 'tar -x -C /data --strip-components=1 && chown -R 65532:65532 /data' < minio-data.tar
+compose up -d minio
+```
 `milvus` adds Milvus gRPC and REST v2 (`127.0.0.1:19530`) and metrics
 `GET /healthz` (`127.0.0.1:9091`). `GET /healthz` on `:19530` is 404.
 
