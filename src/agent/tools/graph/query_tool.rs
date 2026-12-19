@@ -304,7 +304,7 @@ impl ToolMeta for GraphQueryTool {
                 },
                 "query": {
                     "type": "string",
-                    "description": "Read-only Cypher query (for 'query' operation): MATCH, WITH, RETURN and similar. Write clauses are refused. Use get_schema first to understand available types."
+                    "description": "Read-only Cypher query (for 'query' operation): MATCH, WITH, RETURN and similar. Write clauses are refused. Outside strings use plain ASCII, and quote a non-ASCII name with backticks. Use get_schema first to understand available types."
                 },
                 "params": {
                     "type": "object",
