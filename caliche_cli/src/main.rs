@@ -711,6 +711,7 @@ fn main() -> anyhow::Result<()> {
         .context("failed to start the agent runtime")?;
     let result = runtime.block_on(caliche_cli::shutdown::run_with_task_ledger(
         caliche_cli::shutdown::task_ledger_dir(),
+        caliche_cli::shutdown::ledger_requirement(args.server),
         Box::pin(run(args)),
     ));
     // Dropping the runtime would wait for every blocking task, such as a
