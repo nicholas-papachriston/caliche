@@ -5,6 +5,7 @@
 
 use anyhow::Result;
 use caliche::persistence::task_ledger;
+use caliche_server::shutdown::{ALLOW_NO_TASK_LEDGER_ENV, LedgerRequirement};
 use std::future::Future;
 use std::path::PathBuf;
 use tokio::sync::OnceCell;
@@ -18,22 +19,51 @@ pub fn task_ledger_dir() -> Result<PathBuf> {
     Ok(crate::storage::cli_home_dir()?.join(".caliche"))
 }
 
+/// How much the ledger matters for this run. `caliche --server` follows
+/// the server rule ([`LedgerRequirement::from_env`]); every other mode keeps
+/// running without a ledger.
+#[must_use]
+pub fn ledger_requirement(server: bool) -> LedgerRequirement {
+    if server {
+        LedgerRequirement::from_env()
+    } else {
+        LedgerRequirement::Optional
+    }
+}
+
 /// Install the task ledger in `data_dir`, run `body`, then stop the ledger.
 ///
 /// The ledger writer runs on the current runtime, so the stop must finish
 /// before the runtime goes away; it commits queued writes, or saves them for
-/// the next start. A missing `data_dir` or a ledger that cannot open is
-/// logged and `body` runs without it. When both `body` and the stop fail,
-/// `body`'s error is returned.
+/// the next start.
+///
+/// When `data_dir` is missing or the ledger cannot open, a
+/// [`LedgerRequirement::Required`] ledger returns an error that names the
+/// directory, and `body` does not run. An
+/// [`LedgerRequirement::Optional`] ledger logs the failure, and `body` runs
+/// without it. When both `body` and the stop fail, `body`'s error is
+/// returned.
 pub async fn run_with_task_ledger<T>(
     data_dir: Result<PathBuf>,
+    requirement: LedgerRequirement,
     body: impl Future<Output = Result<T>>,
 ) -> Result<T> {
-    let installed = match data_dir {
-        Ok(dir) => task_ledger::install(&dir).await,
-        Err(error) => Err(error),
+    let installed = match &data_dir {
+        Ok(dir) => task_ledger::install(dir).await,
+        Err(error) => Err(anyhow::anyhow!("{error:#}")),
     };
     if let Err(error) = installed {
+        if requirement == LedgerRequirement::Required {
+            let location = match &data_dir {
+                Ok(dir) => dir.display().to_string(),
+                Err(_) => "no home directory".to_owned(),
+            };
+            anyhow::bail!(
+                "CALICHE_ENV=production requires a task ledger, and it cannot open in \
+                 {location}: {error:#}; make the directory writable, set HOME, or set \
+                 {ALLOW_NO_TASK_LEDGER_ENV}=1 to run without one"
+            );
+        }
         tracing::error!(
             error = %format!("{error:#}"),
             "task ledger unavailable; tasks are not recorded"

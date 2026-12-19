@@ -160,7 +160,7 @@ These paths do not follow `CALICHE_CONFIG_DIR`:
 | CLI session DB | `~/.caliche/caliche.db`, from `HOME` |
 | CLI task ledger | `~/.caliche/tasks.db`, beside the session DB |
 
-`caliche --server` uses the CLI task ledger, so its `tasks.db` follows `HOME` even when `CALICHE_CONFIG_DIR` is set.
+`caliche --server` uses the CLI task ledger, so its `tasks.db` follows `HOME` even when `CALICHE_CONFIG_DIR` is set. Under `CALICHE_ENV=production`, `caliche --server` also refuses to start when that `tasks.db` cannot open, unless `CALICHE_ALLOW_NO_TASK_LEDGER=1`. Other CLI modes run without the ledger.
 
 The CLI configuration file can also configure session sharing:
 

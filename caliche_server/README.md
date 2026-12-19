@@ -291,7 +291,7 @@ The server reads the same variables as the rest of Caliche. It reads a `.env` fi
 | `CALICHE_REQUIRE_AUTH` | `false` | Requires a valid JWT on most `/api/*` routes. It fails at startup without `JWT_ENABLED=true`. |
 | `CALICHE_PUBLIC_CHAT` | `false` | Keeps `POST /api/chat/stream` open while `CALICHE_REQUIRE_AUTH` is on. |
 | `CALICHE_ENV` | None | `production` refuses to start without JWT and `CALICHE_REQUIRE_AUTH`, unless `CALICHE_ALLOW_INSECURE_PRODUCTION=1`. |
-| `CALICHE_ALLOW_NO_TASK_LEDGER` | `false` | Lets the production profile start when the task ledger (`tasks.db`) cannot open. Without it, `CALICHE_ENV=production` refuses to start and names the directory. Other profiles log the failure and run without recording tasks. |
+| `CALICHE_ALLOW_NO_TASK_LEDGER` | `false` | Lets the production profile start when the task ledger (`tasks.db`) cannot open. Without it, `CALICHE_ENV=production` refuses to start the standalone binary or `caliche --server`, and names the directory. Other profiles log the failure and run without recording tasks. |
 | `CALICHE_ALLOW_UNAUTH_ORCHESTRATION` | `false` | Opens `/api/orchestration/*` and `/api/workflows/*` without a JWT, for local use. The production profile ignores it. |
 | `CALICHE_TRUSTED_PROXY`, `CALICHE_TRUSTED_PROXY_CIDRS` | Off | Trusts `X-Forwarded-For` only from a peer in the listed CIDR ranges. |
 | `CALICHE_FILE_BROWSING` | `false` | Turns on the file routes, limited to `CALICHE_WORKSPACE`. |

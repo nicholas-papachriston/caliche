@@ -11,6 +11,7 @@ use axum::Json;
 use axum::extract::State;
 use caliche::persistence::task_ledger::{TASKS_DB_FILE, TaskLedger};
 use caliche_cli::shutdown::run_with_task_ledger;
+use caliche_server::shutdown::LedgerRequirement;
 use serde_json::{Value, json};
 use sqlx::SqlitePool;
 use sqlx::sqlite::SqliteConnectOptions;
@@ -375,9 +376,11 @@ async fn server_sigterm_keeps_a_task_recorded_during_the_drain() -> anyhow::Resu
 
 #[tokio::test(flavor = "multi_thread")]
 async fn no_home_runs_the_cli_without_the_ledger() -> anyhow::Result<()> {
-    let ran = run_with_task_ledger(Err(anyhow::anyhow!("no home directory")), async {
-        Ok("ran")
-    })
+    let ran = run_with_task_ledger(
+        Err(anyhow::anyhow!("no home directory")),
+        LedgerRequirement::Optional,
+        async { Ok("ran") },
+    )
     .await?;
     assert_eq!(ran, "ran");
     Ok(())
