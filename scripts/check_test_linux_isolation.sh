@@ -62,7 +62,7 @@ assert_isolated() {
   local call="$1"
   local label="$2"
   local flag
-  for flag in --pull=never RUSTUP_AUTO_INSTALL=0 RUSTUP_TOOLCHAIN=1.92.0; do
+  for flag in --pull=never RUSTUP_AUTO_INSTALL=0 RUSTUP_TOOLCHAIN=1.100.1; do
     grep -Fxq -- "$flag" "$call" || fail "${label}: docker run without [${flag}]"
   done
 }
@@ -70,16 +70,16 @@ assert_isolated() {
 run_case other "rustc 1.93.0 (254b59607 2026-01-19)" 0
 [[ "$case_status" -eq 1 ]] || fail "other toolchain: status ${case_status}"
 [[ "$(call_count "$case_calls")" == "1" ]] || fail "other toolchain: the tests ran"
-assert_contains "$case_out" "runs [rustc 1.93.0 (254b59607 2026-01-19)], not Rust 1.92.0" "other toolchain"
+assert_contains "$case_out" "runs [rustc 1.93.0 (254b59607 2026-01-19)], not Rust 1.100.1" "other toolchain"
 assert_contains "$case_out" "installs no toolchain" "other toolchain"
 
-run_case missing "error: toolchain '1.92.0-x86_64-unknown-linux-gnu' is not installed" 1
+run_case missing "error: toolchain '1.100.1-x86_64-unknown-linux-gnu' is not installed" 1
 [[ "$case_status" -eq 1 ]] || fail "missing toolchain: status ${case_status}"
 [[ "$(call_count "$case_calls")" == "1" ]] || fail "missing toolchain: the tests ran"
-assert_contains "$case_out" "toolchain '1.92.0-x86_64-unknown-linux-gnu' is not installed" "missing toolchain"
-assert_contains "$case_out" "cannot run Rust 1.92.0 without pulling or installing" "missing toolchain"
+assert_contains "$case_out" "toolchain '1.100.1-x86_64-unknown-linux-gnu' is not installed" "missing toolchain"
+assert_contains "$case_out" "cannot run Rust 1.100.1 without pulling or installing" "missing toolchain"
 
-run_case pinned "rustc 1.92.0 (ded5c06cf 2025-12-08)" 0
+run_case pinned "rustc 1.100.1 (20ddd0171 2026-11-25)" 0
 [[ "$case_status" -eq 0 ]] || fail "pinned toolchain: status ${case_status}: ${case_out}"
 [[ "$(call_count "$case_calls")" == "2" ]] || fail "pinned toolchain: $(call_count "$case_calls") docker calls, want 2"
 [[ "$(tail -n 2 "${case_calls}/1" | tr '\n' ' ')" == "rustc --version " ]] \

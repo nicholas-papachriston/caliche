@@ -240,7 +240,7 @@ async fn collect_all(handles: Vec<JoinHandle<BranchExecutionResult>>) -> Result<
         };
 
         match collection.merge_target.as_deref() {
-            None => collection.merge_target = Some(found_merge.clone()),
+            None => collection.merge_target = Some(found_merge),
             Some(existing) if existing == found_merge => {}
             Some(existing) => {
                 collection.failure = Some(format!(

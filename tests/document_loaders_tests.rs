@@ -8,10 +8,6 @@ mod loader_tests {
     use std::io::Write;
     use tempfile::TempDir;
 
-    #[expect(
-        clippy::expect_used,
-        reason = "test helper: a failure fails the calling test"
-    )]
     fn create_temp_file(dir: &TempDir, name: &str, content: &str) -> String {
         let path = dir.path().join(name);
         let mut file = fs::File::create(&path).expect("File creation should succeed");

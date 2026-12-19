@@ -30,7 +30,7 @@
 # ==============================================================================
 # Stage 1: Chef - Prepare cargo-chef for dependency caching
 # ==============================================================================
-FROM rust:1.92-slim AS chef
+FROM rust:1.100.1-slim AS chef
 
 WORKDIR /app
 

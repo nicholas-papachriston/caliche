@@ -736,10 +736,6 @@ mod fs_edit_search_read {
         WorkspaceGuard
     }
 
-    #[expect(
-        clippy::expect_used,
-        reason = "test helper: a failure fails the calling test"
-    )]
     async fn write_file(dir: &Path, name: &str, body: &str) -> PathBuf {
         let path = dir.join(name);
         tokio::fs::write(&path, body).await.expect("write fixture");
@@ -1005,10 +1001,6 @@ mod fs_edit_search_read {
         );
     }
 
-    #[expect(
-        clippy::panic,
-        reason = "test helper: a failure fails the calling test"
-    )]
     fn line_with_low_byte(low: &str, avoid: &[String]) -> String {
         assert!(
             avoid
@@ -1025,10 +1017,6 @@ mod fs_edit_search_read {
         panic!("no fixture line with low byte {low}");
     }
 
-    #[expect(
-        clippy::panic,
-        reason = "test helper: a failure fails the calling test"
-    )]
     fn filler_without_low_byte(slot: usize, low: &str) -> String {
         for salt in 0..1_000 {
             let text = format!("pad-{slot}-{salt}");

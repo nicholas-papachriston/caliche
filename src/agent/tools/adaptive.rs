@@ -72,7 +72,7 @@ impl ToolSelector for AdaptiveSelector {
         let selected_count = scored.len().min(context.constraints.max_tools);
         for (_combined, score, tool) in scored.into_iter().take(selected_count) {
             result.selected_tools.push(tool.name.clone());
-            result.scores.insert(tool.name.clone(), score.clone());
+            result.scores.insert(tool.name.clone(), score);
             result.estimated_cost += tool.cost.score();
         }
 

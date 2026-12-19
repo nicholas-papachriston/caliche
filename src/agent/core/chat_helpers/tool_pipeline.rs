@@ -144,7 +144,7 @@ pub async fn validate_and_filter_tool_calls(
                 outcome.invalid.push((
                     tc.idx,
                     tc.id,
-                    tc.name.clone(),
+                    tc.name,
                     report
                         .suggestion
                         .map_or_else(|| Cow::borrowed("Redundant tool call"), Cow::owned),
@@ -194,7 +194,7 @@ pub async fn validate_and_filter_tool_calls(
             outcome.invalid.push((
                 tc.idx,
                 tc.id,
-                tc.name.clone(),
+                tc.name,
                 Cow::borrowed("Permission mode is DenyAll"),
             ));
             continue;
@@ -210,7 +210,7 @@ pub async fn validate_and_filter_tool_calls(
             outcome.invalid.push((
                 tc.idx,
                 tc.id,
-                tc.name.clone(),
+                tc.name,
                 Cow::owned(format!(
                     "http does not support local file URL '{local_url}'; use fs with op=list/read/grep for local filesystem access"
                 )),

@@ -199,7 +199,7 @@ mod impl_ {
                     .to_string();
 
                 let chunk = Chunk {
-                    id: id.clone(),
+                    id,
                     doc_id,
                     content,
                     vector: std::sync::Arc::from([]),

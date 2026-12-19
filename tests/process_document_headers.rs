@@ -25,20 +25,12 @@ fn metadata(dimensions: &str, color: &str) -> Report {
     )
 }
 
-#[expect(
-    clippy::expect_used,
-    reason = "test helper: a failure fails the calling test"
-)]
 fn encode(image: &DynamicImage, format: ImageFormat) -> Vec<u8> {
     let mut bytes = Cursor::new(Vec::new());
     image.write_to(&mut bytes, format).expect("encode image");
     bytes.into_inner()
 }
 
-#[expect(
-    clippy::expect_used,
-    reason = "test helper: a failure fails the calling test"
-)]
 fn fixture(name: &str) -> Vec<u8> {
     std::fs::read(Path::new(FIXTURES).join(name)).expect("read fixture")
 }
@@ -54,10 +46,6 @@ fn bmp_top_down() -> Vec<u8> {
 }
 
 /// A 3x2 uncompressed 8-bit grayscale TIFF in either byte order.
-#[expect(
-    clippy::expect_used,
-    reason = "test helper: a failure fails the calling test"
-)]
 fn tiff(big_endian: bool) -> Vec<u8> {
     let u16b = |v: u16| {
         if big_endian {
@@ -108,10 +96,6 @@ fn tiff(big_endian: bool) -> Vec<u8> {
 }
 
 /// A PNG whose header is valid but whose image data fails its checksum.
-#[expect(
-    clippy::expect_used,
-    reason = "test helper: a failure fails the calling test"
-)]
 fn png_with_corrupt_pixels() -> Vec<u8> {
     let mut bytes = encode(
         &DynamicImage::ImageRgb8(RgbImage::new(4, 3)),
@@ -169,10 +153,6 @@ fn cases() -> Vec<(&'static str, Vec<u8>, Report)> {
     ]
 }
 
-#[expect(
-    clippy::expect_used,
-    reason = "test helper: a failure fails the calling test"
-)]
 async fn report(dir: &Path, name: &str, bytes: &[u8]) -> Report {
     let path = dir.join(name.replace(' ', "_"));
     std::fs::write(&path, bytes).expect("write image");
