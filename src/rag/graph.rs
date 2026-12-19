@@ -248,7 +248,17 @@ JSON array:"#,
         let mut node_ids = HashMap::new();
         let mut indexed_count = 0;
 
-        for triplet in triplets {
+        for mut triplet in triplets {
+            // Relations and types come from extracted text, and graph
+            // backends accept only plain names for them.
+            let Some(relation) = graph_name(&triplet.relation) else {
+                tracing::warn!(relation = %triplet.relation, "Skipping triplet: relation has no usable name");
+                continue;
+            };
+            triplet.relation = relation;
+            triplet.subject_type = triplet.subject_type.as_deref().and_then(graph_name);
+            triplet.object_type = triplet.object_type.as_deref().and_then(graph_name);
+
             // Create or get subject node
             let subject_id = format!("entity:{}", triplet.subject);
             if !node_ids.contains_key(&subject_id) {
@@ -534,6 +544,24 @@ pub struct GraphSearchResult {
     pub context: String,
 }
 
+/// `text` as a graph label or edge type: each run of characters other than
+/// ASCII letters and digits becomes one `_`, edges trimmed, `_` put in front
+/// of a leading digit, at most 63 characters. `None` when nothing is left.
+fn graph_name(text: &str) -> Option<String> {
+    let words: Vec<&str> = text
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    let joined = words.join("_");
+    let name = if joined.starts_with(|c: char| c.is_ascii_digit()) {
+        format!("_{joined}")
+    } else {
+        joined
+    };
+    let name: String = name.chars().take(63).collect();
+    (!name.is_empty()).then_some(name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -596,6 +624,47 @@ mod tests {
                     .to_string()
             )
         );
+    }
+
+    /// Relations and types from extracted text are stored as plain names; a
+    /// triplet whose relation has no letters or digits is skipped.
+    #[tokio::test]
+    async fn extracted_relations_and_types_become_plain_names() {
+        let reply = r#"[
+            {"subject": "Ada", "relation": "works at", "object": "Acme", "object_type": "Tech Company!"},
+            {"subject": "Ada", "relation": "2nd) DETACH DELETE (x", "object": "Bo"},
+            {"subject": "Ada", "relation": "--", "object": "Cy"}
+        ]"#;
+        let provider: Arc<dyn Provider> = Arc::new(MockProvider::new(vec![reply.to_string()]));
+        let backend = Arc::new(InMemoryGraphBackend::new());
+        let indexer = GraphIndexer::new(Arc::new(NoEmbeddings), backend.clone(), Some(provider));
+        indexer
+            .index_chunk("Ada works at Acme.", "chunk-1")
+            .await
+            .expect("index");
+        let mut edge_types: Vec<String> = Vec::new();
+        for edge_type in ["works_at", "_2nd_DETACH_DELETE_x"] {
+            for edge in backend.get_edges_by_type(edge_type).await.expect("edges") {
+                edge_types.push(format!(
+                    "{} -{}-> {}",
+                    edge.source_id, edge.edge_type, edge.target_id
+                ));
+            }
+        }
+        assert_eq!(
+            edge_types,
+            vec![
+                "entity:Ada -works_at-> entity:Acme".to_owned(),
+                "entity:Ada -_2nd_DETACH_DELETE_x-> entity:Bo".to_owned(),
+            ]
+        );
+        let acme = backend
+            .get_node("entity:Acme")
+            .await
+            .expect("get")
+            .expect("stored");
+        assert_eq!(acme.node_type, "Tech_Company");
+        assert_eq!(backend.count_edges().await.expect("count"), 2);
     }
 
     #[tokio::test]

@@ -337,6 +337,10 @@ name = "graph_integration"
 required-features = ["tokio"]
 
 [[test]]
+name = "graph_query_safety"
+required-features = ["graph-age", "graph-neo4j"]
+
+[[test]]
 name = "hnsw_index_tests"
 required-features = ["tokio", "hnsw"]
 
