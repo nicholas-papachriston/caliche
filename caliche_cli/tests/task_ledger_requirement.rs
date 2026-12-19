@@ -101,7 +101,11 @@ async fn wait_until_listening(port: u16, server: &mut Child, home: &Home) -> any
 /// The server is still running once it listens; stop it.
 async fn assert_running_then_kill(mut server: Child, home: &Home) -> anyhow::Result<()> {
     tokio::time::sleep(Duration::from_millis(500)).await;
-    assert!(server.try_wait()?.is_none(), "server exited\n{}", home.log());
+    assert!(
+        server.try_wait()?.is_none(),
+        "server exited\n{}",
+        home.log()
+    );
     server.kill().await?;
     Ok(())
 }
