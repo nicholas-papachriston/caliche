@@ -7,6 +7,7 @@ Inside the container, the server listens on `0.0.0.0` so that Docker can publish
 ```bash
 docker build -t caliche-server .
 docker run --rm -p 127.0.0.1:3000:3000 \
+  -v caliche-data:/app/data \
   -e JWT_ENABLED=true \
   -e JWT_PUBLIC_KEY="<pem>" \
   -e JWT_AUDIENCE="<audience>" \
@@ -15,6 +16,8 @@ docker run --rm -p 127.0.0.1:3000:3000 \
   -e PLUGIN_HTTP_ALLOWLIST="<hosts>" \
   caliche-server
 ```
+
+The image sets `CALICHE_CONFIG_DIR=/app/data`, a directory owned by the unprivileged `appuser`. The server keeps its task ledger (`tasks.db`), `plugins.db`, `mcp.json`, and `server.lock` there. `/app/data` is a volume: mount a named volume or a host directory on it to keep that state when the container is replaced. A host directory must be writable by the container's `appuser`.
 
 Setting `CALICHE_ALLOW_INSECURE_PRODUCTION=1` starts the image without these authentication settings. Use it only for a local test.
 

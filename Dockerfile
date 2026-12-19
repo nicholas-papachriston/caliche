@@ -8,6 +8,9 @@
 # The runtime stage sets CALICHE_ENV=production. The process refuses to
 # start until JWT auth is configured.
 #
+# Server state lives in /app/data (CALICHE_CONFIG_DIR). Mount a volume there,
+# for example `-v caliche-data:/app/data`, to keep the task ledger.
+#
 # Local open bind (still publish on loopback):
 #   docker build -t caliche-server .
 #   docker run --rm -p 127.0.0.1:3000:3000 \
@@ -272,7 +275,16 @@ WORKDIR /app
 
 COPY --from=builder /usr/local/bin/caliche_server ./caliche_server
 
-RUN chown appuser:appuser /app/caliche_server
+# `useradd -r` gives appuser no home directory, so the platform data and
+# config directories cannot be created. /app/data holds the task ledger
+# (tasks.db), plugins.db, mcp.json and server.lock instead. Mount a volume
+# there to keep them across container restarts.
+RUN mkdir -p /app/data && \
+    chown appuser:appuser /app/caliche_server /app/data
+
+ENV CALICHE_CONFIG_DIR=/app/data
+
+VOLUME /app/data
 
 USER appuser
 
