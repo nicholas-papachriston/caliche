@@ -289,24 +289,42 @@ Weaviate (`127.0.0.1:8081`, container port 8080).
 `GET /healthz` (`127.0.0.1:9091`). `GET /healthz` on `:19530` is 404.
 
 Milvus keeps its data on three named volumes: `milvus-etcd` (metadata),
-`milvus-minio` (segment objects), and `milvus-data`. Back up all three together.
+`milvus-objects` (segment objects), and `milvus-data`. Back up all three
+together.
 
-Earlier versions of this file kept the `milvus-minio` objects in `/tmp/data`
-inside the container, with no volume. Recreating that container on this file
-loses them, and Milvus can then no longer load its collections. Before the
-first `up` on this file, save the objects to a tar file (which is also the
-backup), create the new volume, and restore the objects into it:
+Earlier versions of this file ran Milvus's MinIO as `milvus-minio`, with its
+objects in `/tmp/data` inside the container and no volume. The service is now
+`milvus-objects`, so a plain `up` on this file leaves the old `milvus-minio`
+container in place as an orphan, with its objects, and starts Milvus against
+the new, empty `milvus-objects` volume. Milvus cannot load its collections until
+the objects are moved. Do not pass `--remove-orphans` before the move. The move
+saves the old objects to a tar file (which is also the backup), stops if that
+fails or the tar holds no files, restores them into the new volume while its
+MinIO is stopped, and restarts Milvus:
 
 ```bash
-compose() { docker compose -f docker-compose.example.yml --profile milvus "$@"; }
-compose stop milvus milvus-minio
-docker cp "$(compose ps -aq milvus-minio)":/tmp/data - > milvus-minio-data.tar
-compose up --no-start milvus-minio
-volume=$(docker inspect -f '{{range .Mounts}}{{.Name}}{{end}}' "$(compose ps -aq milvus-minio)")
-docker run --rm -i -v "$volume":/data alpine \
-  sh -c 'tar -x -C /data --strip-components=1 && chown -R 65532:65532 /data' < milvus-minio-data.tar
-compose up -d --wait milvus
+(
+  set -e
+  compose() { docker compose -f docker-compose.example.yml --profile milvus "$@"; }
+  compose up --no-start milvus-objects
+  new=$(compose ps -aq milvus-objects)
+  project=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$new")
+  old=$(docker ps -aq --filter "label=com.docker.compose.project=$project" \
+    --filter label=com.docker.compose.service=milvus-minio)
+  [ -n "$old" ]
+  compose stop milvus milvus-objects
+  docker stop "$old"
+  docker cp "$old":/tmp/data - > milvus-minio-data.tar
+  tar -tf milvus-minio-data.tar | grep -qv '/$'
+  volume=$(docker inspect -f '{{range .Mounts}}{{.Name}}{{end}}' "$new")
+  docker run --rm -i -v "$volume":/data alpine \
+    sh -c 'tar -x -C /data --strip-components=1 && chown -R 65532:65532 /data' < milvus-minio-data.tar
+  compose up -d --wait milvus
+)
 ```
+
+Once Milvus reads its collections again, remove the old container with
+`docker compose -f docker-compose.example.yml --profile milvus up -d --remove-orphans`.
 
 Milvus supports moving to 2.6 only from 2.5.16 or later. If the volumes hold
 data from an older 2.5 release (the earlier pin was `v2.5.10`), back them up,

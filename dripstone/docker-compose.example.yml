@@ -139,7 +139,11 @@ services:
     volumes:
       - milvus-etcd:/etcd
 
-  milvus-minio:
+  # Milvus's MinIO. Earlier versions of this file named this service
+  # milvus-minio and kept its objects in /tmp/data inside the container. The
+  # new name makes Compose leave that old container in place as an orphan, so
+  # a plain `up` does not delete those objects.
+  milvus-objects:
     profiles: ["milvus"]
     image: cgr.dev/chainguard/minio@sha256:4692462f35d97d7e82c30371d82f057703c5d9489bcae726010594c812f2d285
     environment:
@@ -147,7 +151,9 @@ services:
       MINIO_ROOT_PASSWORD: minioadmin
     command: ["server", "/data"]
     volumes:
-      - milvus-minio:/data
+      # An existing stack must copy the old milvus-minio objects into this
+      # volume with the README move before Milvus uses its data.
+      - milvus-objects:/data
 
   milvus:
     profiles: ["milvus"]
@@ -160,7 +166,7 @@ services:
       - seccomp:unconfined
     environment:
       ETCD_ENDPOINTS: milvus-etcd:2379
-      MINIO_ADDRESS: milvus-minio:9000
+      MINIO_ADDRESS: milvus-objects:9000
       MINIO_ACCESS_KEY_ID: minioadmin
       MINIO_SECRET_ACCESS_KEY: minioadmin
       # Keep the message queue that 2.5 standalone uses. Milvus does not
@@ -171,7 +177,7 @@ services:
       - "127.0.0.1:9091:9091"
     depends_on:
       - milvus-etcd
-      - milvus-minio
+      - milvus-objects
     volumes:
       - milvus-data:/var/lib/milvus
     # `up --wait` waits for this check, so an upgrade step is not stopped
@@ -185,5 +191,5 @@ services:
 
 volumes:
   milvus-etcd:
-  milvus-minio:
+  milvus-objects:
   milvus-data:
