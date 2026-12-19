@@ -338,7 +338,7 @@ services:
     restart: unless-stopped
 
   qdrant:
-    image: qdrant/qdrant:v1.14.1
+    image: qdrant/qdrant:v1.20.4
     environment:
       QDRANT__SERVICE__API_KEY: ${STACK_QDRANT_API_KEY:-caliche_dev_qdrant}
     ports:
