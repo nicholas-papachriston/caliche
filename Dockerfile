@@ -246,16 +246,16 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     if [ "$RELEASE_FAST" = "1" ]; then \
         echo "Building application (fast mode)..." && \
         cargo build --release --package caliche_server --features app --bin caliche_server && \
-        cp /app/target/release/caliche_server /app/caliche_server; \
+        cp /app/target/release/caliche_server /usr/local/bin/caliche_server; \
     else \
         echo "Building application (optimized mode)..." && \
         CARGO_PROFILE_RELEASE_DEBUG=0 \
         CARGO_PROFILE_RELEASE_OPT_LEVEL="z" \
         CARGO_PROFILE_RELEASE_LTO=true \
         cargo build --release --package caliche_server --features app --bin caliche_server && \
-        cp /app/target/release/caliche_server /app/caliche_server; \
+        cp /app/target/release/caliche_server /usr/local/bin/caliche_server; \
     fi && \
-    strip /app/caliche_server
+    strip /usr/local/bin/caliche_server
 
 # ==============================================================================
 # Stage 4: Runtime - Minimal production image
@@ -270,7 +270,7 @@ RUN groupadd -r appuser && useradd -r -g appuser appuser
 
 WORKDIR /app
 
-COPY --from=builder /app/caliche_server ./caliche_server
+COPY --from=builder /usr/local/bin/caliche_server ./caliche_server
 
 RUN chown appuser:appuser /app/caliche_server
 
