@@ -33,7 +33,7 @@ Usage: ./caliche rust <subcommand>
   clippy             Clippy with -D warnings on root, ACP client, CLI, server, the feature presets, sandbox, and dripstone
   clippy-strict      Opt-in pedantic/nursery/cargo Clippy
   fmt / fmt-check    Format Rust or check formatting
-  complexity         McCabe CCN via uvx lizard (--gate is CCN-only deny in ./caliche ci)
+  complexity         McCabe CCN via uvx lizard 1.26.2 (--gate is CCN-only deny in ./caliche ci)
   clean / doc
 EOF
 }
@@ -697,7 +697,8 @@ EOF
       cat <<'EOF'
 Usage: ./caliche rust complexity [--gate] [--csv PATH] [--threshold N]
 
-  McCabe CCN report via uvx lizard. Default threshold is 20.
+  McCabe CCN report via uvx lizard 1.26.2. Default threshold is 20.
+  Test files (tests/, tests.rs, *_tests.rs) are not checked.
   Default mode is an audit report. NLOC and parameter warnings do not fail
   when --gate is set. Clippy cognitive_complexity stays off the deny set.
 
@@ -735,6 +736,18 @@ EOF
     done
     export PATH="${HOME}/.local/bin:${PATH}"
     need_cmd uvx
+    # One lizard release, so the stage does not move when lizard changes how
+    # it counts. Raise it in its own change, with the functions it newly flags
+    # split in that change.
+    lizard=(uvx "lizard==1.26.2")
+    # The limit covers product code. Test files are skipped: integration tests
+    # under tests/, and the unit-test modules in tests.rs and *_tests.rs files.
+    lizard_excludes=(
+      -x '*/tests/*'
+      -x '*/tests.rs'
+      -x '*_tests.rs'
+      -x '*/shotput/*'
+    )
     lizard_paths=(
       src
       crates/caliche_acp_client/src
@@ -753,8 +766,7 @@ EOF
         -a 99
         -w
         -s cyclomatic_complexity
-        -x '*/tests/*'
-        -x '*/shotput/*'
+        "${lizard_excludes[@]}"
       )
     else
       lizard_args=(
@@ -764,13 +776,12 @@ EOF
         -a 8
         -w
         -s cyclomatic_complexity
-        -x '*/tests/*'
-        -x '*/shotput/*'
+        "${lizard_excludes[@]}"
       )
     fi
     if [[ -n "$csv_path" ]]; then
       step "Writing lizard CSV to ${csv_path}"
-      uvx lizard "${lizard_paths[@]}" "${lizard_args[@]}" --csv >"$csv_path"
+      "${lizard[@]}" "${lizard_paths[@]}" "${lizard_args[@]}" --csv >"$csv_path"
     fi
     if [[ "$gate" -eq 1 ]]; then
       step "McCabe CCN via lizard (merge gate CCN 20, NLOC/params ignored)"
@@ -778,7 +789,7 @@ EOF
       step "McCabe CCN via lizard (threshold ${threshold})"
     fi
     set +e
-    uvx lizard "${lizard_paths[@]}" "${lizard_args[@]}"
+    "${lizard[@]}" "${lizard_paths[@]}" "${lizard_args[@]}"
     lizard_status=$?
     set -e
     if [[ "$lizard_status" -eq 0 ]]; then
