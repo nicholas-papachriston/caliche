@@ -491,11 +491,15 @@ impl MilvusEmbeddingBackend {
         let Some(collection) = self.existing_collection(namespace).await? else {
             return Ok(Vec::new());
         };
-        if limit.is_none() {
+        // One query returns at most MAX_QUERY_WINDOW rows. A list that asks
+        // for more (no limit, or a larger one) fails if the namespace holds
+        // more, rather than return a silently cut list.
+        let wanted = limit.unwrap_or(usize::MAX);
+        if wanted > MAX_QUERY_WINDOW {
             let total = self.count_matching(&collection, "").await?;
             if total > MAX_QUERY_WINDOW {
                 return Err(DripstoneError::storage(format!(
-                    "milvus namespace {namespace} holds {total} records; list returns at most {MAX_QUERY_WINDOW}, so pass a limit"
+                    "milvus namespace {namespace} holds {total} records; list returns at most {MAX_QUERY_WINDOW}, so pass a limit of at most {MAX_QUERY_WINDOW}"
                 )));
             }
         }
@@ -504,7 +508,7 @@ impl MilvusEmbeddingBackend {
                 &collection,
                 "",
                 &RECORD_FIELDS,
-                Some(limit.unwrap_or(MAX_QUERY_WINDOW)),
+                Some(wanted.min(MAX_QUERY_WINDOW)),
             )
             .await?;
         rows.iter()
