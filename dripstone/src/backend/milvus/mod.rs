@@ -619,6 +619,18 @@ impl MilvusBackend {
     }
 }
 
+/// Turn the `distance` Milvus reports for a hit into a score where higher is
+/// closer. For `COSINE` and `IP` Milvus already reports a similarity, so it
+/// is the score. For `L2` and `L1` it reports a distance, mapped to
+/// `1 / (1 + distance)`.
+fn score_from_distance(metric: Metric, distance: f32) -> f32 {
+    if metric.higher_is_better() {
+        distance
+    } else {
+        1.0 / (1.0 + distance)
+    }
+}
+
 #[async_trait]
 impl Backend for MilvusBackend {
     fn capabilities(&self) -> Capabilities {
@@ -758,8 +770,7 @@ impl Backend for MilvusBackend {
                 })
                 .transpose()?
                 .unwrap_or(0.0);
-            // Convert distance to similarity score (lower distance = higher similarity)
-            let score = 1.0 / (1.0 + distance);
+            let score = score_from_distance(query.metric, distance);
 
             let record = extract_record(namespace, hit)?;
             let chunk = chunk_envelope::decode_chunk(&record, Some(namespace))?;
@@ -819,7 +830,25 @@ impl Backend for MilvusBackend {
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_namespace, encode_namespace, validate_prefix};
+    use super::{decode_namespace, encode_namespace, score_from_distance, validate_prefix};
+    use crate::core::Metric;
+
+    #[test]
+    fn score_is_the_similarity_for_cosine_and_ip_and_shrinks_with_l2_and_l1() {
+        let cases = [
+            (Metric::Cosine, 0.6, 0.6),
+            (Metric::DotProduct, 2.0, 2.0),
+            (Metric::Euclidean, 0.8, 0.555_555_6),
+            (Metric::Manhattan, 1.0, 0.5),
+        ];
+        for (metric, distance, expected) in cases {
+            let score = score_from_distance(metric, distance);
+            assert!(
+                (score - expected).abs() < 1e-6,
+                "{metric:?}: distance {distance} gave score {score}, expected {expected}"
+            );
+        }
+    }
 
     #[test]
     fn namespace_encoding_is_a_valid_collection_suffix() {
