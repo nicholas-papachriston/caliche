@@ -54,14 +54,20 @@ services:
   # The public Chainguard registry only publishes `latest` / `latest-dev`
   # (version tags are not anonymously pullable). Pin the multi-arch index
   # digest of `latest` resolved 2026-09-30 (image created 2026-09-30T00:01:35Z).
-  minio:
+  # Earlier versions of this file named this service minio and kept its
+  # objects in /tmp/data inside the container. The new name makes Compose
+  # leave that old container in place as an orphan, so a plain `up` does not
+  # delete those objects.
+  objects:
     image: cgr.dev/chainguard/minio@sha256:4692462f35d97d7e82c30371d82f057703c5d9489bcae726010594c812f2d285
     command: ["server", "/data", "--console-address", ":9001"]
     environment:
       MINIO_ROOT_USER: minioadmin
       MINIO_ROOT_PASSWORD: minioadmin
     volumes:
-      - minio-data:/data
+      # An existing stack must copy the old minio objects into this volume
+      # with the README move before it uses them.
+      - objects:/data
     ports:
       - "127.0.0.1:9000:9000"
       - "127.0.0.1:9001:9001"
@@ -184,6 +190,6 @@ services:
       start_period: 90s
 
 volumes:
-  minio-data:
+  objects:
   milvus-etcd:
   milvus-data:

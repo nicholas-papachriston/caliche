@@ -280,28 +280,49 @@ docker compose -f docker-compose.example.yml --profile milvus up -d
 ```
 
 Published ports bind to `127.0.0.1` only. Default services: Redis
-(`127.0.0.1:6379`), PostgreSQL with pgvector (`127.0.0.1:5433`), MinIO
-(`127.0.0.1:9000`, digest-pinned Chainguard image), Qdrant (`127.0.0.1:6333`).
+(`127.0.0.1:6379`), PostgreSQL with pgvector (`127.0.0.1:5433`), MinIO as
+`objects` (`127.0.0.1:9000`, digest-pinned Chainguard image), Qdrant (`127.0.0.1:6333`).
 `graph` adds Apache AGE (`127.0.0.1:5455`) and Neo4j Bolt (`127.0.0.1:7687`).
 `search` adds Valkey (`127.0.0.1:6380`), Chroma (`127.0.0.1:8000`), and
 Weaviate (`127.0.0.1:8081`, container port 8080).
 
-The default `minio` service keeps its objects on the `minio-data` named volume.
-Earlier versions of this file kept them in `/tmp/data` inside the container,
-with no volume, and recreating that container on this file loses them. Before
-the first `up` on this file, save the objects to a tar file (which is also the
-backup), create the new volume, and restore the objects into it:
+The default `objects` service is MinIO. It keeps its objects on the `objects`
+named volume.
+
+Earlier versions of this file ran it as `minio`, with its objects in
+`/tmp/data` inside the container and no volume. The service is now `objects`,
+so a plain `up` on this file leaves the old `minio` container in place as an
+orphan, with its objects. Until the move, that `up` cannot start `objects`,
+because the old container still holds port 9000 (`port is already allocated`),
+and the old container keeps serving its objects.
+Do not pass `--remove-orphans` before the move. The move saves the old objects
+to a tar file (which is also the backup), stops if that fails or the tar holds
+no files, restores them into the new volume while its MinIO is stopped, and
+starts MinIO:
 
 ```bash
-compose() { docker compose -f docker-compose.example.yml "$@"; }
-compose stop minio
-docker cp "$(compose ps -aq minio)":/tmp/data - > minio-data.tar
-compose up --no-start minio
-volume=$(docker inspect -f '{{range .Mounts}}{{.Name}}{{end}}' "$(compose ps -aq minio)")
-docker run --rm -i -v "$volume":/data alpine \
-  sh -c 'tar -x -C /data --strip-components=1 && chown -R 65532:65532 /data' < minio-data.tar
-compose up -d minio
+(
+  set -e
+  compose() { docker compose -f docker-compose.example.yml "$@"; }
+  compose up --no-start objects
+  new=$(compose ps -aq objects)
+  project=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$new")
+  old=$(docker ps -aq --filter "label=com.docker.compose.project=$project" \
+    --filter label=com.docker.compose.service=minio)
+  [ -n "$old" ]
+  compose stop objects
+  docker stop "$old"
+  docker cp "$old":/tmp/data - > minio-data.tar
+  tar -tf minio-data.tar | grep -qv '/$'
+  volume=$(docker inspect -f '{{range .Mounts}}{{.Name}}{{end}}' "$new")
+  docker run --rm -i -v "$volume":/data alpine \
+    sh -c 'tar -x -C /data --strip-components=1 && chown -R 65532:65532 /data' < minio-data.tar
+  compose up -d --wait objects
+)
 ```
+
+Once MinIO serves the old objects again, remove the old container with
+`docker compose -f docker-compose.example.yml up -d --remove-orphans`.
 `milvus` adds Milvus gRPC and REST v2 (`127.0.0.1:19530`) and metrics
 `GET /healthz` (`127.0.0.1:9091`). `GET /healthz` on `:19530` is 404.
 
