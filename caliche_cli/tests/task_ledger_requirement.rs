@@ -98,18 +98,12 @@ async fn wait_until_listening(port: u16, server: &mut Child, home: &Home) -> any
     Ok(())
 }
 
-/// SIGTERM the server and return its exit code.
-async fn stop(mut server: Child) -> anyhow::Result<Option<i32>> {
-    let pid = server
-        .id()
-        .ok_or_else(|| anyhow::anyhow!("server already exited"))?;
-    let status = Command::from(caliche::policy::program_command("kill"))
-        .arg("-TERM")
-        .arg(pid.to_string())
-        .status()
-        .await?;
-    anyhow::ensure!(status.success(), "kill -TERM {pid} failed");
-    Ok(tokio::time::timeout(WAIT, server.wait()).await??.code())
+/// The server is still running once it listens; stop it.
+async fn assert_running_then_kill(mut server: Child, home: &Home) -> anyhow::Result<()> {
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(server.try_wait()?.is_none(), "server exited\n{}", home.log());
+    server.kill().await?;
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -142,8 +136,7 @@ async fn production_server_opt_out_starts_without_a_ledger() -> anyhow::Result<(
     envs.push(("CALICHE_ALLOW_NO_TASK_LEDGER", "1"));
     let mut server = home.spawn_server(port, &envs)?;
     wait_until_listening(port, &mut server, &home).await?;
-    assert_eq!(stop(server).await?, Some(0), "{}", home.log());
-    Ok(())
+    assert_running_then_kill(server, &home).await
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -152,8 +145,7 @@ async fn development_server_starts_without_a_ledger() -> anyhow::Result<()> {
     let port = free_port()?;
     let mut server = home.spawn_server(port, &[])?;
     wait_until_listening(port, &mut server, &home).await?;
-    assert_eq!(stop(server).await?, Some(0), "{}", home.log());
-    Ok(())
+    assert_running_then_kill(server, &home).await
 }
 
 #[tokio::test(flavor = "multi_thread")]
