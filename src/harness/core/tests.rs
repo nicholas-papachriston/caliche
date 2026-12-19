@@ -190,6 +190,42 @@ async fn run_turn_stream_emits_text_chunks_on_event_bus() {
 }
 
 #[tokio::test]
+async fn run_turn_stream_tallies_text_usage_and_tool_calls() {
+    use crate::agent::tools::CalculatorTool;
+
+    let tools = Arc::new(ToolRegistry::new());
+    tools.register(Arc::new(CalculatorTool));
+    let provider = Arc::new(MockProvider::with_tool_call(
+        "calculator",
+        serde_json::json!({"operation": "add", "a": 1, "b": 1}),
+    ));
+    let mut harness = mock_harness(provider, tools, 1);
+    let result = harness
+        .run_turn_stream("Add 1 and 1", |_| {})
+        .await
+        .expect("streamed turn");
+    assert_eq!(
+        (
+            result.response.as_str(),
+            result.tools_used,
+            result.discipline.tool_calls,
+            result.discipline.compactions,
+            result.limit_reached,
+            result.task_complete,
+        ),
+        ("Using toolMock response", true, 1, 0, false, true)
+    );
+    assert_eq!(
+        (
+            result.usage.prompt_tokens,
+            result.usage.completion_tokens,
+            result.usage.total_tokens,
+        ),
+        (Some(30), Some(10), Some(40))
+    );
+}
+
+#[tokio::test]
 async fn stream_turns_keep_tool_messages_in_service_memory() {
     use crate::agent::memory::{ApproximateTokenCounter, BufferMemory, BufferMemoryConfig};
     use crate::agent::tools::CalculatorTool;
