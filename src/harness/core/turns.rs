@@ -322,12 +322,7 @@ impl AgentHarness {
             )
         };
 
-        let mut accumulated_text = String::new();
-        let mut final_usage = TokenUsage::default();
-        let mut tools_used = false;
-        let mut tool_calls = 0usize;
-        let mut compactions = 0usize;
-        let mut limit_reached = false;
+        let mut tally = StreamTally::default();
 
         loop {
             if turn_cancel_requested(cancel.as_ref()) {
@@ -354,28 +349,10 @@ impl AgentHarness {
                 self.emit_public_stream_event(event);
             }
             match event_result {
-                Ok(StreamEvent::TextChunk { content }) => {
-                    accumulated_text.push_str(&content);
-                }
-                Ok(StreamEvent::Metadata { usage: Some(u), .. }) => {
-                    final_usage = u;
-                }
-                Ok(StreamEvent::Metadata { usage: None, .. }) => {}
-                Ok(StreamEvent::ToolCallStart { .. }) => {
-                    tools_used = true;
-                    tool_calls = tool_calls.saturating_add(1);
-                }
-                Ok(StreamEvent::ToolCallResult { .. }) => {
-                    tools_used = true;
-                }
-                Ok(StreamEvent::Compaction { .. }) => {
-                    compactions = compactions.saturating_add(1);
-                }
-                Ok(StreamEvent::Done) => break,
-                Ok(StreamEvent::LimitReached { usage, .. }) => {
-                    final_usage = usage;
-                    limit_reached = true;
-                    break;
+                Ok(event) => {
+                    if tally.record(event) {
+                        break;
+                    }
                 }
                 Err(e) => {
                     self.event_stream
@@ -387,10 +364,17 @@ impl AgentHarness {
                     }
                     return Err(e);
                 }
-                _ => {}
             }
         }
         drop(stream);
+        let StreamTally {
+            text: accumulated_text,
+            usage: final_usage,
+            tools_used,
+            tool_calls,
+            compactions,
+            limit_reached,
+        } = tally;
 
         self.diff_tracker.write().await.finish_message();
         self.sync_session_diff_state().await?;
@@ -445,6 +429,43 @@ impl AgentHarness {
         };
         self.finish_turn_side_effects(&mut result);
         Ok(result)
+    }
+}
+
+/// What a streamed turn has seen so far.
+#[derive(Default)]
+struct StreamTally {
+    text: String,
+    usage: TokenUsage,
+    tools_used: bool,
+    tool_calls: usize,
+    compactions: usize,
+    limit_reached: bool,
+}
+
+impl StreamTally {
+    /// Add one stream event. Returns `true` when the turn's stream is done.
+    fn record(&mut self, event: StreamEvent) -> bool {
+        match event {
+            StreamEvent::TextChunk { content } => self.text.push_str(&content),
+            StreamEvent::Metadata { usage: Some(u), .. } => self.usage = u,
+            StreamEvent::ToolCallStart { .. } => {
+                self.tools_used = true;
+                self.tool_calls = self.tool_calls.saturating_add(1);
+            }
+            StreamEvent::ToolCallResult { .. } => self.tools_used = true,
+            StreamEvent::Compaction { .. } => {
+                self.compactions = self.compactions.saturating_add(1);
+            }
+            StreamEvent::Done => return true,
+            StreamEvent::LimitReached { usage, .. } => {
+                self.usage = usage;
+                self.limit_reached = true;
+                return true;
+            }
+            _ => {}
+        }
+        false
     }
 }
 
