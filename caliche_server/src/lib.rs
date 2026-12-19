@@ -9,6 +9,7 @@ mod bootstrap;
 pub mod durable_settings;
 pub mod env_file;
 mod jwks_cache;
+mod owner_only_file;
 mod provider_cache;
 mod redact;
 mod router;
