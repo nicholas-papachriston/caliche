@@ -72,6 +72,39 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn error(data: &Value, schema: &Value) -> String {
+        format!(
+            "{:#}",
+            validate_basic_schema(data, schema).expect_err("schema mismatch")
+        )
+    }
+
+    #[test]
+    fn reports_each_type_required_and_nested_mismatch() {
+        let cases = [
+            (json!(1), json!({"type": "object"}), "Expected object, got number"),
+            (json!({}), json!({"type": "array"}), "Expected array, got object"),
+            (json!([]), json!({"type": "string"}), "Expected string, got array"),
+            (json!("a"), json!({"type": "number"}), "Expected number, got string"),
+            (json!(null), json!({"type": "boolean"}), "Expected boolean, got null"),
+            (
+                json!({"age": 1}),
+                json!({"required": ["name"]}),
+                "Missing required property: name",
+            ),
+            (
+                json!({"name": 1}),
+                json!({"properties": {"name": {"type": "string"}}}),
+                "Property 'name' validation failed: Expected string, got number",
+            ),
+        ];
+        for (data, schema, expected) in cases {
+            assert_eq!(error(&data, &schema), expected, "{data} against {schema}");
+        }
+        assert!(validate_basic_schema(&json!(true), &json!({"type": "integer"})).is_ok());
+        assert!(validate_basic_schema(&json!([1]), &json!({"required": ["name"]})).is_ok());
+    }
+
     #[test]
     fn validates_type_required_and_nested() {
         let schema = json!({
