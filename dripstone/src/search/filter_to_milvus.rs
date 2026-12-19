@@ -75,7 +75,7 @@ fn value_literal(v: &Value) -> Result<String, DripstoneError> {
     }
 }
 
-fn escape_milvus_string(s: &str) -> Result<String, DripstoneError> {
+pub(crate) fn escape_milvus_string(s: &str) -> Result<String, DripstoneError> {
     let extra = s
         .chars()
         .filter(|c| matches!(c, '\\' | '"' | '\n' | '\r' | '\t'))
