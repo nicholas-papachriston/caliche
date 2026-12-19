@@ -7,6 +7,10 @@
 //! transaction), `IN TRANSACTIONS` (which commits as it goes), and a call of
 //! a namespaced function, which can reach server functions outside Cypher
 //! (Postgres functions on AGE, plugin functions on Neo4j).
+//!
+//! The check fails closed: a control byte other than tab, line feed and
+//! carriage return, or any non-ASCII byte, outside a string or quoted name is
+//! refused, since servers read some of them as white space or line ends.
 
 use super::GraphError;
 
@@ -30,15 +34,18 @@ const BUILT_IN_NAMESPACES: [&str; 8] = [
 
 /// `Err` naming the first thing in `cypher` a read-only query may not hold:
 /// a write clause, a `CALL` of a named procedure (a `CALL { }` subquery is
-/// fine), `IN TRANSACTIONS`, or a call of a namespaced function outside
-/// [`BUILT_IN_NAMESPACES`]. Strings and comments do not count. A word right
+/// fine), `IN TRANSACTIONS`, a call of a namespaced function outside
+/// [`BUILT_IN_NAMESPACES`], or a control or non-ASCII byte outside a string
+/// or quoted name, comments included. Strings and comments do not count. A word right
 /// after `.` or `:`, or right before `:`, is a property name, label or map
 /// key, not a clause. A namespace is found across white space, comments and
 /// backtick-quoted parts.
 pub(crate) fn refuse_writes(cypher: &str) -> Result<(), GraphError> {
     let tokens = tokens(cypher);
-    let refused = (0..tokens.len())
-        .find_map(|index| refused_clause(&tokens, index))
+    let refused = tokens
+        .contains(&Token::Unsafe)
+        .then(|| "a control or non-ASCII character outside a string or quoted name".to_owned())
+        .or_else(|| (0..tokens.len()).find_map(|index| refused_clause(&tokens, index)))
         .or_else(|| (0..tokens.len()).find_map(|index| refused_function(&tokens, index)));
     match refused {
         Some(what) => Err(GraphError::QueryError(format!(
@@ -57,8 +64,11 @@ enum Token<'a> {
     Quoted(String),
     /// A string or number.
     Literal,
-    /// Any other single byte.
+    /// Any other single ASCII byte that prints.
     Punct(u8),
+    /// A control byte other than tab, line feed and carriage return, or a
+    /// non-ASCII byte, outside a string or quoted name.
+    Unsafe,
 }
 
 impl Token<'_> {
@@ -71,7 +81,7 @@ impl Token<'_> {
         match self {
             Token::Word(text) => Some(*text),
             Token::Quoted(text) => Some(text.as_str()),
-            Token::Literal | Token::Punct(_) => None,
+            Token::Literal | Token::Punct(_) | Token::Unsafe => None,
         }
     }
 }
@@ -124,8 +134,9 @@ fn refused_function(tokens: &[Token<'_>], index: usize) -> Option<String> {
         .then(|| format!("a call of the namespaced function {full}"))
 }
 
-/// The tokens of `cypher`, skipping white space, // line comments and
-/// /* */ block comments.
+/// The tokens of `cypher`, skipping white space, // line comments (which
+/// end at a line feed or carriage return) and /* */ block comments. A comment
+/// that holds an unsafe byte gives [`Token::Unsafe`].
 fn tokens(cypher: &str) -> Vec<Token<'_>> {
     let bytes = cypher.as_bytes();
     let mut tokens = Vec::new();
@@ -133,14 +144,26 @@ fn tokens(cypher: &str) -> Vec<Token<'_>> {
     while i < bytes.len() {
         let start = i;
         i = match bytes[i] {
-            b if b.is_ascii_whitespace() => i + 1,
-            b'/' if bytes.get(i + 1) == Some(&b'/') => bytes[i..]
-                .iter()
-                .position(|&b| b == b'\n')
-                .map_or(bytes.len(), |n| i + n),
-            b'/' if bytes.get(i + 1) == Some(&b'*') => cypher[i + 2..]
-                .find("*/")
-                .map_or(bytes.len(), |n| i + 2 + n + 2),
+            b' ' | b'\t' | b'\n' | b'\r' => i + 1,
+            b if is_unsafe(b) => {
+                tokens.push(Token::Unsafe);
+                i + 1
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'/') => {
+                let end = bytes[i..]
+                    .iter()
+                    .position(|&b| b == b'\n' || b == b'\r')
+                    .map_or(bytes.len(), |n| i + n);
+                skip_comment(&mut tokens, &bytes[i..end]);
+                end
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                let end = cypher[i + 2..]
+                    .find("*/")
+                    .map_or(bytes.len(), |n| i + 2 + n + 2);
+                skip_comment(&mut tokens, &bytes[i..end]);
+                end
+            }
             b'`' => {
                 let end = skip_quoted(bytes, i, b'`');
                 let inner = cypher.get(i + 1..end.saturating_sub(1)).unwrap_or("");
@@ -167,6 +190,19 @@ fn tokens(cypher: &str) -> Vec<Token<'_>> {
         };
     }
     tokens
+}
+
+/// Whether `byte` is a control byte other than tab, line feed and carriage
+/// return, or not ASCII.
+fn is_unsafe(byte: u8) -> bool {
+    !(byte.is_ascii_graphic() || matches!(byte, b' ' | b'\t' | b'\n' | b'\r'))
+}
+
+/// Pushes [`Token::Unsafe`] when the comment text holds an unsafe byte.
+fn skip_comment(tokens: &mut Vec<Token<'_>>, comment: &[u8]) {
+    if comment.iter().any(|&byte| is_unsafe(byte)) {
+        tokens.push(Token::Unsafe);
+    }
 }
 
 /// Index just past the word of letters, digits and underscores at `start`.
@@ -341,6 +377,67 @@ mod tests {
                 function("public.f"),
                 function("graph.names"),
                 function("pg_catalog.concat"),
+            ]
+        );
+    }
+
+    /// A line comment ends at a carriage return as well as a line feed, so a
+    /// call after one is checked.
+    #[test]
+    fn a_line_comment_ends_at_a_carriage_return() {
+        let got: Vec<_> = [
+            "RETURN 1 AS a // note\r, pg_catalog.concat('a') AS b",
+            "RETURN 1 AS a // note\r\n, pg_catalog.concat('a') AS b",
+            "MATCH (n) // note\rDETACH DELETE n",
+        ]
+        .iter()
+        .map(|cypher| verdict(cypher))
+        .collect();
+        assert_eq!(
+            got,
+            vec![
+                refusal("a call of the namespaced function pg_catalog.concat"),
+                refusal("a call of the namespaced function pg_catalog.concat"),
+                clause("DETACH"),
+            ]
+        );
+    }
+
+    /// Servers read some control and non-ASCII bytes as white space, so one
+    /// outside a string or quoted name is refused, in a comment too. Inside
+    /// strings and quoted names any text stays allowed.
+    #[test]
+    fn control_and_non_ascii_bytes_outside_literals_are_refused() {
+        let got: Vec<_> = [
+            "RETURN pg_catalog\u{0b}.concat('a')",
+            "RETURN pg_catalog.concat\u{0b}('a')",
+            "RETURN pg_catalog\u{a0}.concat('a')",
+            "RETURN pg_catalog.concat\u{2028}('a')",
+            "RETURN pg_catalog\u{3000}.concat('a')",
+            "RETURN\u{0c}1",
+            "RETURN 1 // note\u{2028}, pg_catalog.concat('a')",
+            "RETURN 1 /* \u{0b} */",
+            "MATCH (n) WHERE n.name = 'Zo\u{eb} \u{6771}\u{4eac}\u{0b}' RETURN n",
+            "MATCH (n:`Caf\u{e9}`) RETURN n.`\u{540d}\u{524d}`",
+        ]
+        .iter()
+        .map(|cypher| verdict(cypher))
+        .collect();
+        let unsafe_byte =
+            refusal("a control or non-ASCII character outside a string or quoted name");
+        assert_eq!(
+            got,
+            vec![
+                unsafe_byte.clone(),
+                unsafe_byte.clone(),
+                unsafe_byte.clone(),
+                unsafe_byte.clone(),
+                unsafe_byte.clone(),
+                unsafe_byte.clone(),
+                unsafe_byte.clone(),
+                unsafe_byte,
+                Ok(()),
+                Ok(()),
             ]
         );
     }
