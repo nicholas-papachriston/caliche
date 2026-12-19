@@ -74,7 +74,10 @@ async fn check_window(backend: &MilvusBackend, namespace: &str) -> Result<(), Dr
     let expected_error = "milvus namespace window-";
     assert_eq!(backend.count(Some(namespace)).await?, 16_385);
 
-    assert_eq!(backend.list(Some(namespace), Some(WINDOW)).await?.len(), 16_384);
+    assert_eq!(
+        backend.list(Some(namespace), Some(WINDOW)).await?.len(),
+        16_384
+    );
 
     for limit in [Some(16_385), Some(20_000), None] {
         let error = backend.list(Some(namespace), limit).await.map_or_else(
@@ -89,7 +92,10 @@ async fn check_window(backend: &MilvusBackend, namespace: &str) -> Result<(), Dr
 
     backend.delete("item-0#0", Some(namespace)).await?;
     assert_eq!(backend.count(Some(namespace)).await?, 16_384);
-    assert_eq!(backend.list(Some(namespace), Some(20_000)).await?.len(), 16_384);
+    assert_eq!(
+        backend.list(Some(namespace), Some(20_000)).await?.len(),
+        16_384
+    );
     assert_eq!(backend.list(Some(namespace), None).await?.len(), 16_384);
     Ok(())
 }
