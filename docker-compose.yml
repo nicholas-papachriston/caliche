@@ -424,17 +424,23 @@ services:
     restart: unless-stopped
 
   milvus-minio:
-    image: quay.io/minio/minio:latest  # no tag for this registry is recorded in-repo; do not guess
+    # quay.io/minio/minio can no longer be pulled anonymously. This is the
+    # Chainguard MinIO build that dripstone/docker-compose.example.yml pins
+    # (RELEASE.2026-09-22T19-25-18Z). It runs as root, as the earlier image
+    # did, so volumes that image wrote stay readable and writable. The image
+    # has no curl, so the health check uses mc.
+    image: cgr.dev/chainguard/minio@sha256:4692462f35d97d7e82c30371d82f057703c5d9489bcae726010594c812f2d285
+    user: "0:0"
     environment:
       MINIO_ACCESS_KEY: minioadmin
       MINIO_SECRET_KEY: minioadmin
     volumes:
       - milvus-minio-data:/minio_data
-    command: minio server /minio_data --console-address ":9002"
+    command: ["server", "/minio_data", "--console-address", ":9002"]
     ports:
       - "127.0.0.1:9002:9002"  # Milvus MinIO console (separate from main MinIO)
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      test: ["CMD", "mc", "ready", "local"]
       interval: 30s
       timeout: 20s
       retries: 3
@@ -523,8 +529,10 @@ services:
     restart: unless-stopped
 
   minio:
-    image: quay.io/minio/minio:latest  # no tag for this registry is recorded in-repo; do not guess
-    command: server /data --console-address ":9001"
+    # The same image as milvus-minio; see the note there.
+    image: cgr.dev/chainguard/minio@sha256:4692462f35d97d7e82c30371d82f057703c5d9489bcae726010594c812f2d285
+    user: "0:0"
+    command: ["server", "/data", "--console-address", ":9001"]
     environment:
       - MINIO_ROOT_USER=${STACK_MINIO_ROOT_USER:-minioadmin}
       - MINIO_ROOT_PASSWORD=${STACK_MINIO_ROOT_PASSWORD:-minioadmin}
@@ -534,7 +542,7 @@ services:
       - "127.0.0.1:9000:9000"  # S3 API port
       - "127.0.0.1:9001:9001"  # Console port
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      test: ["CMD", "mc", "ready", "local"]
       interval: 30s
       timeout: 10s
       retries: 3
