@@ -54,6 +54,7 @@ COPY crates/caliche_contracts/Cargo.toml crates/caliche_contracts/
 COPY crates/caliche_orchestration/Cargo.toml crates/caliche_orchestration/
 COPY crates/caliche_mcp/Cargo.toml crates/caliche_mcp/
 COPY crates/caliche_policy/Cargo.toml crates/caliche_policy/
+COPY crates/caliche_test_env/Cargo.toml crates/caliche_test_env/
 
 COPY src src
 COPY dripstone/src dripstone/src
@@ -67,6 +68,7 @@ COPY crates/caliche_contracts/src crates/caliche_contracts/src
 COPY crates/caliche_orchestration/src crates/caliche_orchestration/src
 COPY crates/caliche_mcp/src crates/caliche_mcp/src
 COPY crates/caliche_policy/src crates/caliche_policy/src
+COPY crates/caliche_test_env/src crates/caliche_test_env/src
 
 # Stub workspace members this image does not compile, and root example/test
 # paths cargo checks when it loads the manifests.
@@ -139,6 +141,7 @@ COPY crates/caliche_contracts/Cargo.toml crates/caliche_contracts/
 COPY crates/caliche_orchestration/Cargo.toml crates/caliche_orchestration/
 COPY crates/caliche_mcp/Cargo.toml crates/caliche_mcp/
 COPY crates/caliche_policy/Cargo.toml crates/caliche_policy/
+COPY crates/caliche_test_env/Cargo.toml crates/caliche_test_env/
 
 RUN mkdir -p \
         caliche_js/src \
@@ -235,6 +238,7 @@ COPY crates/caliche_contracts/src crates/caliche_contracts/src
 COPY crates/caliche_orchestration/src crates/caliche_orchestration/src
 COPY crates/caliche_mcp/src crates/caliche_mcp/src
 COPY crates/caliche_policy/src crates/caliche_policy/src
+COPY crates/caliche_test_env/src crates/caliche_test_env/src
 
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
