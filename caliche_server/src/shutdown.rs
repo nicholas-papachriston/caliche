@@ -3,6 +3,9 @@
 //! SIGINT and SIGTERM take the same path: stop accepting work, drain in-flight
 //! connections, and stop when [`SERVER_SHUTDOWN_DRAIN`] elapses. The task
 //! ledger stops after that, in [`run_with_task_ledger`].
+//!
+//! Under `CALICHE_ENV=production` the server does not start without a task
+//! ledger, unless [`ALLOW_NO_TASK_LEDGER_ENV`] is set.
 
 use caliche::persistence::task_ledger;
 use std::future::Future;
@@ -98,6 +101,33 @@ pub async fn wait_for_shutdown(mut shutdown: watch::Receiver<bool>) {
     }
 }
 
+/// Opt-out that lets a production server run without a task ledger.
+pub const ALLOW_NO_TASK_LEDGER_ENV: &str = "CALICHE_ALLOW_NO_TASK_LEDGER";
+
+/// Whether the server may run when its task ledger cannot open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LedgerRequirement {
+    /// Refuse to start: the production profile, with no opt-out.
+    Required,
+    /// Log the failure and run without recording tasks.
+    Optional,
+}
+
+impl LedgerRequirement {
+    /// `Required` under `CALICHE_ENV=production`, unless
+    /// [`ALLOW_NO_TASK_LEDGER_ENV`] is set; `Optional` otherwise.
+    #[must_use]
+    pub fn from_env() -> Self {
+        if crate::security::is_production_profile()
+            && !crate::security::env_bool(ALLOW_NO_TASK_LEDGER_ENV)
+        {
+            Self::Required
+        } else {
+            Self::Optional
+        }
+    }
+}
+
 /// Directory holding `tasks.db`: the `caliche` data directory, beside
 /// the plugin store. Fails when the platform has no data directory.
 pub fn task_ledger_dir() -> anyhow::Result<PathBuf> {
@@ -110,18 +140,35 @@ pub fn task_ledger_dir() -> anyhow::Result<PathBuf> {
 /// The ledger writer runs on the current runtime, so the stop must finish
 /// before the runtime goes away; it commits queued writes, or saves them for
 /// the next start. Run the whole server as `body` so the stop comes after
-/// the drain. A missing `data_dir` or a ledger that cannot open is logged
-/// and `body` runs without it. When both `body` and the stop fail, `body`'s
-/// error is returned.
+/// the drain.
+///
+/// When `data_dir` is missing or the ledger cannot open, a
+/// [`LedgerRequirement::Required`] ledger returns an error that names the
+/// directory, and `body` does not run. An
+/// [`LedgerRequirement::Optional`] ledger logs the failure, and `body` runs
+/// without it. When both `body` and the stop fail, `body`'s error is
+/// returned.
 pub async fn run_with_task_ledger<T>(
     data_dir: anyhow::Result<PathBuf>,
+    requirement: LedgerRequirement,
     body: impl Future<Output = anyhow::Result<T>>,
 ) -> anyhow::Result<T> {
-    let installed = match data_dir {
-        Ok(dir) => task_ledger::install(&dir).await,
-        Err(error) => Err(error),
+    let installed = match &data_dir {
+        Ok(dir) => task_ledger::install(dir).await,
+        Err(error) => Err(anyhow::anyhow!("{error:#}")),
     };
     if let Err(error) = installed {
+        if requirement == LedgerRequirement::Required {
+            let location = match &data_dir {
+                Ok(dir) => dir.display().to_string(),
+                Err(_) => "no data directory".to_owned(),
+            };
+            anyhow::bail!(
+                "CALICHE_ENV=production requires a task ledger, and it cannot open in \
+                 {location}: {error:#}; make the directory writable, set \
+                 CALICHE_CONFIG_DIR, or set {ALLOW_NO_TASK_LEDGER_ENV}=1 to run without one"
+            );
+        }
         tracing::error!(
             error = %format!("{error:#}"),
             "task ledger unavailable; tasks are not recorded"
