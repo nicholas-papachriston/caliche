@@ -145,7 +145,7 @@ CORS_PERMISSIVE=false
 
 When `CALICHE_SHARE_DIR` is set, redacted session shares are saved as JSON files in that directory, so that `/s/{slug}` links keep working after the process restarts. When it is unset, shares are kept only in process memory.
 
-When `CALICHE_CONFIG_DIR` is set to a non-empty path, that path is used as the `caliche` directory for `server.lock`, `servers/`, `config.toml`, `mcp.json`, and `plugins.db`. An empty value is ignored. When the variable is unset, the lock file and the configuration files stay in the platform configuration directory, and `plugins.db` stays in the platform data directory. On Windows, both platform directories are `%APPDATA%`, and they do not follow `XDG_CONFIG_HOME`. The standalone `caliche_server` binary also stores its `tasks.db` in this directory.
+When `CALICHE_CONFIG_DIR` is set to a non-empty path, that path is used as the `caliche` directory for `server.lock`, `servers/`, `config.toml`, `mcp.json`, and `plugins.db`. An empty value is ignored. When the variable is unset, the lock file and the configuration files stay in the platform configuration directory, and `plugins.db` stays in the platform data directory. On Windows, both platform directories are `%APPDATA%`, and they do not follow `XDG_CONFIG_HOME`. The standalone `caliche_server` binary also stores its `tasks.db` in this directory. Under `CALICHE_ENV=production`, that binary refuses to start when `tasks.db` cannot open there, unless `CALICHE_ALLOW_NO_TASK_LEDGER=1`.
 
 Caliche trusts the contents of this directory: the REPL sends its turns to the server port recorded in `server.lock`, and `server stop` acts on the records in `servers/`. Point the variable only at a directory that you own and that other users cannot write to.
 

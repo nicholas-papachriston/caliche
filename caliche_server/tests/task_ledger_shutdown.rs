@@ -9,7 +9,7 @@
 use axum::Json;
 use axum::extract::State;
 use caliche::persistence::task_ledger::{TASKS_DB_FILE, TaskLedger};
-use caliche_server::shutdown::run_with_task_ledger;
+use caliche_server::shutdown::{LedgerRequirement, run_with_task_ledger};
 use serde_json::{Value, json};
 use sqlx::SqlitePool;
 use sqlx::sqlite::SqliteConnectOptions;
@@ -255,9 +255,11 @@ async fn sigterm_keeps_a_task_recorded_during_the_drain() -> anyhow::Result<()> 
 
 #[tokio::test]
 async fn no_data_dir_runs_the_server_without_the_ledger() -> anyhow::Result<()> {
-    let served = run_with_task_ledger(Err(anyhow::anyhow!("no data directory")), async {
-        Ok("served")
-    })
+    let served = run_with_task_ledger(
+        Err(anyhow::anyhow!("no data directory")),
+        LedgerRequirement::Optional,
+        async { Ok("served") },
+    )
     .await?;
     assert_eq!(served, "served");
     Ok(())

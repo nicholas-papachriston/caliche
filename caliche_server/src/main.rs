@@ -134,6 +134,7 @@ async fn run(args: Args) -> anyhow::Result<()> {
 
     caliche_server::shutdown::run_with_task_ledger(
         caliche_server::shutdown::task_ledger_dir(),
+        caliche_server::shutdown::LedgerRequirement::from_env(),
         Box::pin(serve(args)),
     )
     .await
