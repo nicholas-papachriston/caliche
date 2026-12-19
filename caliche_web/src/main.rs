@@ -34,12 +34,14 @@ fn init_tracing() {
         // Web initialization - set panic hook first
         console_error_panic_hook::set_once();
 
-        // Initialize tracing for browser console with info level (less verbose)
-        tracing_wasm::set_as_global_default_with_config(
-            tracing_wasm::WASMLayerConfigBuilder::default()
-                .set_max_level(tracing::Level::INFO)
-                .build(),
-        );
+        // Log INFO and above to the browser console. wasm32 has no system
+        // clock, so the lines carry no timestamp.
+        tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::INFO)
+            .without_time()
+            .with_ansi(false)
+            .with_writer(console_writer::ConsoleWriter)
+            .init();
 
         tracing::info!("Starting Caliche (Web)");
     }
@@ -62,6 +64,49 @@ fn init_tracing() {
     {
         // Fallback - no tracing setup
         // Tracing macros will be no-ops
+    }
+}
+
+/// A `tracing_subscriber` writer that sends each formatted line to
+/// `console.log`.
+#[cfg(target_arch = "wasm32")]
+mod console_writer {
+    use std::io;
+    use tracing_subscriber::fmt::MakeWriter;
+
+    /// Makes one [`ConsoleLine`] per event.
+    pub struct ConsoleWriter;
+
+    impl<'a> MakeWriter<'a> for ConsoleWriter {
+        type Writer = ConsoleLine;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            ConsoleLine(Vec::new())
+        }
+    }
+
+    /// Buffers one event and logs it when dropped.
+    pub struct ConsoleLine(Vec<u8>);
+
+    impl io::Write for ConsoleLine {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Drop for ConsoleLine {
+        fn drop(&mut self) {
+            let line = String::from_utf8_lossy(&self.0);
+            let line = line.trim_end();
+            if !line.is_empty() {
+                web_sys::console::log_1(&line.into());
+            }
+        }
     }
 }
 
