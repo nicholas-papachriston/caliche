@@ -288,12 +288,30 @@ Weaviate (`127.0.0.1:8081`, container port 8080).
 `milvus` adds Milvus gRPC and REST v2 (`127.0.0.1:19530`) and metrics
 `GET /healthz` (`127.0.0.1:9091`). `GET /healthz` on `:19530` is 404.
 
-Milvus supports moving to 2.6 only from 2.5.16 or later. If the `milvus-etcd`
-and `milvus-data` volumes hold data from an older 2.5 release (the earlier pin
-was `v2.5.10`), back up both volumes, then run `v2.5.27` on them once and wait
-until Milvus is healthy, before the first start of the pinned image. The
-`milvus-minio` service keeps its data inside the container, so do not recreate
-it during these steps:
+Milvus keeps its data on three named volumes: `milvus-etcd` (metadata),
+`milvus-minio` (segment objects), and `milvus-data`. Back up all three together.
+
+Earlier versions of this file kept the `milvus-minio` objects in `/tmp/data`
+inside the container, with no volume. Recreating that container on this file
+loses them, and Milvus can then no longer load its collections. Before the
+first `up` on this file, save the objects to a tar file (which is also the
+backup), create the new volume, and restore the objects into it:
+
+```bash
+compose() { docker compose -f docker-compose.example.yml --profile milvus "$@"; }
+compose stop milvus milvus-minio
+docker cp "$(compose ps -aq milvus-minio)":/tmp/data - > milvus-minio-data.tar
+compose up --no-start milvus-minio
+volume=$(docker inspect -f '{{range .Mounts}}{{.Name}}{{end}}' "$(compose ps -aq milvus-minio)")
+docker run --rm -i -v "$volume":/data alpine \
+  sh -c 'tar -x -C /data --strip-components=1 && chown -R 65532:65532 /data' < milvus-minio-data.tar
+compose up -d --wait milvus
+```
+
+Milvus supports moving to 2.6 only from 2.5.16 or later. If the volumes hold
+data from an older 2.5 release (the earlier pin was `v2.5.10`), back them up,
+then run `v2.5.27` on them once and wait until Milvus is healthy, before the
+first start of the pinned image:
 
 ```bash
 printf 'services:\n  milvus:\n    image: milvusdb/milvus:v2.5.27\n' | docker compose -f docker-compose.example.yml -f - --profile milvus up -d --wait milvus
