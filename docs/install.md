@@ -24,7 +24,7 @@ Installation copies a binary onto your `PATH` and nothing else. It does not star
 ## Prerequisites
 
 - Git.
-- [rustup](https://rustup.rs) with the toolchain pinned in `rust-toolchain.toml` (`1.92.0`). Any build inside this checkout selects that toolchain automatically.
+- [rustup](https://rustup.rs) with the toolchain pinned in `rust-toolchain.toml` (`1.100.1`). Any build inside this checkout selects that toolchain automatically.
 - A C++ linker. On macOS, install the Xcode Command Line Tools (`xcode-select --install`). On Windows, install Visual Studio 2022 Build Tools with the "Desktop development with C++" workload, so that `link.exe` is on `PATH`.
 - Cargo's bin directory on the `PATH` of the shell you will use after installation.
 - For the web UI build that `./caliche rust install` performs:
@@ -32,7 +32,7 @@ Installation copies a binary onto your `PATH` and nothing else. It does not star
   - The `wasm32-unknown-unknown` target. The command adds it when `rustup` is on `PATH`.
   - `wasm-opt` from [binaryen](https://github.com/WebAssembly/binaryen/releases) version 117 or newer. On macOS, run `brew install binaryen`, or `brew upgrade binaryen` if `wasm-opt --version` reports a version older than 117.
 
-`./caliche web wasm` runs `wasm-opt -Oz` with the WebAssembly features that Rust 1.92 enables by default, including `--enable-bulk-memory` (needed for `table.fill`, which is misc prefix opcode 17). The installation stops if the optimizer is missing, if binaryen is version 116 or older, or if `wasm-opt` fails. In that case the unoptimized module is left on disk and is not embedded.
+`./caliche web wasm` runs `wasm-opt -Oz` with the WebAssembly features that Rust 1.100 enables by default, including `--enable-bulk-memory` (needed for `table.fill`, which is misc prefix opcode 17). The installation stops if the optimizer is missing, if binaryen is version 116 or older, or if `wasm-opt` fails. In that case the unoptimized module is left on disk and is not embedded.
 
 The first installation compiles native C dependencies, including SQLite and `ring`, so expect a long compile. The default CLI does not link the local inference libraries; they are added by the `local-inference` feature. The UI installation also compiles the Dioxus WebAssembly bundle before the CLI.
 

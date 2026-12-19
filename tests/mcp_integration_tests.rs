@@ -65,10 +65,6 @@ impl Tool for TestTool {
     }
 }
 
-#[expect(
-    clippy::expect_used,
-    reason = "test helper: a failure fails the calling test"
-)]
 fn create_test_handler() -> McpHandler {
     let reg = ToolRegistry::new();
     reg.register(Arc::new(TestTool));

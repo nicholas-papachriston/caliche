@@ -56,10 +56,6 @@ impl Stub {
     }
 }
 
-#[expect(
-    clippy::expect_used,
-    reason = "test helper: a failure fails the calling test"
-)]
 async fn stub_lm_studio(load: Load) -> Stub {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
@@ -221,10 +217,6 @@ async fn read_request(socket: &mut TcpStream) -> (String, serde_json::Value) {
     (line, body)
 }
 
-#[expect(
-    clippy::expect_used,
-    reason = "test helper: a failure fails the calling test"
-)]
 fn lm_studio(base_url: &str, limit: Duration) -> impl Provider + EmbeddingProvider + 'static {
     LMStudioConfig::builder()
         .base_url(base_url)

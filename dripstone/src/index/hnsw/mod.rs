@@ -226,7 +226,7 @@ impl HnswIndex {
                 let record_arc = Arc::new(record);
                 let graph_vector = index.graph_vector_for_record(&record_arc.vector)?;
                 Self::insert_record_filter_terms(&mut native_filters, internal_idx, &record_arc)?;
-                records.insert(id.clone(), Arc::clone(&record_arc));
+                records.insert(id, Arc::clone(&record_arc));
 
                 // Insert into HNSW graph
                 hnsw.insert((graph_vector.as_ref(), internal_idx));
@@ -278,7 +278,7 @@ impl HnswIndex {
                 let record_arc = Arc::new(record);
                 let graph_vector = index.graph_vector_for_record(&record_arc.vector)?;
                 Self::insert_record_filter_terms(&mut native_filters, internal_idx, &record_arc)?;
-                records.insert(id.clone(), Arc::clone(&record_arc));
+                records.insert(id, Arc::clone(&record_arc));
                 hnsw.insert((graph_vector.as_ref(), internal_idx));
             }
             let record_count = records.len();

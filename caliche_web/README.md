@@ -20,7 +20,7 @@ The UI streams chat replies, shows tool calls and token usage, renders Markdown,
 
 ## Requirements
 
-- Rust 1.92 or later.
+- Rust 1.100 or later.
 - For a web build, the `wasm32-unknown-unknown` target: `rustup target add wasm32-unknown-unknown`.
 - The Dioxus CLI (`dx`) for the development server. Install it with `cargo install dioxus-cli`.
 - A running Caliche HTTP server. The UI connects to `http://localhost:3000` by default.

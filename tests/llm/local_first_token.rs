@@ -35,10 +35,6 @@ struct Stub {
     chat_requests: Arc<AtomicUsize>,
 }
 
-#[expect(
-    clippy::expect_used,
-    reason = "test helper: a failure fails the calling test"
-)]
 async fn stub_lm_studio(state: &'static str, steps: Vec<Step>) -> Stub {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
@@ -97,10 +93,6 @@ async fn stub_lm_studio(state: &'static str, steps: Vec<Step>) -> Stub {
 }
 
 /// A stub that answers every chat request with `status` and a JSON `body`.
-#[expect(
-    clippy::expect_used,
-    reason = "test helper: a failure fails the calling test"
-)]
 async fn stub_reply(status: &'static str, body: &'static str) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
@@ -170,10 +162,6 @@ const HELLO: &str = r#"data: {"id":"c","object":"chat.completion.chunk","created
 const THERE: &str = r#"data: {"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":" there"},"finish_reason":"stop"}]}"#;
 const DONE: &str = "data: [DONE]";
 
-#[expect(
-    clippy::expect_used,
-    reason = "test helper: a failure fails the calling test"
-)]
 fn lm_studio(base_url: &str, first_token: Duration, stall: Duration) -> impl Provider + 'static {
     LMStudioConfig::builder()
         .base_url(base_url)
@@ -331,10 +319,6 @@ async fn dropping_the_stream_during_the_wait_closes_the_connection() {
 }
 
 /// The error a turn ends with, as the user sees it.
-#[expect(
-    clippy::expect_used,
-    reason = "test helper: a failure fails the calling test"
-)]
 async fn turn_error(stub: &Stub, first_token: Duration) -> String {
     let provider = lm_studio(&stub.base_url, first_token, Duration::from_secs(1));
     let agent = AgentBuilder::new()
@@ -528,10 +512,6 @@ fn limits(
 }
 
 /// A stub that answers every GET with `body`.
-#[expect(
-    clippy::expect_used,
-    reason = "test helper: a failure fails the calling test"
-)]
 async fn stub_get(body: &'static str) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");

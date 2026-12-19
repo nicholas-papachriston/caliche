@@ -4,10 +4,6 @@ use caliche::traits::retry::{FixedDelayStrategy, RetryError as TraitsRetryError}
 use reqwest::Response;
 use std::time::Duration;
 
-#[expect(
-    clippy::expect_used,
-    reason = "test helper: a failure fails the calling test"
-)]
 fn ok_response() -> Response {
     http::Response::builder()
         .status(200)

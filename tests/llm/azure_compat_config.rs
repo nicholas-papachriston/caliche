@@ -1,10 +1,6 @@
 use caliche::llm::azure_openai::{AzureOpenAIProvider, AzureOpenAIProviderConfig};
 use caliche::llm::openai_compat::OpenAICompatConfig;
 
-#[expect(
-    clippy::expect_used,
-    reason = "test helper: a failure fails the calling test"
-)]
 fn provider_for_deployment(deployment_id: &str) -> AzureOpenAIProvider {
     AzureOpenAIProvider::with_config(AzureOpenAIProviderConfig::new_api_key(
         "my-resource",

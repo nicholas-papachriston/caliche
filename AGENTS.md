@@ -12,7 +12,7 @@ You can run agents locally or as a service, and you can call the runtime from ot
 
 | Layer | Stack |
 | ----- | ----- |
-| Core runtime | Rust 1.92, edition 2024, Tokio, `anyhow`/`thiserror` |
+| Core runtime | Rust 1.100, edition 2024, Tokio, `anyhow`/`thiserror` |
 | HTTP API | Axum, Tower, WebSocket |
 | CLI and REPL | Clap and a terminal REPL |
 | Web UI | Dioxus compiled to WebAssembly, embedded in the CLI server with the `embedded-ui` feature |
@@ -134,7 +134,7 @@ CALICHE_WITH_UI=1 ./caliche build-dev  # debug build with the UI and an embedded
 ./caliche clean          # remove all build artifacts
 ```
 
-**Tools required by `./caliche build`:** `cargo`, `bun`, `uv`, `dx` (the dioxus-cli version that matches the major and minor version of the `dioxus` crate in `Cargo.lock`, currently 0.7.6), and `wasm-opt` from binaryen 117 or later. `./caliche web wasm` and `./caliche rust install` run `wasm-opt -Oz` with the WebAssembly features that Rust 1.92 enables by default for wasm32 (`--enable-bulk-memory`, multivalue, mutable-globals, nontrapping-float-to-int, reference-types, and sign-ext). binaryen 116 and older fail with `invalid code after misc prefix: 17` (`table.fill`) even with those flags, and the build stops instead of embedding that module. On macOS, install binaryen with `brew install binaryen`. `rust-toolchain.toml` includes the `wasm32-unknown-unknown` target. `./caliche` puts `~/.cargo/bin` first on `PATH`, so that the rustup toolchain is used instead of a Nix `rust-default` without the wasm target; otherwise `dx build --platform web` fails with "Missing rust target wasm32-unknown-unknown".
+**Tools required by `./caliche build`:** `cargo`, `bun`, `uv`, `dx` (the dioxus-cli version that matches the major and minor version of the `dioxus` crate in `Cargo.lock`, currently 0.7.6), and `wasm-opt` from binaryen 117 or later. `./caliche web wasm` and `./caliche rust install` run `wasm-opt -Oz` with the WebAssembly features that Rust 1.100 enables by default for wasm32 (`--enable-bulk-memory`, multivalue, mutable-globals, nontrapping-float-to-int, reference-types, and sign-ext). binaryen 116 and older fail with `invalid code after misc prefix: 17` (`table.fill`) even with those flags, and the build stops instead of embedding that module. On macOS, install binaryen with `brew install binaryen`. `rust-toolchain.toml` includes the `wasm32-unknown-unknown` target. `./caliche` puts `~/.cargo/bin` first on `PATH`, so that the rustup toolchain is used instead of a Nix `rust-default` without the wasm target; otherwise `dx build --platform web` fails with "Missing rust target wasm32-unknown-unknown".
 
 ### Python SDK
 
@@ -161,7 +161,7 @@ bun run develop     # debug native binding, TypeScript build, import smoke test
 
 ### Rust
 
-- **Edition and toolchain:** Rust 2024 edition, minimum supported Rust version 1.92 (`rust-toolchain.toml`).
+- **Edition and toolchain:** Rust 2024 edition, minimum supported Rust version 1.100 (`rust-toolchain.toml`).
 - **Error handling:** never use `unwrap()` or `panic!()` in production code. Use `anyhow::Result<T>` or `thiserror` enums, propagate errors with `?`, and add context with `.context()`.
 - **Strings:** use `beef::lean::Cow` for performance-critical strings where the surrounding code already does.
 - **Async:** use the Tokio runtime, `#[tokio::main]` for binaries, and `async-trait` for async traits.

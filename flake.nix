@@ -26,7 +26,7 @@
         };
         # Pin close to rust-toolchain.toml; include wasm32 for Dioxus `dx build`.
         # Prefer rustup (~/.cargo/bin) when both are on PATH — see Makefile PATH.
-        rust = pkgs.rust-bin.stable."1.92.0".default.override {
+        rust = pkgs.rust-bin.stable."1.100.1".default.override {
           extensions = [
             "rust-src"
             "rust-analyzer"

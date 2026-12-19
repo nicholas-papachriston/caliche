@@ -24,10 +24,6 @@ struct Stub {
     embedding_requests: Arc<AtomicUsize>,
 }
 
-#[expect(
-    clippy::expect_used,
-    reason = "test helper: a failure fails the calling test"
-)]
 async fn stub_embeddings(ok_replies: usize, status: &'static str) -> Stub {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
@@ -88,10 +84,6 @@ async fn read_request(socket: &mut tokio::net::TcpStream) -> String {
     String::from_utf8_lossy(&buf).into_owned()
 }
 
-#[expect(
-    clippy::expect_used,
-    reason = "test helper: a failure fails the calling test"
-)]
 fn lm_studio(base_url: &str) -> Arc<dyn EmbeddingProvider> {
     Arc::new(
         LMStudioConfig::builder()
@@ -102,10 +94,6 @@ fn lm_studio(base_url: &str) -> Arc<dyn EmbeddingProvider> {
     )
 }
 
-#[expect(
-    clippy::expect_used,
-    reason = "test helper: a failure fails the calling test"
-)]
 fn workspace(
     persistence: impl FnOnce(&std::path::Path) -> PersistenceConfig,
 ) -> (tempfile::TempDir, WorkspaceIndexerConfig) {
