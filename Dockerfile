@@ -54,6 +54,7 @@ COPY crates/caliche_contracts/Cargo.toml crates/caliche_contracts/
 COPY crates/caliche_orchestration/Cargo.toml crates/caliche_orchestration/
 COPY crates/caliche_mcp/Cargo.toml crates/caliche_mcp/
 COPY crates/caliche_policy/Cargo.toml crates/caliche_policy/
+COPY crates/caliche_test_env/Cargo.toml crates/caliche_test_env/
 
 COPY src src
 COPY dripstone/src dripstone/src
@@ -67,6 +68,7 @@ COPY crates/caliche_contracts/src crates/caliche_contracts/src
 COPY crates/caliche_orchestration/src crates/caliche_orchestration/src
 COPY crates/caliche_mcp/src crates/caliche_mcp/src
 COPY crates/caliche_policy/src crates/caliche_policy/src
+COPY crates/caliche_test_env/src crates/caliche_test_env/src
 
 # Stub workspace members this image does not compile, and root example/test
 # paths cargo checks when it loads the manifests.
@@ -139,6 +141,7 @@ COPY crates/caliche_contracts/Cargo.toml crates/caliche_contracts/
 COPY crates/caliche_orchestration/Cargo.toml crates/caliche_orchestration/
 COPY crates/caliche_mcp/Cargo.toml crates/caliche_mcp/
 COPY crates/caliche_policy/Cargo.toml crates/caliche_policy/
+COPY crates/caliche_test_env/Cargo.toml crates/caliche_test_env/
 
 RUN mkdir -p \
         caliche_js/src \
@@ -235,6 +238,7 @@ COPY crates/caliche_contracts/src crates/caliche_contracts/src
 COPY crates/caliche_orchestration/src crates/caliche_orchestration/src
 COPY crates/caliche_mcp/src crates/caliche_mcp/src
 COPY crates/caliche_policy/src crates/caliche_policy/src
+COPY crates/caliche_test_env/src crates/caliche_test_env/src
 
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
@@ -242,16 +246,16 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     if [ "$RELEASE_FAST" = "1" ]; then \
         echo "Building application (fast mode)..." && \
         cargo build --release --package caliche_server --features app --bin caliche_server && \
-        cp /app/target/release/caliche_server /app/caliche_server; \
+        cp /app/target/release/caliche_server /usr/local/bin/caliche_server; \
     else \
         echo "Building application (optimized mode)..." && \
         CARGO_PROFILE_RELEASE_DEBUG=0 \
         CARGO_PROFILE_RELEASE_OPT_LEVEL="z" \
         CARGO_PROFILE_RELEASE_LTO=true \
         cargo build --release --package caliche_server --features app --bin caliche_server && \
-        cp /app/target/release/caliche_server /app/caliche_server; \
+        cp /app/target/release/caliche_server /usr/local/bin/caliche_server; \
     fi && \
-    strip /app/caliche_server
+    strip /usr/local/bin/caliche_server
 
 # ==============================================================================
 # Stage 4: Runtime - Minimal production image
@@ -266,7 +270,7 @@ RUN groupadd -r appuser && useradd -r -g appuser appuser
 
 WORKDIR /app
 
-COPY --from=builder /app/caliche_server ./caliche_server
+COPY --from=builder /usr/local/bin/caliche_server ./caliche_server
 
 RUN chown appuser:appuser /app/caliche_server
 
