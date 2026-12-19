@@ -37,7 +37,7 @@ case "$cmd" in
     fi
     (
       cd "$UI_DIR"
-      dx build --release --platform web
+      dx build --release --profile wasm-release --platform web
     )
     step "Copying build output to ${UI_DIR}/dist"
     rm -rf "${UI_DIR}/dist"

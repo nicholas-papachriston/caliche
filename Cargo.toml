@@ -781,6 +781,19 @@ lto = "thin"
 inherits = "dev"
 opt-level = 1
 
+# Release build of the caliche_web wasm bundle (`dx build --profile wasm-release`).
+# dx strips the wasm itself after the build, following this setting. With
+# `strip = true` it runs `--strip-all`, and with the LLVM 23 toolchain that
+# also removes the `__wasm_bindgen_unstable` section wasm-bindgen reads, so
+# wasm-bindgen fails with "import of ... doesn't have an adapter listed".
+# `"debuginfo"` keeps that section. `false` is reported to make wasm-opt abort
+# on LLVM 23 DWARF instead. Upstream:
+# https://github.com/DioxusLabs/dioxus/issues/5766
+# https://github.com/wasm-bindgen/wasm-bindgen/issues/5268
+[profile.wasm-release]
+inherits = "release"
+strip = "debuginfo"
+
 [profile.server-dev]
 inherits = "dev"
 
