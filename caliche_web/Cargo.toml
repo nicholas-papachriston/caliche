@@ -48,11 +48,12 @@ console_error_panic_hook = "0.1"
 futures-channel = "0.3"
 getrandom = { version = "0.4", default-features = false, features = ["wasm_js"] }
 gloo-timers = { version = "0.3", features = ["futures"] }
-tracing-wasm = "0.2"
+# Logs to the browser console through `fmt`. No time, env-filter or json on wasm.
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
 uuid = { workspace = true, features = ["v4", "js"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["Window", "Document", "Navigator", "Clipboard", "MediaQueryList", "Location", "WebSocket", "MessageEvent", "CloseEvent", "EventTarget", "Event", "Storage"] }
+web-sys = { version = "0.3", features = ["Window", "Document", "Navigator", "Clipboard", "MediaQueryList", "Location", "WebSocket", "MessageEvent", "CloseEvent", "EventTarget", "Event", "Storage", "console"] }
 
 [dev-dependencies]
 caliche_web = { path = ".", features = ["test-utils"] }
