@@ -326,6 +326,22 @@ MinIO is stopped, and restarts Milvus:
 Once Milvus reads its collections again, remove the old container with
 `docker compose -f docker-compose.example.yml --profile milvus up -d --remove-orphans`.
 
+If the old stack's Milvus data was written by an older 2.5 release (the earlier
+pin was `v2.5.10`), the 2.6 step below applies as well. Run the move before any
+plain `up`, with its last line, `compose up -d --wait milvus`, replaced by this
+`v2.5.27` start, and then start the pinned image:
+
+```bash
+  printf 'services:\n  milvus:\n    image: milvusdb/milvus:v2.5.27\n' | compose -f - up -d --wait milvus
+```
+
+```bash
+docker compose -f docker-compose.example.yml --profile milvus up -d --wait milvus
+```
+
+If a plain `up` has already started `v2.6.28` on that data, do not run the
+`v2.5.27` step: run the move unchanged.
+
 Milvus supports moving to 2.6 only from 2.5.16 or later. If the volumes hold
 data from an older 2.5 release (the earlier pin was `v2.5.10`), back them up,
 then run `v2.5.27` on them once and wait until Milvus is healthy, before the
