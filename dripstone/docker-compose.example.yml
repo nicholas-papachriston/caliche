@@ -172,6 +172,14 @@ services:
       - milvus-minio
     volumes:
       - milvus-data:/var/lib/milvus
+    # `up --wait` waits for this check, so an upgrade step is not stopped
+    # before Milvus has finished starting.
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9091/healthz"]
+      interval: 30s
+      timeout: 20s
+      retries: 3
+      start_period: 90s
 
 volumes:
   milvus-etcd:
