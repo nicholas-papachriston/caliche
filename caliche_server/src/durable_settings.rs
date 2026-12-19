@@ -160,7 +160,10 @@ mod tests {
         let path = dir.path().join("settings.json");
         let record = DurableSettings::from_agent_settings(&sample_agent_settings());
         save(&path, &record).await.expect("save");
-        let mode = std::fs::metadata(&path).expect("metadata").permissions().mode();
+        let mode = std::fs::metadata(&path)
+            .expect("metadata")
+            .permissions()
+            .mode();
         assert_eq!(mode & 0o777, 0o600);
     }
 
