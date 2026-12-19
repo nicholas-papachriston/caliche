@@ -71,7 +71,8 @@ pub async fn load(path: &Path) -> Option<DurableSettings> {
     }
 }
 
-/// Write the settings file. Parent directories are created when missing.
+/// Write the settings file, atomically and owner-only. Parent directories
+/// are created when missing.
 pub async fn save(path: &Path, settings: &DurableSettings) -> anyhow::Result<()> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
@@ -79,7 +80,7 @@ pub async fn save(path: &Path, settings: &DurableSettings) -> anyhow::Result<()>
         tokio::fs::create_dir_all(parent).await?;
     }
     let content = serde_json::to_string_pretty(settings)?;
-    tokio::fs::write(path, content).await?;
+    crate::owner_only_file::write(path, content.into_bytes()).await?;
     Ok(())
 }
 
@@ -149,6 +150,18 @@ mod tests {
         assert!(!raw.contains("system_prompt"));
         let loaded = load(&path).await.expect("load");
         assert_eq!(loaded, record);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn save_writes_the_file_owner_only() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("settings.json");
+        let record = DurableSettings::from_agent_settings(&sample_agent_settings());
+        save(&path, &record).await.expect("save");
+        let mode = std::fs::metadata(&path).expect("metadata").permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
     }
 
     #[tokio::test]

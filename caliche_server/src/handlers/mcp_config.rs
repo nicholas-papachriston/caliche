@@ -160,7 +160,7 @@ async fn persist_mcp_configs(
 
     let payload = json!({ "mcpServers": server_map });
     let content = serde_json::to_string_pretty(&payload)?;
-    tokio::fs::write(path, content).await?;
+    crate::owner_only_file::write(path, content.into_bytes()).await?;
     Ok(())
 }
 
@@ -361,6 +361,36 @@ pub async fn test_mcp_config_handler(
 #[cfg(test)]
 mod tests {
     use super::{mcp_file_has_servers, should_keep_existing_mcp};
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn persisted_mcp_config_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("mcp.json");
+        let servers = [super::McpServerConfigPayload {
+            name: "demo".to_owned(),
+            transport: "stdio".to_owned(),
+            command: Some("npx".to_owned()),
+            args: vec!["server".to_owned()],
+            url: None,
+            enabled: true,
+        }];
+        super::persist_mcp_configs(&path, &servers)
+            .await
+            .expect("persist");
+        let mode = std::fs::metadata(&path).expect("metadata").permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        let written: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).expect("read")).expect("json");
+        assert_eq!(
+            written,
+            serde_json::json!({
+                "mcpServers": { "demo": { "command": "npx", "args": ["server"], "enabled": true } }
+            })
+        );
+        assert!(mcp_file_has_servers(&path).await);
+    }
 
     #[test]
     fn empty_payload_keeps_existing_servers_unless_clear_is_deliberate() {
