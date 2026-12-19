@@ -41,7 +41,9 @@ docs/
 # Test and development files
 tests/
 **/tests/
-# dripstone `Cargo.toml` declares [[test]] targets; cargo fails if those paths are missing from the Docker `ws` context.
+# The root and dripstone `Cargo.toml` declare [[test]] targets; cargo cannot
+# parse a manifest whose test paths are missing from the build context.
+!tests/
 !dripstone/tests/
 **/*.test.*
 **/*.spec.*
