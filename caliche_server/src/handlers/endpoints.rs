@@ -274,7 +274,7 @@ impl EndpointManager {
         });
     }
 
-    /// Persist current configs to disk (atomically via temp-file rename).
+    /// Persist current configs to disk, atomically and owner-only.
     #[cfg_attr(
         tool_file_lint,
         expect(
@@ -300,14 +300,10 @@ impl EndpointManager {
             }
         }
 
-        // Write to a temp file then rename for atomicity.
-        let tmp = self.persistence_path.with_extension("json.tmp");
-        if let Err(e) = tokio::fs::write(&tmp, &data).await {
-            tracing::warn!("Failed to write endpoint store temp file: {}", e);
-            return;
-        }
-        if let Err(e) = tokio::fs::rename(&tmp, &self.persistence_path).await {
-            tracing::warn!("Failed to rename endpoint store: {}", e);
+        if let Err(e) =
+            crate::owner_only_file::write(&self.persistence_path, data.into_bytes()).await
+        {
+            tracing::warn!("Failed to write endpoint store: {}", e);
         }
     }
 
@@ -870,6 +866,49 @@ mod tests {
     use super::*;
     use std::env::VarError;
     use std::ffi::OsStr;
+
+    fn manager_at(path: PathBuf) -> EndpointManager {
+        EndpointManager {
+            inner: RwLock::new(ManagerInner {
+                configs: HashMap::new(),
+                runtimes: HashMap::new(),
+            }),
+            persistence_path: path,
+            server_binary: "caliche_server".to_string(),
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn creating_an_endpoint_writes_endpoints_json_owner_only() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("endpoints.json");
+        std::fs::write(&path, "[]").expect("seed");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        let manager = manager_at(path.clone());
+        manager
+            .create(CreateEndpointRequest {
+                name: "docs".to_string(),
+                workspace: dir.path().display().to_string(),
+                port: 41_234,
+                provider: None,
+                model: None,
+                auto_start: false,
+            })
+            .await
+            .expect("create");
+        let mode = std::fs::metadata(&path)
+            .expect("metadata")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+        let saved: Vec<serde_json::Value> =
+            serde_json::from_str(&std::fs::read_to_string(&path).expect("read")).expect("json");
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0]["name"], "docs");
+        assert_eq!(saved[0]["port"], 41_234);
+    }
 
     #[test]
     fn endpoint_child_gets_a_stored_key_and_the_parent_env_stays_unset() {

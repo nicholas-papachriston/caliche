@@ -84,6 +84,8 @@ The supported credential names are:
 | CLI session database | `~/.caliche/caliche.db`, resolved from `HOME` | No |
 | CLI task ledger | `~/.caliche/tasks.db`, beside the session database. `caliche --server` uses this path. | No for `caliche --server`. The standalone API binary stores `tasks.db` in `CALICHE_CONFIG_DIR` when the variable is set. |
 
+The server writes `mcp.json`, `settings.json`, and `endpoints.json` readable by their owner only (mode `0600` on Unix). Each save writes a new file and renames it over the old one, so a symbolic link at one of these paths is replaced by a regular file, and the file it pointed to is not changed.
+
 ## Project configuration
 
 The user configuration file, `~/.config/caliche/config.toml` (or `config.toml` in `CALICHE_CONFIG_DIR` when that variable is set), accepts every key. A project configuration file (`caliche.toml` or `.caliche/config.toml`) comes with the repository you are working in, so Caliche treats it as untrusted, and it treats remote organization configuration the same way:
