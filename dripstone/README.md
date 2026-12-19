@@ -290,8 +290,10 @@ Weaviate (`127.0.0.1:8081`, container port 8080).
 
 Milvus supports moving to 2.6 only from 2.5.16 or later. If the `milvus-etcd`
 and `milvus-data` volumes hold data from an older 2.5 release (the earlier pin
-was `v2.5.10`), run `v2.5.27` on them once, wait until Milvus is healthy, and
-then start the pinned image:
+was `v2.5.10`), back up both volumes, then run `v2.5.27` on them once and wait
+until Milvus is healthy, before the first start of the pinned image. The
+`milvus-minio` service keeps its data inside the container, so do not recreate
+it during these steps:
 
 ```bash
 printf 'services:\n  milvus:\n    image: milvusdb/milvus:v2.5.27\n' | docker compose -f docker-compose.example.yml -f - --profile milvus up -d --wait milvus
@@ -300,6 +302,10 @@ docker compose -f docker-compose.example.yml --profile milvus up -d --wait milvu
 
 `MQ_TYPE: rocksmq` keeps the message queue that 2.5 standalone uses, because
 Milvus does not support changing it during an upgrade.
+
+Starting `v2.6.28` first is a one-way step: afterwards `v2.5.27` can no longer
+load the data. If `v2.6.28` has already run on older data, do not run the
+`v2.5.27` step: keep `v2.6.28`, or restore the backup and take the step above.
 
 `scripts/check-default-deps.sh` reads this crate's dependency tree with
 `--no-default-features` and with the default features, prints each dependency
