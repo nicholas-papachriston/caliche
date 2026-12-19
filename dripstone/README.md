@@ -285,6 +285,8 @@ Published ports bind to `127.0.0.1` only. Default services: Redis
 `graph` adds Apache AGE (`127.0.0.1:5455`) and Neo4j Bolt (`127.0.0.1:7687`).
 `search` adds Valkey (`127.0.0.1:6380`), Chroma (`127.0.0.1:8000`), and
 Weaviate (`127.0.0.1:8081`, container port 8080).
+`milvus` adds Milvus gRPC and REST v2 (`127.0.0.1:19530`) and metrics
+`GET /healthz` (`127.0.0.1:9091`). `GET /healthz` on `:19530` is 404.
 
 The default `objects` service is MinIO. It keeps its objects on the `objects`
 named volume.
@@ -323,8 +325,6 @@ starts MinIO:
 
 Once MinIO serves the old objects again, remove the old container with
 `docker compose -f docker-compose.example.yml up -d --remove-orphans`.
-`milvus` adds Milvus gRPC and REST v2 (`127.0.0.1:19530`) and metrics
-`GET /healthz` (`127.0.0.1:9091`). `GET /healthz` on `:19530` is 404.
 
 Milvus keeps its data on three named volumes: `milvus-etcd` (metadata),
 `milvus-objects` (segment objects), and `milvus-data`. Back up all three
