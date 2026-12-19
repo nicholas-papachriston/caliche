@@ -23,16 +23,21 @@ Setting `CALICHE_ALLOW_INSECURE_PRODUCTION=1` starts the image without these aut
 
 `docker-compose.yml` publishes the ports of its development services on `127.0.0.1` only. The development passwords for those services are in `.env.example`, under the `STACK_*` variables. Prometheus reads its basic auth user from `deploy/prometheus-web.yml`, which is not committed: write it with `./caliche stack prometheus-web` before `docker compose up prometheus`. That command needs `htpasswd`.
 
-The `milvus-minio` and `minio` services run as the MinIO image's non-root user, 65532. Earlier versions of this file ran MinIO as root, so the files on existing `milvus-minio-data` and `minio-data` volumes belong to root, and the non-root user cannot write them. Before the first `up` on this file, or after an `up` that left either service unhealthy, give those volumes to that user once. The step changes only file ownership and stops on the first error:
+The `milvus-minio` and `minio` services run as the MinIO image's non-root user, 65532. Earlier versions of this file ran MinIO as root, so the files on existing `milvus-minio-data` and `minio-data` volumes belong to root, and the non-root user cannot write them. Before the first `up` on this file, or after an `up` that left either service unhealthy, give those volumes to that user once. The step finds both volumes by their compose labels, so it also works after `docker compose down`. It changes only file ownership, and it stops on the first error, including when either volume is missing:
 
 ```bash
 (
   set -e
+  project=$(docker compose config | sed -n 's/^name: //p')
+  [ -n "$project" ]
   docker compose stop milvus milvus-minio minio
-  for service in milvus-minio minio; do
-    container=$(docker compose ps -aq "$service")
-    [ -n "$container" ] || continue
-    volume=$(docker inspect -f '{{range .Mounts}}{{.Name}}{{end}}' "$container")
+  for name in milvus-minio-data minio-data; do
+    volume=$(docker volume ls -q --filter "label=com.docker.compose.project=$project" \
+      --filter "label=com.docker.compose.volume=$name")
+    if [ -z "$volume" ]; then
+      echo "no $name volume for compose project $project" >&2
+      exit 1
+    fi
     docker run --rm -v "$volume":/data alpine chown -R 65532:65532 /data
   done
   docker compose up -d --wait milvus-minio minio
