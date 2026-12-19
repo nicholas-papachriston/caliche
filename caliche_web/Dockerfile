@@ -13,7 +13,7 @@ RUN rustup target add wasm32-unknown-unknown && \
 COPY . .
 
 # Build Dioxus UI for web (output under target/dx/caliche_web/release/web/public)
-RUN cd caliche_web && dx build --release --platform web
+RUN cd caliche_web && dx build --release --profile wasm-release --platform web
 
 # nginx-unprivileged style: listen on 8080 and run as the nginx user.
 FROM nginx:alpine
