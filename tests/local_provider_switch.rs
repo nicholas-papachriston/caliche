@@ -23,10 +23,6 @@ use tokio::net::{TcpListener, TcpStream};
 type Requests = Arc<Mutex<Vec<(String, serde_json::Value)>>>;
 
 /// Start a stub; returns its `/v1` base URL and what it receives.
-#[expect(
-    clippy::expect_used,
-    reason = "test helper: a failure fails the calling test"
-)]
 async fn stub_server() -> (String, Requests) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
@@ -209,10 +205,6 @@ fn an_environment_url_does_not_outlive_its_test() {
 
 /// An LM Studio service built with stub A's URL, while the environment URL
 /// for LM Studio is stub B's (until the returned guard drops).
-#[expect(
-    clippy::expect_used,
-    reason = "test helper: a failure fails the calling test"
-)]
 async fn service_on_a() -> (AgentService, Requests, Requests, EnvironmentUrl) {
     let (url_a, stub_a) = stub_server().await;
     let (url_b, stub_b) = stub_server().await;
@@ -305,10 +297,6 @@ async fn another_provider_uses_its_own_url_and_switching_back_restores_the_confi
 }
 
 /// An LM Studio service on `model` at a stub that reports windows.
-#[expect(
-    clippy::expect_used,
-    reason = "test helper: a failure fails the calling test"
-)]
 async fn service_reporting(model: &str, explicit: Option<usize>) -> (AgentService, Requests) {
     let (url, stub) = stub_server().await;
     let service = AgentService::from_config(

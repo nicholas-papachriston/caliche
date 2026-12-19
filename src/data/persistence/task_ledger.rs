@@ -1194,7 +1194,7 @@ mod store {
         async fn write(&self, range: std::ops::Range<usize>) -> Result<()> {
             if self
                 .faults
-                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
                 .is_ok()
             {
                 anyhow::bail!("injected write fault");

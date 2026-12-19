@@ -171,10 +171,6 @@ const CASES: &[(&str, &str, &[(&str, &str)])] = &[
     ),
 ];
 
-#[expect(
-    clippy::expect_used,
-    reason = "test helper: a failure fails the calling test"
-)]
 async fn metadata(dir: &std::path::Path, html: &str) -> BTreeMap<String, String> {
     let path = dir.join("page.html");
     std::fs::write(&path, html).expect("write fixture");

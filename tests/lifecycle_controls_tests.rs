@@ -42,18 +42,10 @@ impl TestHook {
         }
     }
 
-    #[expect(
-        clippy::unwrap_used,
-        reason = "test helper: a failure fails the calling test"
-    )]
     fn get_pre_calls(&self) -> Vec<String> {
         self.pre_calls.lock().unwrap().clone()
     }
 
-    #[expect(
-        clippy::unwrap_used,
-        reason = "test helper: a failure fails the calling test"
-    )]
     fn get_post_calls(&self) -> Vec<String> {
         self.post_calls.lock().unwrap().clone()
     }
@@ -61,10 +53,6 @@ impl TestHook {
 
 #[async_trait]
 impl LifecycleHook for TestHook {
-    #[expect(
-        clippy::unwrap_used,
-        reason = "test helper: a failure fails the calling test"
-    )]
     async fn on_pre_tool_use(&self, ctx: &HookContext<'_>) -> HookResult {
         self.pre_calls
             .lock()
@@ -80,10 +68,6 @@ impl LifecycleHook for TestHook {
         HookResult::allow()
     }
 
-    #[expect(
-        clippy::unwrap_used,
-        reason = "test helper: a failure fails the calling test"
-    )]
     async fn on_post_tool_use(&self, ctx: &HookContext<'_>, _result: &ToolResult) -> HookResult {
         self.post_calls
             .lock()
@@ -106,10 +90,6 @@ impl AsyncTestHook {
         }
     }
 
-    #[expect(
-        clippy::unwrap_used,
-        reason = "test helper: a failure fails the calling test"
-    )]
     fn get_call_count(&self) -> usize {
         *self.call_count.lock().unwrap()
     }
@@ -117,10 +97,6 @@ impl AsyncTestHook {
 
 #[async_trait]
 impl LifecycleHook for AsyncTestHook {
-    #[expect(
-        clippy::unwrap_used,
-        reason = "test helper: a failure fails the calling test"
-    )]
     async fn on_pre_tool_use(&self, _ctx: &HookContext<'_>) -> HookResult {
         // Simulate async operation
         tokio::time::sleep(tokio::time::Duration::from_millis(10)).await;

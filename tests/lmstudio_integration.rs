@@ -62,11 +62,6 @@ async fn require_lmstudio() {
 static TEST_COUNTER: Mutex<u32> = Mutex::new(0);
 
 /// Helper to verify tests are running serially
-#[expect(
-    clippy::expect_used,
-    clippy::print_stdout,
-    reason = "test helper: a failure fails the calling test"
-)]
 fn verify_serial_execution(test_name: &str) {
     let mut counter = TEST_COUNTER.lock().expect("Mutex lock should succeed");
     *counter += 1;
@@ -186,10 +181,6 @@ impl ToolMeta for DatabaseTool {
 
 #[async_trait]
 impl Tool for DatabaseTool {
-    #[expect(
-        clippy::expect_used,
-        reason = "test helper: a failure fails the calling test"
-    )]
     async fn execute(
         &self,
         args: serde_json::Value,
@@ -265,10 +256,6 @@ impl ToolMeta for FileSystemTool {
 
 #[async_trait]
 impl Tool for FileSystemTool {
-    #[expect(
-        clippy::expect_used,
-        reason = "test helper: a failure fails the calling test"
-    )]
     async fn execute(
         &self,
         args: serde_json::Value,

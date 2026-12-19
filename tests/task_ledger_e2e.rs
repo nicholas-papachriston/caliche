@@ -28,10 +28,6 @@ struct Row {
     parent_id: Option<String>,
 }
 
-#[expect(
-    clippy::panic,
-    reason = "test helper: a failure fails the calling test"
-)]
 async fn task_named(pool: &SqlitePool, name: &str) -> Row {
     sqlx::query_as("SELECT id, kind, state, terminal_reason, parent_id FROM tasks WHERE name = ?")
         .bind(name)
@@ -46,10 +42,6 @@ async fn bash(args: serde_json::Value) {
         .await;
 }
 
-#[expect(
-    clippy::expect_used,
-    reason = "test helper: a failure fails the calling test"
-)]
 fn mock_child_harness() -> AgentHarness {
     let tools = Arc::new(ToolRegistry::new());
     tools.register(Arc::new(BashTool));

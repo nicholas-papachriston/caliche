@@ -16,10 +16,6 @@ use tokio::net::TcpListener;
 const CUT_32K_END: &str = "rule 0937: keep this line\n\n[AGENTS.md is cut to fit this model's 32768-token context: these are its first 938 of 2000 lines. Read /repo/AGENTS.md for the rest.]";
 
 /// Start the stub; returns its `/v1` base URL.
-#[expect(
-    clippy::expect_used,
-    reason = "test helper: a failure fails the calling test"
-)]
 async fn stub_lm_studio() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");

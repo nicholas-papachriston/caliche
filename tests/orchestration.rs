@@ -646,10 +646,6 @@ async fn test_agent_flow_max_iterations() {
 
 /// Register a bare mock agent under `name` with the given privileges.
 #[expect(
-    clippy::expect_used,
-    reason = "test helper: a failure fails the calling test"
-)]
-#[expect(
     clippy::unused_async,
     reason = "called like the other async setup helpers"
 )]

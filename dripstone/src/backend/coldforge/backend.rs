@@ -148,10 +148,7 @@ impl Backend for ColdForgeBackend {
         let mut matching_ids = Vec::new();
         for id in candidate_ids {
             let record = self.require_body(namespace, &id).await?;
-            let envelope = record
-                .metadata
-                .clone()
-                .unwrap_or_else(|| serde_json::json!({}));
+            let envelope = record.metadata.unwrap_or_else(|| serde_json::json!({}));
             if doc_id_from_envelope(&envelope).is_some_and(|found| found == doc_id) {
                 matching_ids.push(id);
             }
