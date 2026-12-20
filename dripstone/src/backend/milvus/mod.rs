@@ -619,6 +619,17 @@ impl MilvusBackend {
     }
 }
 
+/// The score of one search hit. A hit without a finite numeric `distance`
+/// is an error: scoring it as 0 would make it the best `L2` or `L1` hit.
+fn hit_score(metric: Metric, hit: &Value) -> Result<f32, DripstoneError> {
+    let distance = hit.get("distance").and_then(Value::as_f64).ok_or_else(|| {
+        DripstoneError::storage(format!("milvus search hit has no numeric distance: {hit}"))
+    })?;
+    let distance = checked_f64_to_f32(distance)
+        .ok_or_else(|| DripstoneError::storage("milvus distance exceeds finite f32 range"))?;
+    Ok(score_from_distance(metric, distance))
+}
+
 /// Turn the `distance` Milvus reports for a hit into a score where higher is
 /// closer. For `COSINE` and `IP` Milvus already reports a similarity, so it
 /// is the score. For `L2` and `L1` it reports a distance, mapped to
@@ -760,17 +771,7 @@ impl Backend for MilvusBackend {
 
         let mut results = Vec::with_capacity(hits.len());
         for (i, hit) in hits.iter().enumerate() {
-            let distance = hit
-                .get("distance")
-                .and_then(Value::as_f64)
-                .map(|distance| {
-                    checked_f64_to_f32(distance).ok_or_else(|| {
-                        DripstoneError::storage("milvus distance exceeds finite f32 range")
-                    })
-                })
-                .transpose()?
-                .unwrap_or(0.0);
-            let score = score_from_distance(query.metric, distance);
+            let score = hit_score(query.metric, hit)?;
 
             let record = extract_record(namespace, hit)?;
             let chunk = chunk_envelope::decode_chunk(&record, Some(namespace))?;
@@ -830,8 +831,35 @@ impl Backend for MilvusBackend {
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_namespace, encode_namespace, score_from_distance, validate_prefix};
+    use super::{
+        decode_namespace, encode_namespace, hit_score, score_from_distance, validate_prefix,
+    };
     use crate::core::Metric;
+    use serde_json::json;
+
+    #[test]
+    fn hit_without_a_numeric_distance_is_an_error() {
+        for hit in [
+            json!({ "id": "a#0" }),
+            json!({ "id": "a#0", "distance": null }),
+            json!({ "id": "a#0", "distance": "0.5" }),
+        ] {
+            let error = hit_score(Metric::Euclidean, &hit)
+                .map_or_else(|error| error.to_string(), |score| format!("scored {score}"));
+            assert!(
+                error.contains("milvus search hit has no numeric distance"),
+                "{hit}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn hit_with_a_distance_is_scored_by_metric() -> Result<(), crate::errors::DripstoneError> {
+        let hit = json!({ "id": "a#0", "distance": 0.25 });
+        assert!((hit_score(Metric::Euclidean, &hit)? - 0.8).abs() < 1e-6);
+        assert!((hit_score(Metric::Cosine, &hit)? - 0.25).abs() < 1e-6);
+        Ok(())
+    }
 
     #[test]
     fn score_is_the_similarity_for_cosine_and_ip_and_shrinks_with_l2_and_l1() {
