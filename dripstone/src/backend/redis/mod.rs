@@ -530,10 +530,12 @@ impl Backend for RedisBackend {
             inner_results.truncate(query.limit);
         }
 
+        // `advanced_search` returns raw metric values best-first; map them to
+        // the higher-is-better contract (the order is unchanged).
         let mut results = Vec::with_capacity(inner_results.len());
         for (i, r) in inner_results.into_iter().enumerate() {
             let chunk = chunk_envelope::decode_chunk(&r.record, None)?;
-            results.push(SearchResult::new(chunk, r.score, i));
+            results.push(SearchResult::new(chunk, query.metric.score(r.score), i));
         }
         Ok(results)
     }

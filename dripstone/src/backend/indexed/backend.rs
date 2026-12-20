@@ -69,11 +69,12 @@ impl<B: Backend> fmt::Debug for IndexedBackend<B> {
     }
 }
 
+/// Merges index and tail results by chunk id, keeping the best contract
+/// score (higher is better) per id, and returns the top `limit` ranked.
 fn merge_search_results(
     mut index_results: Vec<SearchResult>,
     tail_results: Vec<SearchResult>,
     limit: usize,
-    higher_is_better: bool,
 ) -> Vec<SearchResult> {
     use std::collections::HashMap;
 
@@ -85,12 +86,7 @@ fn merge_search_results(
                 slot.insert(result);
             }
             std::collections::hash_map::Entry::Occupied(mut slot) => {
-                let replace = if higher_is_better {
-                    result.score > slot.get().score
-                } else {
-                    result.score < slot.get().score
-                };
-                if replace {
+                if result.score > slot.get().score {
                     let _ = slot.insert(result);
                 }
             }
@@ -98,19 +94,11 @@ fn merge_search_results(
     }
 
     let mut merged: Vec<SearchResult> = best.into_values().collect();
-    if higher_is_better {
-        merged.sort_by(|a, b| {
-            b.score
-                .partial_cmp(&a.score)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-    } else {
-        merged.sort_by(|a, b| {
-            a.score
-                .partial_cmp(&b.score)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-    }
+    merged.sort_by(|a, b| {
+        b.score
+            .partial_cmp(&a.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
     merged.truncate(limit.max(1));
     for (rank, result) in merged.iter_mut().enumerate() {
         result.rank = rank;
@@ -285,7 +273,6 @@ impl<B: Backend> IndexedBackend<B> {
             }
         };
 
-        let higher_better = query.metric.higher_is_better();
         let null_metadata = serde_json::Value::Null;
         let mut scored: Vec<(f32, usize)> = Vec::with_capacity(tail_records.len());
         for (idx, record) in tail_records.iter().enumerate() {
@@ -294,18 +281,11 @@ impl<B: Backend> IndexedBackend<B> {
             if !post_filter.passes(ns, metadata) {
                 continue;
             }
-            let score = query
-                .metric
-                .compute(query.query(), &record.vector)
-                .unwrap_or(0.0);
-            scored.push((score, idx));
+            let raw = query.metric.compute(query.query(), &record.vector)?;
+            scored.push((query.metric.score(raw), idx));
         }
 
-        if higher_better {
-            scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
-        } else {
-            scored.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-        }
+        scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
         scored.truncate(fetch_limit.max(1));
 
         let mut results = Vec::with_capacity(scored.len());
@@ -520,7 +500,12 @@ impl<B: Backend> Backend for IndexedBackend<B> {
                 if !post_filter.passes(ns, &chunk.metadata) {
                     continue;
                 }
-                results.push(SearchResult::new(chunk, candidate.score, 0));
+                // Index scores are raw metric values; map them to the contract.
+                results.push(SearchResult::new(
+                    chunk,
+                    query.metric.score(candidate.score),
+                    0,
+                ));
             }
         }
 
@@ -528,26 +513,19 @@ impl<B: Backend> Backend for IndexedBackend<B> {
             return crate::search::rerank_with_maxsim(results, query);
         }
 
-        let higher_better = query.metric.higher_is_better();
         if self.is_deferred() && self.config.scan_unindexed_tail {
             let tail_fetch_limit = overfetch.max(query.limit);
             let tail_results = self
                 .scan_unindexed_tail(query, &post_filter, tail_fetch_limit)
                 .await?;
-            results = merge_search_results(results, tail_results, query.limit, higher_better);
+            results = merge_search_results(results, tail_results, query.limit);
             return Ok(results);
         }
 
         results.sort_by(|a, b| {
-            if higher_better {
-                b.score
-                    .partial_cmp(&a.score)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            } else {
-                a.score
-                    .partial_cmp(&b.score)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            }
+            b.score
+                .partial_cmp(&a.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
         });
         results.truncate(query.limit);
         for (i, r) in results.iter_mut().enumerate() {

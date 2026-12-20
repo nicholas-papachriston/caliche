@@ -784,25 +784,19 @@ impl SqliteBackend {
             })
             .map(|entry| -> Result<SearchResult, DripstoneError> {
                 let chunk = &entry.value().chunk;
-                let score = query.metric.compute(&query.vector, &chunk.vector)?;
+                let score = query
+                    .metric
+                    .score(query.metric.compute(&query.vector, &chunk.vector)?);
                 Ok(SearchResult::new(chunk.as_ref().clone(), score, 0))
             })
             .collect::<Result<Vec<_>, DripstoneError>>()?;
 
-        // Sort by score
-        if query.metric.higher_is_better() {
-            results.sort_by(|a, b| {
-                b.score
-                    .partial_cmp(&a.score)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            });
-        } else {
-            results.sort_by(|a, b| {
-                a.score
-                    .partial_cmp(&b.score)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            });
-        }
+        // Contract scores are higher-is-better for every metric.
+        results.sort_by(|a, b| {
+            b.score
+                .partial_cmp(&a.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
 
         // Take top k and update ranks
         results.truncate(query.limit);
@@ -840,25 +834,19 @@ impl SqliteBackend {
             .into_iter()
             .filter(|chunk| chunk_matches_query_filter(query, chunk))
             .map(|chunk| -> Result<SearchResult, DripstoneError> {
-                let score = query.metric.compute(&query.vector, &chunk.vector)?;
+                let score = query
+                    .metric
+                    .score(query.metric.compute(&query.vector, &chunk.vector)?);
                 Ok(SearchResult::new(chunk, score, 0))
             })
             .collect::<Result<Vec<_>, DripstoneError>>()?;
 
-        // Sort by score
-        if query.metric.higher_is_better() {
-            results.sort_by(|a, b| {
-                b.score
-                    .partial_cmp(&a.score)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            });
-        } else {
-            results.sort_by(|a, b| {
-                a.score
-                    .partial_cmp(&b.score)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            });
-        }
+        // Contract scores are higher-is-better for every metric.
+        results.sort_by(|a, b| {
+            b.score
+                .partial_cmp(&a.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
 
         // Take top k and update ranks
         results.truncate(query.limit);

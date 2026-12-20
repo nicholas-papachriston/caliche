@@ -144,22 +144,26 @@ pub fn search_request(
     }
     let raw_scores = prepared.score_dense_batch(&candidate_vectors)?;
 
+    // Index-layer scores are raw metric values, best first: ascending for
+    // distances, descending for similarities (the same contract as HNSW).
     let mut results = Vec::with_capacity(candidates.len());
     for (record_arc, raw_score) in candidates.into_iter().zip(raw_scores) {
-        let score = match metric {
-            SimilarityMetric::Cosine | SimilarityMetric::Dot => raw_score,
-            SimilarityMetric::Euclidean
-            | SimilarityMetric::Manhattan
-            | SimilarityMetric::Chebyshev => 1.0 / (1.0 + raw_score),
-        };
-        results.push(SimilarityResult::new(record_arc, score));
+        results.push(SimilarityResult::new(record_arc, raw_score));
     }
 
-    results.sort_by(|a, b| {
-        b.score
-            .partial_cmp(&a.score)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
+    if metric.prefers_lower_scores() {
+        results.sort_by(|a, b| {
+            a.score
+                .partial_cmp(&b.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+    } else {
+        results.sort_by(|a, b| {
+            b.score
+                .partial_cmp(&a.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+    }
 
     results.truncate(limit);
     Ok(results)

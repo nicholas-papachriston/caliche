@@ -315,14 +315,20 @@ async fn test_similarity_metrics_consistency() -> Result<(), DripstoneError> {
     };
     let euclidean_results = backend.search(&query_euclidean).await?;
 
-    // Verify euclidean distances are non-negative
+    // Distance scores are 1 / (1 + d): in (0, 1], and 1.0 for the identical vector.
     for result in &euclidean_results {
         assert!(
-            result.score >= 0.0,
-            "Euclidean distance {} should be non-negative",
+            result.score > 0.0 && result.score <= 1.0 + 1e-6,
+            "Euclidean score {} should be in (0, 1]",
             result.score
         );
     }
+    assert_eq!(euclidean_results[0].chunk.id, "vec-10#0");
+    assert!(
+        (euclidean_results[0].score - 1.0).abs() < 1e-5,
+        "identical vector should score 1.0 under Euclidean, got {}",
+        euclidean_results[0].score
+    );
 
     // Test Dot Product
     let query_dot = SearchQuery {
@@ -362,14 +368,20 @@ async fn test_similarity_metrics_consistency() -> Result<(), DripstoneError> {
     };
     let manhattan_results = backend.search(&query_manhattan).await?;
 
-    // Verify manhattan distances are non-negative
+    // Distance scores are 1 / (1 + d): in (0, 1], and 1.0 for the identical vector.
     for result in &manhattan_results {
         assert!(
-            result.score >= 0.0,
-            "Manhattan distance {} should be non-negative",
+            result.score > 0.0 && result.score <= 1.0 + 1e-6,
+            "Manhattan score {} should be in (0, 1]",
             result.score
         );
     }
+    assert_eq!(manhattan_results[0].chunk.id, "vec-10#0");
+    assert!(
+        (manhattan_results[0].score - 1.0).abs() < 1e-5,
+        "identical vector should score 1.0 under Manhattan, got {}",
+        manhattan_results[0].score
+    );
 
     // Note: Chebyshev metric may not be available in all backends
     // The same vector should rank highly across all metrics
@@ -838,10 +850,13 @@ async fn test_radius_search_accuracy() -> Result<(), DripstoneError> {
     };
     let all_results = backend.search(&query).await?;
 
-    // Filter by max_distance (since Backend trait doesn't have max_distance)
+    // Filter by max_distance (since Backend trait doesn't have max_distance).
+    // Scores are 1 / (1 + d), so d <= max_distance exactly when
+    // score >= 1 / (1 + max_distance).
+    let min_score = Metric::Euclidean.score(max_distance);
     let results: Vec<_> = all_results
         .into_iter()
-        .filter(|r| r.score <= max_distance + 1e-6)
+        .filter(|r| r.score >= min_score - 1e-6)
         .collect();
 
     let within_radius = results.len();
@@ -856,6 +871,14 @@ async fn test_radius_search_accuracy() -> Result<(), DripstoneError> {
     assert!(
         !found_far,
         "Radius search should not return vectors outside radius"
+    );
+    let ids: Vec<&str> = results.iter().map(|r| r.chunk.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        vec![
+            "center#0", "near-1#0", "near-2#0", "near-3#0", "near-4#0", "near-5#0"
+        ],
+        "radius search should return the center and every near vector, nearest first"
     );
 
     backend.delete_namespace(namespace).await?;
@@ -1013,6 +1036,24 @@ async fn test_manhattan_chebyshev_integration() -> Result<(), DripstoneError> {
         "point_b should be closest to origin with Manhattan distance (after origin if present)"
     );
 
+    // Nearest first, scored 1 / (1 + L1): distances 0, 2, 4, 5, 7.
+    let expected_manhattan = [
+        ("origin#0", 1.0_f32),
+        ("point_b#0", 1.0 / 3.0),
+        ("point_d#0", 0.2),
+        ("point_c#0", 1.0 / 6.0),
+        ("point_a#0", 0.125),
+    ];
+    assert_eq!(manhattan_results.len(), expected_manhattan.len());
+    for (result, (id, score)) in manhattan_results.iter().zip(expected_manhattan) {
+        assert_eq!(result.chunk.id, id);
+        assert!(
+            (result.score - score).abs() < 1e-6,
+            "{id}: Manhattan score {} should be {score}",
+            result.score
+        );
+    }
+
     // Verify Manhattan ≥ Euclidean relationship
     let query_euclidean = SearchQuery {
         vector: query_vector.clone().into(),
@@ -1032,14 +1073,15 @@ async fn test_manhattan_chebyshev_integration() -> Result<(), DripstoneError> {
     for i in 0..manhattan_results.len().min(euclidean_results.len()) {
         let manhattan_score = manhattan_results[i].score;
         let euclidean_score = euclidean_results[i].score;
+        // L1 >= L2, so 1 / (1 + L1) <= 1 / (1 + L2).
         assert!(
-            manhattan_score >= euclidean_score,
-            "Manhattan distance {manhattan_score} should be >= Euclidean distance {euclidean_score}"
+            manhattan_score <= euclidean_score + 1e-6,
+            "Manhattan score {manhattan_score} should be <= Euclidean score {euclidean_score}"
         );
     }
 
     // Note: Chebyshev may not be available in all backends
-    // Test identical vectors return 0 distance
+    // Test identical vectors return distance 0, which scores 1.0
     let identical_query_vector = vec![3.0, 4.0];
     let query_identical = SearchQuery {
         vector: identical_query_vector.into(),
@@ -1055,9 +1097,12 @@ async fn test_manhattan_chebyshev_integration() -> Result<(), DripstoneError> {
         maxsim: None,
     };
     let identical_results = backend.search(&query_identical).await?;
+    assert_eq!(identical_results.len(), 1);
+    assert_eq!(identical_results[0].chunk.id, "point_a#0");
     assert!(
-        identical_results.is_empty() || identical_results[0].score < 1e-5,
-        "Identical vectors should have Manhattan distance ~0"
+        (identical_results[0].score - 1.0).abs() < 1e-5,
+        "Identical vectors should score 1.0 under Manhattan, got {}",
+        identical_results[0].score
     );
 
     // Note: Chebyshev testing removed as it may not be available in all backends

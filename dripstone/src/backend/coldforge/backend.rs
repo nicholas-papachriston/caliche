@@ -215,7 +215,13 @@ impl Backend for ColdForgeBackend {
             }
 
             let chunk = chunk_envelope::decode_chunk(&record, Some(namespace))?;
-            results.push(SearchResult::new(chunk, r.score, results.len()));
+            // Index scores are raw metric values, best first; map them to the
+            // higher-is-better contract (the order is unchanged).
+            results.push(SearchResult::new(
+                chunk,
+                query.metric.score(r.score),
+                results.len(),
+            ));
         }
 
         if query.query_multi_vectors.is_some() {

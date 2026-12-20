@@ -1,8 +1,10 @@
 use super::*;
 use crate::core::{Capabilities, Chunk, Metric, SearchQuery, SearchResult};
+use crate::embedding::SimilarityMetric;
 use crate::errors::DripstoneError;
 use crate::index::HnswIndex;
 use crate::index::hnsw::HnswConfig;
+use crate::index::spfresh::{CentroidIndex, SPFreshConfig};
 use crate::search::Filter;
 use crate::traits::Backend;
 use async_trait::async_trait;
@@ -85,11 +87,11 @@ impl Backend for StubBackend {
         let mut results: Vec<SearchResult> = store
             .iter()
             .map(|c| {
-                let similarity = query
+                let raw = query
                     .metric
                     .compute(query.query(), &c.vector)
                     .unwrap_or(0.0);
-                SearchResult::new(c.clone(), similarity, 0)
+                SearchResult::new(c.clone(), query.metric.score(raw), 0)
             })
             .collect();
         drop(store);
@@ -418,4 +420,91 @@ async fn deferred_tail_scan_scores_from_record_metadata_without_prefetch() {
     assert_eq!(results.len(), 1);
     assert_eq!(results[0].chunk.id, "match#0");
     assert_eq!(backend.inner.get_call_count(), 1);
+}
+
+/// Builds an indexed backend over a single-cluster SPFresh index, so every
+/// record is a candidate, then returns `(id, score)` nearest-first for `metric`.
+async fn spfresh_distance_search(
+    metric: Metric,
+) -> Result<Vec<(String, f32)>, crate::DripstoneError> {
+    let index = CentroidIndex::new(
+        SPFreshConfig {
+            num_centroids: 1,
+            num_probes: 1,
+            metric: SimilarityMetric::from(metric),
+            ..SPFreshConfig::default()
+        },
+        2,
+    );
+    let backend = IndexedBackend::new(
+        StubBackend::new(),
+        Box::new(index),
+        IndexedBackendConfig {
+            auto_rebuild_threshold: 0,
+            fallback_to_brute_force: false,
+            overfetch_factor: 2,
+            ..Default::default()
+        },
+    );
+    // Distances from the origin: near L2 1 / L1 1, diag L2 2*sqrt(2) / L1 4,
+    // axis L2 3 / L1 3, far L2 5 / L1 7.
+    let chunks = vec![
+        make_chunk("far#0", vec![3.0, 4.0], None, json!({})),
+        make_chunk("axis#0", vec![3.0, 0.0], None, json!({})),
+        make_chunk("near#0", vec![1.0, 0.0], None, json!({})),
+        make_chunk("diag#0", vec![2.0, 2.0], None, json!({})),
+    ];
+    backend.upsert(&chunks).await?;
+
+    let query = SearchQuery::new(vec![0.0, 0.0]).limit(4).metric(metric);
+    Ok(backend
+        .search(&query)
+        .await?
+        .into_iter()
+        .map(|r| (r.chunk.id, r.score))
+        .collect())
+}
+
+fn assert_ranked(actual: &[(String, f32)], expected: &[(&str, f32)]) {
+    let ids: Vec<&str> = actual.iter().map(|(id, _)| id.as_str()).collect();
+    let expected_ids: Vec<&str> = expected.iter().map(|(id, _)| *id).collect();
+    assert_eq!(ids, expected_ids);
+    for ((id, score), (_, want)) in actual.iter().zip(expected) {
+        assert!(
+            (score - want).abs() < 1e-5,
+            "{id}: score {score}, expected {want}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn indexed_spfresh_euclidean_returns_nearest_first_with_contract_scores()
+-> Result<(), crate::DripstoneError> {
+    let results = spfresh_distance_search(Metric::Euclidean).await?;
+    assert_ranked(
+        &results,
+        &[
+            ("near#0", 0.5),
+            ("diag#0", 1.0 / (1.0 + 8.0_f32.sqrt())),
+            ("axis#0", 0.25),
+            ("far#0", 1.0 / 6.0),
+        ],
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn indexed_spfresh_manhattan_returns_nearest_first_with_contract_scores()
+-> Result<(), crate::DripstoneError> {
+    let results = spfresh_distance_search(Metric::Manhattan).await?;
+    assert_ranked(
+        &results,
+        &[
+            ("near#0", 0.5),
+            ("axis#0", 0.25),
+            ("diag#0", 0.2),
+            ("far#0", 0.125),
+        ],
+    );
+    Ok(())
 }
