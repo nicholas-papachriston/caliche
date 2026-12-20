@@ -483,6 +483,21 @@ impl MilvusEmbeddingBackend {
         self.maybe_flush(&collection).await
     }
 
+    /// Fail when the namespace holds more records than one query returns.
+    async fn ensure_fits_window(
+        &self,
+        namespace: &str,
+        collection: &str,
+    ) -> Result<(), DripstoneError> {
+        let total = self.count_matching(collection, "").await?;
+        if total > MAX_QUERY_WINDOW {
+            return Err(DripstoneError::storage(format!(
+                "milvus namespace {namespace} holds {total} records; list returns at most {MAX_QUERY_WINDOW}, so pass a limit of at most {MAX_QUERY_WINDOW}"
+            )));
+        }
+        Ok(())
+    }
+
     async fn list_collection_entities(
         &self,
         namespace: &str,
@@ -495,13 +510,9 @@ impl MilvusEmbeddingBackend {
         // for more (no limit, or a larger one) fails if the namespace holds
         // more, rather than return a silently cut list.
         let wanted = limit.unwrap_or(usize::MAX);
-        if wanted > MAX_QUERY_WINDOW {
-            let total = self.count_matching(&collection, "").await?;
-            if total > MAX_QUERY_WINDOW {
-                return Err(DripstoneError::storage(format!(
-                    "milvus namespace {namespace} holds {total} records; list returns at most {MAX_QUERY_WINDOW}, so pass a limit of at most {MAX_QUERY_WINDOW}"
-                )));
-            }
+        let past_window = wanted > MAX_QUERY_WINDOW;
+        if past_window {
+            self.ensure_fits_window(namespace, &collection).await?;
         }
         let rows = self
             .query(
@@ -511,6 +522,11 @@ impl MilvusEmbeddingBackend {
                 Some(wanted.min(MAX_QUERY_WINDOW)),
             )
             .await?;
+        // A record written between the count and the query can fill the
+        // window, so a full window is counted again.
+        if past_window && rows.len() >= MAX_QUERY_WINDOW {
+            self.ensure_fits_window(namespace, &collection).await?;
+        }
         rows.iter()
             .map(|row| extract_record(namespace, row))
             .collect()
@@ -938,5 +954,160 @@ mod tests {
         assert!(validate_prefix("_x1").is_ok());
         assert!(validate_prefix("1abc").is_err());
         assert!(validate_prefix("bad-prefix").is_err());
+    }
+}
+
+#[cfg(test)]
+mod list_window_tests {
+    use super::{MAX_QUERY_WINDOW, MilvusBackendOptions, MilvusEmbeddingBackend};
+    use crate::errors::DripstoneError;
+    use serde_json::{Value, json};
+    use std::collections::VecDeque;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    /// A fake Milvus REST v2 server. Each `count(*)` query answers the next
+    /// value of `counts`, which models records written between two steps of
+    /// one list; a row query answers `rows` records.
+    struct FakeMilvus {
+        counts: Mutex<VecDeque<u64>>,
+        count_calls: AtomicUsize,
+        rows: usize,
+    }
+
+    impl FakeMilvus {
+        fn answer(&self, path: &str, body: &str) -> Value {
+            match path {
+                "/v2/vectordb/collections/has" => json!({ "code": 0, "data": { "has": true } }),
+                "/v2/vectordb/collections/get_load_state" => {
+                    json!({ "code": 0, "data": { "loadState": "LoadStateLoaded" } })
+                }
+                "/v2/vectordb/entities/query" if body.contains("count(*)") => {
+                    self.count_calls.fetch_add(1, Ordering::SeqCst);
+                    let count = self
+                        .counts
+                        .lock()
+                        .map_or(None, |mut counts| counts.pop_front())
+                        .unwrap_or(0);
+                    json!({ "code": 0, "data": [{ "count(*)": count }] })
+                }
+                "/v2/vectordb/entities/query" => {
+                    let rows: Vec<Value> = (0..self.rows)
+                        .map(|i| json!({ "id": format!("r{i}"), "vector": [0.0, 0.0] }))
+                        .collect();
+                    json!({ "code": 0, "data": rows })
+                }
+                _ => json!({ "code": 0, "data": {} }),
+            }
+        }
+
+        fn serve(&self, stream: TcpStream) -> std::io::Result<()> {
+            let mut writer = stream.try_clone()?;
+            let mut reader = BufReader::new(stream);
+            loop {
+                let mut request_line = String::new();
+                if reader.read_line(&mut request_line)? == 0 {
+                    return Ok(());
+                }
+                let path = request_line.split(' ').nth(1).unwrap_or("").to_string();
+                let mut length = 0;
+                loop {
+                    let mut header = String::new();
+                    reader.read_line(&mut header)?;
+                    let header = header.trim_end();
+                    if header.is_empty() {
+                        break;
+                    }
+                    if let Some((name, value)) = header.split_once(':')
+                        && name.eq_ignore_ascii_case("content-length")
+                    {
+                        length = value.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body)?;
+                let answer = self
+                    .answer(&path, &String::from_utf8_lossy(&body))
+                    .to_string();
+                write!(
+                    writer,
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{answer}",
+                    answer.len()
+                )?;
+                writer.flush()?;
+            }
+        }
+    }
+
+    async fn list_against(
+        counts: &[u64],
+        rows: usize,
+        limit: Option<usize>,
+    ) -> Result<(Result<usize, String>, usize), DripstoneError> {
+        let io = |error: std::io::Error| DripstoneError::storage(error.to_string());
+        let listener = TcpListener::bind("127.0.0.1:0").map_err(io)?;
+        let endpoint = format!("http://{}", listener.local_addr().map_err(io)?);
+        let fake = Arc::new(FakeMilvus {
+            counts: Mutex::new(counts.iter().copied().collect()),
+            count_calls: AtomicUsize::new(0),
+            rows,
+        });
+        let server = Arc::clone(&fake);
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let server = Arc::clone(&server);
+                std::thread::spawn(move || server.serve(stream));
+            }
+        });
+        let backend = MilvusEmbeddingBackend::new(MilvusBackendOptions::new(endpoint, 2)).await?;
+        let listed = backend
+            .list_collection_entities("docs", limit)
+            .await
+            .map(|records| records.len())
+            .map_err(|error| error.to_string());
+        Ok((listed, fake.count_calls.load(Ordering::SeqCst)))
+    }
+
+    #[tokio::test]
+    async fn list_fails_when_a_write_after_the_count_fills_the_window() -> Result<(), DripstoneError>
+    {
+        let (listed, count_calls) = list_against(&[16_000, 16_385], MAX_QUERY_WINDOW, None).await?;
+        assert_eq!(
+            listed,
+            Err("storage error: milvus namespace docs holds 16385 records; list returns at most 16384, so pass a limit of at most 16384".to_string())
+        );
+        assert_eq!(count_calls, 2);
+
+        let (listed, count_calls) =
+            list_against(&[16_000, 16_385], MAX_QUERY_WINDOW, Some(20_000)).await?;
+        assert_eq!(
+            listed,
+            Err("storage error: milvus namespace docs holds 16385 records; list returns at most 16384, so pass a limit of at most 16384".to_string())
+        );
+        assert_eq!(count_calls, 2);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn list_returns_a_full_window_when_the_namespace_still_fits() -> Result<(), DripstoneError>
+    {
+        let (listed, count_calls) = list_against(&[16_384, 16_384], MAX_QUERY_WINDOW, None).await?;
+        assert_eq!(listed, Ok(16_384));
+        assert_eq!(count_calls, 2);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn list_counts_once_when_the_query_is_under_the_window() -> Result<(), DripstoneError> {
+        let (listed, count_calls) = list_against(&[100], 100, None).await?;
+        assert_eq!(listed, Ok(100));
+        assert_eq!(count_calls, 1);
+
+        let (listed, count_calls) = list_against(&[], MAX_QUERY_WINDOW, Some(16_384)).await?;
+        assert_eq!(listed, Ok(16_384));
+        assert_eq!(count_calls, 0);
+        Ok(())
     }
 }
