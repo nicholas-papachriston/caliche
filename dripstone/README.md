@@ -294,6 +294,14 @@ Weaviate (`127.0.0.1:8081`, container port 8080).
 `milvus` adds Milvus gRPC and REST v2 (`127.0.0.1:19530`) and metrics
 `GET /healthz` (`127.0.0.1:9091`). `GET /healthz` on `:19530` is 404.
 
+The Milvus backend stores each namespace in the collection
+`<collection_prefix><namespace>`, with each `_` in the namespace doubled and
+each byte other than an ASCII letter or digit written as `_` and two hex
+digits (`my-docs` is `dripstone_my_2ddocs`). Earlier versions used the
+namespace as it is, so a namespace that contains `_` now maps to a new, empty
+collection (`my_docs` was `dripstone_my_docs` and is now
+`dripstone_my__docs`). The backend leaves the old collection as it is.
+
 The default `objects` service is MinIO. It keeps its objects on the `objects`
 named volume.
 
