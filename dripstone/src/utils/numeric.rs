@@ -5,7 +5,6 @@
 #[cfg(any(
     test,
     feature = "qdrant-backend",
-    feature = "qdrant-grpc-backend",
     feature = "pinecone-backend",
     feature = "chroma-backend",
     feature = "weaviate-backend",
