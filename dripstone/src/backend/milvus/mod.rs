@@ -622,12 +622,9 @@ impl MilvusBackend {
 /// The score of one search hit. A hit without a finite numeric `distance`
 /// is an error: scoring it as 0 would make it the best `L2` or `L1` hit.
 fn hit_score(metric: Metric, hit: &Value) -> Result<f32, DripstoneError> {
-    let distance = hit
-        .get("distance")
-        .and_then(Value::as_f64)
-        .ok_or_else(|| {
-            DripstoneError::storage(format!("milvus search hit has no numeric distance: {hit}"))
-        })?;
+    let distance = hit.get("distance").and_then(Value::as_f64).ok_or_else(|| {
+        DripstoneError::storage(format!("milvus search hit has no numeric distance: {hit}"))
+    })?;
     let distance = checked_f64_to_f32(distance)
         .ok_or_else(|| DripstoneError::storage("milvus distance exceeds finite f32 range"))?;
     Ok(score_from_distance(metric, distance))
