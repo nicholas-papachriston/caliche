@@ -48,6 +48,7 @@ async fn pinecone_integration_full_suite() -> Result<(), DripstoneError> {
         timeout: None,
         batch_size: None,
         retry_config: None,
+        metric: dripstone::Metric::Cosine,
     };
 
     let backend = match PineconeBackend::with_options(options).await {

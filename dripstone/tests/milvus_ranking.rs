@@ -17,11 +17,14 @@ const DEFAULT_MILVUS_URL: &str = "http://127.0.0.1:19530";
 
 /// The query is `[1, 0]`. Against it the three stored vectors score:
 ///
-/// | id     | vector       | COSINE | IP  | L2 (squared) |
-/// |--------|--------------|--------|-----|--------------|
-/// | `a#0`  | `[2, 0]`     | 1.0    | 2.0 | 1.0          |
-/// | `b#0`  | `[0.6, 0.8]` | 0.6    | 0.6 | 0.8          |
-/// | `c#0`  | `[0, 1]`     | 0.0    | 0.0 | 2.0          |
+/// | id     | vector       | COSINE | IP  | L2 (squared) | L2 score |
+/// |--------|--------------|--------|-----|--------------|----------|
+/// | `a#0`  | `[2, 0]`     | 1.0    | 2.0 | 1.0          | 0.5      |
+/// | `b#0`  | `[0.6, 0.8]` | 0.6    | 0.6 | 0.8          | 0.527864 |
+/// | `c#0`  | `[0, 1]`     | 0.0    | 0.0 | 2.0          | 0.414214 |
+///
+/// Milvus reports the squared L2 distance; the L2 score is `1 / (1 + d)` on
+/// its square root.
 const VECTORS: [(&str, [f32; 2]); 3] = [("a", [2.0, 0.0]), ("b", [0.6, 0.8]), ("c", [0.0, 1.0])];
 
 async fn ranked(
@@ -121,7 +124,7 @@ async fn l2_ranks_the_nearest_vector_first() -> Result<(), DripstoneError> {
         assert_ranking(
             "L2",
             &hits,
-            &[("b#0", 0.555_555_6), ("a#0", 0.5), ("c#0", 0.333_333_3)],
+            &[("b#0", 0.527_864), ("a#0", 0.5), ("c#0", 0.414_213_6)],
         );
     }
     Ok(())
