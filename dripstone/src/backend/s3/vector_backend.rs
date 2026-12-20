@@ -350,6 +350,17 @@ impl S3VectorBackend {
         Ok(vectors)
     }
 
+    /// A search must use the index's metric: S3 Vectors ranks and reports
+    /// distances by the metric the index was created with.
+    fn ensure_index_metric(index: Metric, query: Metric) -> Result<(), DripstoneError> {
+        if index == query {
+            return Ok(());
+        }
+        Err(DripstoneError::Misconfiguration(format!(
+            "s3 vectors index metric {index:?} differs from requested metric {query:?}"
+        )))
+    }
+
     /// The [`SearchResult::score`] of one query result.
     ///
     /// With `prefer_exact_vector` and the candidate's vector, the score is
@@ -589,6 +600,7 @@ impl Backend for S3VectorBackend {
             return Ok(Vec::new());
         }
 
+        Self::ensure_index_metric(self.config.distance_metric, query.metric)?;
         // Validate metric - S3 Vectors only supports Cosine and Euclidean
         let s3_metric = VectorDistanceMetric::try_from_core_metric(query.metric)?;
 
@@ -798,6 +810,20 @@ mod score_tests {
             false,
         );
         assert_eq!(missing_distance, Ok(0.25));
+    }
+
+    #[test]
+    fn a_query_metric_that_differs_from_the_index_is_rejected() {
+        assert_eq!(
+            S3VectorBackend::ensure_index_metric(Metric::Euclidean, Metric::Cosine)
+                .map_err(|error| error.to_string()),
+            Err("backend misconfiguration: s3 vectors index metric Euclidean differs from requested metric Cosine".to_string())
+        );
+        assert_eq!(
+            S3VectorBackend::ensure_index_metric(Metric::Cosine, Metric::Cosine)
+                .map_err(|error| error.to_string()),
+            Ok(())
+        );
     }
 
     #[test]

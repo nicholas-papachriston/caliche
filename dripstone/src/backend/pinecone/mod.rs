@@ -28,6 +28,10 @@ pub struct PineconeBackendOptions {
     pub timeout: Option<Duration>,
     pub batch_size: Option<usize>,
     pub retry_config: Option<crate::backend::http::RetryConfig>,
+    /// The index's metric: `Metric::Cosine` (Pinecone's default),
+    /// `Metric::Euclidean` or `Metric::DotProduct`. A search must use the
+    /// same metric.
+    pub metric: crate::core::Metric,
 }
 
 impl PineconeEmbeddingBackend {
@@ -410,6 +414,7 @@ impl fmt::Debug for PineconeEmbeddingBackend {
 #[derive(Debug)]
 pub struct PineconeBackend {
     inner: PineconeEmbeddingBackend,
+    metric: Metric,
 }
 
 impl PineconeBackend {
@@ -419,13 +424,19 @@ impl PineconeBackend {
     ///
     /// Returns an error when the operation cannot be completed.
     pub async fn with_options(options: PineconeBackendOptions) -> Result<Self, DripstoneError> {
+        let metric = options.metric;
+        if metric == Metric::Manhattan {
+            return Err(DripstoneError::Misconfiguration(
+                "pinecone indexes do not support Manhattan distance".to_string(),
+            ));
+        }
         let inner = PineconeEmbeddingBackend::new(options).await?;
-        Ok(Self { inner })
+        Ok(Self { inner, metric })
     }
 }
 
-/// The [`SearchResult::score`] of one Pinecone match. The index metric is
-/// the query's metric. For `cosine` and `dotproduct` Pinecone reports the
+/// The [`SearchResult::score`] of one Pinecone match on an index with
+/// `metric`. For `cosine` and `dotproduct` Pinecone reports the
 /// similarity. For `euclidean` it reports the squared distance, so its square
 /// root is the distance that [`Metric::score`] maps. A match without a finite
 /// numeric score is an error that names only the match's id.
@@ -590,10 +601,11 @@ impl Backend for PineconeBackend {
     }
 
     async fn search(&self, query: &SearchQuery) -> Result<Vec<SearchResult>, DripstoneError> {
-        if query.metric == Metric::Manhattan {
-            return Err(DripstoneError::Misconfiguration(
-                "pinecone indexes do not support Manhattan distance".to_string(),
-            ));
+        if query.metric != self.metric {
+            return Err(DripstoneError::Misconfiguration(format!(
+                "pinecone index metric {:?} differs from requested metric {:?}",
+                self.metric, query.metric
+            )));
         }
         let namespace = query.namespace.as_deref().unwrap_or(DEFAULT_NAMESPACE);
 
@@ -732,6 +744,7 @@ mod score_tests {
     /// Search a fake Pinecone index whose query answers `matches`, and return
     /// each result's id and score.
     async fn search_scores(
+        index_metric: Metric,
         metric: Metric,
         matches: Value,
     ) -> Result<Result<Vec<(String, f32)>, String>, DripstoneError> {
@@ -750,6 +763,7 @@ mod score_tests {
             timeout: None,
             batch_size: None,
             retry_config: None,
+            metric: index_metric,
         })
         .await?;
         let query = SearchQuery::new(vec![1.0, 0.0]).limit(10).metric(metric);
@@ -774,7 +788,7 @@ mod score_tests {
     -> Result<(), DripstoneError> {
         let matches = json!([hit("near", 0.0), hit("mid", 1.0), hit("far", 9.0)]);
         assert_eq!(
-            search_scores(Metric::Euclidean, matches).await?,
+            search_scores(Metric::Euclidean, Metric::Euclidean, matches).await?,
             Ok(vec![
                 ("near".to_string(), 1.0),
                 ("mid".to_string(), 0.5),
@@ -792,10 +806,13 @@ mod score_tests {
             ("opposite".to_string(), -1.0),
         ]);
         assert_eq!(
-            search_scores(Metric::Cosine, matches.clone()).await?,
+            search_scores(Metric::Cosine, Metric::Cosine, matches.clone()).await?,
             expected
         );
-        assert_eq!(search_scores(Metric::DotProduct, matches).await?, expected);
+        assert_eq!(
+            search_scores(Metric::DotProduct, Metric::DotProduct, matches).await?,
+            expected
+        );
         Ok(())
     }
 
@@ -803,21 +820,43 @@ mod score_tests {
     async fn match_without_a_score_is_an_error() -> Result<(), DripstoneError> {
         let matches = json!([{ "id": "a", "values": [0.0, 0.0], "metadata": {} }]);
         assert_eq!(
-            search_scores(Metric::Euclidean, matches).await?,
+            search_scores(Metric::Euclidean, Metric::Euclidean, matches).await?,
             Err("storage error: pinecone match a has no finite numeric score".to_string())
         );
         Ok(())
     }
 
     #[tokio::test]
-    async fn manhattan_search_is_rejected() -> Result<(), DripstoneError> {
+    async fn a_query_metric_that_differs_from_the_index_is_rejected() -> Result<(), DripstoneError>
+    {
+        let matches = json!([hit("near", 0.0), hit("far", 9.0)]);
         assert_eq!(
-            search_scores(Metric::Manhattan, json!([])).await?,
+            search_scores(Metric::Euclidean, Metric::Cosine, matches).await?,
+            Err("backend misconfiguration: pinecone index metric Euclidean differs from requested metric Cosine".to_string())
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_manhattan_index_is_rejected() {
+        let error = PineconeBackend::with_options(PineconeBackendOptions {
+            base_url: "http://127.0.0.1:9".to_string(),
+            api_key: "test-key".to_string(),
+            dimension: 2,
+            timeout: None,
+            batch_size: None,
+            retry_config: None,
+            metric: Metric::Manhattan,
+        })
+        .await
+        .map(|_| ())
+        .map_err(|error| error.to_string());
+        assert_eq!(
+            error,
             Err(
                 "backend misconfiguration: pinecone indexes do not support Manhattan distance"
                     .to_string()
             )
         );
-        Ok(())
     }
 }
