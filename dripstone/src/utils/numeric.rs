@@ -10,6 +10,7 @@
     feature = "chroma-backend",
     feature = "weaviate-backend",
     feature = "milvus-backend",
+    feature = "dynamodb-backend",
     feature = "search-advanced"
 ))]
 pub fn checked_f64_to_f32(value: f64) -> Option<f32> {
