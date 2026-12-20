@@ -100,14 +100,10 @@ async fn pinecone_backend_smoke() -> Result<(), DripstoneError> {
         ));
     }
 
-    match backend.get("item-1", Some(&namespace)).await {
-        Ok(Some(chunk)) => assert_eq!(chunk.id, "item-1"),
-        Ok(None) => {
-            errorln!("skipping pinecone backend smoke test: missing expected record");
-            return Err(DripstoneError::storage(
-                "pinecone opt-in or connection failed".to_string(),
-            ));
-        }
+    // `Chunk::new` names a chunk `{doc_id}#{chunk_index}`, so item-1's id is `item-1#0`.
+    match backend.get("item-1#0", Some(&namespace)).await {
+        Ok(Some(chunk)) => assert_eq!(chunk.id, "item-1#0"),
+        Ok(None) => return Err(DripstoneError::NotFound("item-1#0".to_string())),
         Err(error) => {
             errorln!("skipping pinecone backend smoke test during get: {error}");
             return Err(DripstoneError::storage(
