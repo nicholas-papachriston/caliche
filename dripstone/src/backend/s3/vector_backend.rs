@@ -350,6 +350,13 @@ impl S3VectorBackend {
         Ok(vectors)
     }
 
+    /// The [`SearchResult::score`] of one query result.
+    ///
+    /// With `prefer_exact_vector` and the candidate's vector, the score is
+    /// computed locally. Otherwise it comes from the distance S3 Vectors
+    /// reports: `1 - cosine` for a cosine index, the distance for a
+    /// Euclidean index. A result with neither a distance nor a vector is an
+    /// error, because no score for it would rank it correctly.
     fn score_query_result(
         query: &SearchQuery,
         s3_metric: VectorDistanceMetric,
@@ -357,45 +364,31 @@ impl S3VectorBackend {
         vector: Option<&[f32]>,
         prefer_exact_vector: bool,
     ) -> Result<f32, DripstoneError> {
+        let exact = |vector: &[f32]| {
+            query
+                .metric
+                .compute(&query.vector, vector)
+                .map(|raw| query.metric.score(raw))
+        };
         if prefer_exact_vector && let Some(vector) = vector {
-            return query.metric.compute(&query.vector, vector);
+            return exact(vector);
         }
-
-        match s3_metric {
-            VectorDistanceMetric::Cosine => query_result.distance.map_or_else(
-                || {
-                    vector.map_or(Ok(0.0), |vector| {
-                        query.metric.compute(&query.vector, vector)
-                    })
-                },
-                |distance| Ok((1.0 - distance).clamp(0.0, 1.0)),
-            ),
-            VectorDistanceMetric::Euclidean => query_result.distance.map_or_else(
-                || {
-                    vector.map_or(Ok(f32::INFINITY), |vector| {
-                        query.metric.compute(&query.vector, vector)
-                    })
-                },
-                Ok,
-            ),
+        match (query_result.distance, vector) {
+            (Some(distance), _) => Ok(match s3_metric {
+                VectorDistanceMetric::Cosine => 1.0 - distance,
+                VectorDistanceMetric::Euclidean => query.metric.score(distance),
+            }),
+            (None, Some(vector)) => exact(vector),
+            (None, None) => Err(DripstoneError::storage(format!(
+                "s3 vectors query result {} has no distance",
+                query_result.key
+            ))),
         }
     }
 
+    /// Sort best first (every score is higher-is-better) and keep `limit`.
     fn sort_results(query: &SearchQuery, results: &mut Vec<SearchResult>) {
-        if query.metric.higher_is_better() {
-            results.sort_by(|a, b| {
-                b.score
-                    .partial_cmp(&a.score)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            });
-        } else {
-            results.sort_by(|a, b| {
-                a.score
-                    .partial_cmp(&b.score)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            });
-        }
-
+        results.sort_by(|a, b| b.score.total_cmp(&a.score));
         results.truncate(query.limit);
         for (i, result) in results.iter_mut().enumerate() {
             result.rank = i;
@@ -729,5 +722,82 @@ mod absent_key_tests {
         assert!(!absent_vector_key(&index));
         let denied = DripstoneError::storage("AccessDenied");
         assert!(!absent_vector_key(&denied));
+    }
+}
+
+#[cfg(test)]
+mod score_tests {
+    use super::S3VectorBackend;
+    use crate::backend::s3::vectors::{QueryResult, VectorDistanceMetric};
+    use crate::core::{Chunk, Metric, SearchQuery, SearchResult};
+
+    fn scored(
+        metric: Metric,
+        s3_metric: VectorDistanceMetric,
+        distance: Option<f32>,
+        vector: Option<&[f32]>,
+        prefer_exact_vector: bool,
+    ) -> Result<f32, String> {
+        let query = SearchQuery::new(vec![1.0, 0.0]).metric(metric);
+        let result = QueryResult {
+            key: "docs/a#0".to_string(),
+            distance,
+            metadata: None,
+        };
+        S3VectorBackend::score_query_result(&query, s3_metric, &result, vector, prefer_exact_vector)
+            .map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn cosine_score_is_one_minus_the_reported_distance() {
+        let cosine = |distance| scored(Metric::Cosine, VectorDistanceMetric::Cosine, Some(distance), None, false);
+        assert_eq!(cosine(0.0), Ok(1.0));
+        assert_eq!(cosine(0.5), Ok(0.5));
+        assert_eq!(cosine(1.5), Ok(-0.5));
+        assert_eq!(cosine(2.0), Ok(-1.0));
+    }
+
+    #[test]
+    fn euclidean_score_is_one_over_one_plus_the_reported_distance() {
+        let euclidean = |distance| {
+            scored(Metric::Euclidean, VectorDistanceMetric::Euclidean, Some(distance), None, false)
+        };
+        assert_eq!(euclidean(0.0), Ok(1.0));
+        assert_eq!(euclidean(1.0), Ok(0.5));
+        assert_eq!(euclidean(3.0), Ok(0.25));
+    }
+
+    #[test]
+    fn exact_vector_score_follows_the_contract() {
+        let far: &[f32] = &[4.0, 0.0];
+        let exact = |metric, s3_metric| scored(metric, s3_metric, Some(9.0), Some(far), true);
+        assert_eq!(exact(Metric::Euclidean, VectorDistanceMetric::Euclidean), Ok(0.25));
+        assert_eq!(exact(Metric::Cosine, VectorDistanceMetric::Cosine), Ok(1.0));
+        let missing_distance = scored(Metric::Euclidean, VectorDistanceMetric::Euclidean, None, Some(far), false);
+        assert_eq!(missing_distance, Ok(0.25));
+    }
+
+    #[test]
+    fn result_with_no_distance_and_no_vector_is_an_error() {
+        assert_eq!(
+            scored(Metric::Euclidean, VectorDistanceMetric::Euclidean, None, None, false),
+            Err("storage error: s3 vectors query result docs/a#0 has no distance".to_string())
+        );
+    }
+
+    #[test]
+    fn results_sort_best_first() {
+        let result = |doc: &str, score: f32| {
+            let chunk = Chunk::new(doc, 0, "", vec![0.0], 0, 0, 1, serde_json::json!({}), None);
+            SearchResult::new(chunk, score, 0)
+        };
+        let query = SearchQuery::new(vec![0.0]).limit(2).metric(Metric::Euclidean);
+        let mut results = vec![result("far", 0.25), result("near", 1.0), result("mid", 0.5)];
+        S3VectorBackend::sort_results(&query, &mut results);
+        let ranked: Vec<(&str, f32, usize)> = results
+            .iter()
+            .map(|r| (r.chunk.doc_id.as_str(), r.score, r.rank))
+            .collect();
+        assert_eq!(ranked, vec![("near", 1.0, 0), ("mid", 0.5, 1)]);
     }
 }

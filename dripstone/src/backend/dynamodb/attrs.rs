@@ -9,6 +9,7 @@ use crate::core::{Chunk, Metric};
 use crate::embedding::DEFAULT_NAMESPACE;
 use crate::errors::DripstoneError;
 use crate::search::{MultiVectors, multi_vectors_from_owned};
+use crate::utils::numeric::checked_f64_to_f32;
 
 pub(crate) const ATTR_PK: &str = "pk";
 pub(crate) const ATTR_SK: &str = "sk";
@@ -71,15 +72,21 @@ pub(crate) fn decode_vector_attr(value: &Value) -> Result<Vec<f32>, DripstoneErr
     Ok(out)
 }
 
-/// Map a DynamoDB `SearchVectors` raw score onto Dripstone metric semantics.
-#[must_use]
-pub(crate) fn map_dynamodb_score(metric: Metric, raw_score: f64) -> f32 {
-    let raw = raw_score as f32;
-    match metric {
-        Metric::Cosine => (1.0 - raw).clamp(-1.0, 1.0),
-        Metric::Euclidean | Metric::Manhattan => raw,
-        Metric::DotProduct => raw,
-    }
+/// Map a DynamoDB `SearchVectors` raw score onto [`Metric::score`].
+///
+/// `COSINE` reports `1 - cosine` in `[0, 2]`, so the cosine is `1 - raw`.
+/// `EUCLIDEAN` reports the distance and `DOT_PRODUCT` the dot product, which
+/// [`Metric::score`] maps. A score that is missing or outside the finite
+/// `f32` range is an error, because scoring it 0 would make it the best
+/// `COSINE` or `EUCLIDEAN` hit.
+pub(crate) fn map_dynamodb_score(metric: Metric, raw_score: Option<f64>) -> Result<f32, DripstoneError> {
+    let raw = raw_score
+        .and_then(checked_f64_to_f32)
+        .ok_or_else(|| DripstoneError::storage("dynamodb search hit has no finite numeric score"))?;
+    Ok(match metric {
+        Metric::Cosine => 1.0 - raw,
+        Metric::Euclidean | Metric::Manhattan | Metric::DotProduct => metric.score(raw),
+    })
 }
 
 /// Convert a Dripstone [`Metric`] into the DynamoDB distance-function name.
@@ -262,23 +269,37 @@ mod tests {
     }
 
     #[test]
-    fn map_cosine_identical_is_one() {
-        assert!((map_dynamodb_score(Metric::Cosine, 0.0) - 1.0).abs() < f32::EPSILON);
+    fn cosine_score_is_one_minus_the_reported_distance() -> Result<(), DripstoneError> {
+        assert_eq!(map_dynamodb_score(Metric::Cosine, Some(0.0))?, 1.0);
+        assert_eq!(map_dynamodb_score(Metric::Cosine, Some(0.5))?, 0.5);
+        assert_eq!(map_dynamodb_score(Metric::Cosine, Some(2.0))?, -1.0);
+        Ok(())
     }
 
     #[test]
-    fn map_cosine_opposite_is_neg_one() {
-        assert!((map_dynamodb_score(Metric::Cosine, 2.0) - (-1.0)).abs() < f32::EPSILON);
+    fn euclidean_score_is_one_over_one_plus_the_distance() -> Result<(), DripstoneError> {
+        assert_eq!(map_dynamodb_score(Metric::Euclidean, Some(0.0))?, 1.0);
+        assert_eq!(map_dynamodb_score(Metric::Euclidean, Some(1.0))?, 0.5);
+        assert_eq!(map_dynamodb_score(Metric::Euclidean, Some(3.0))?, 0.25);
+        Ok(())
     }
 
     #[test]
-    fn map_euclidean_passthrough() {
-        assert!((map_dynamodb_score(Metric::Euclidean, 0.25) - 0.25).abs() < f32::EPSILON);
+    fn dot_product_score_is_the_reported_dot_product() -> Result<(), DripstoneError> {
+        assert_eq!(map_dynamodb_score(Metric::DotProduct, Some(3.5))?, 3.5);
+        assert_eq!(map_dynamodb_score(Metric::DotProduct, Some(-2.0))?, -2.0);
+        Ok(())
     }
 
     #[test]
-    fn map_dot_passthrough() {
-        assert!((map_dynamodb_score(Metric::DotProduct, 3.5) - 3.5).abs() < f32::EPSILON);
+    fn missing_or_infinite_score_is_an_error() {
+        for raw in [None, Some(f64::MAX)] {
+            assert_eq!(
+                map_dynamodb_score(Metric::Euclidean, raw).map_err(|error| error.to_string()),
+                Err("storage error: dynamodb search hit has no finite numeric score".to_string()),
+                "{raw:?}"
+            );
+        }
     }
 
     #[test]

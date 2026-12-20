@@ -216,7 +216,7 @@ async fn run_performance_suite(
     let euclidean: Vec<_> = match backend.search(&query_euclidean).await {
         Ok(results) => results
             .into_iter()
-            .filter(|r| r.score <= radius_distance)
+            .filter(|r| search_options_respects_distance(r.score, radius_distance))
             .collect(),
         Err(error) => {
             errorln!("skipping qdrant performance suite during Euclidean search: {error}");
@@ -294,6 +294,8 @@ fn env_max_distance() -> f32 {
         .unwrap_or(2.5)
 }
 
-fn search_options_respects_distance(distance: f32, max_distance: f32) -> bool {
-    distance <= max_distance
+/// Scores are 1 / (1 + d), so d <= `max_distance` exactly when
+/// score >= 1 / (1 + `max_distance`).
+fn search_options_respects_distance(score: f32, max_distance: f32) -> bool {
+    score >= Metric::Euclidean.score(max_distance)
 }

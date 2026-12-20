@@ -634,15 +634,14 @@ fn hit_score(metric: Metric, hit: &Value) -> Result<f32, DripstoneError> {
     Ok(score_from_distance(metric, distance))
 }
 
-/// Turn the `distance` Milvus reports for a hit into a score where higher is
-/// closer. For `COSINE` and `IP` Milvus already reports a similarity, so it
-/// is the score. For `L2` and `L1` it reports a distance, mapped to
-/// `1 / (1 + distance)`.
+/// Turn the `distance` Milvus reports for a hit into [`Metric::score`]. For
+/// `COSINE` and `IP` Milvus reports the similarity. For `L1` it reports the
+/// distance. For `L2` it reports the squared distance, so its square root is
+/// the distance that [`Metric::score`] maps.
 fn score_from_distance(metric: Metric, distance: f32) -> f32 {
-    if metric.higher_is_better() {
-        distance
-    } else {
-        1.0 / (1.0 + distance)
+    match metric {
+        Metric::Euclidean => metric.score(distance.max(0.0).sqrt()),
+        Metric::Cosine | Metric::DotProduct | Metric::Manhattan => metric.score(distance),
     }
 }
 
@@ -871,17 +870,21 @@ mod tests {
     #[test]
     fn hit_with_a_distance_is_scored_by_metric() -> Result<(), crate::errors::DripstoneError> {
         let hit = json!({ "id": "a#0", "distance": 0.25 });
-        assert!((hit_score(Metric::Euclidean, &hit)? - 0.8).abs() < 1e-6);
+        assert!((hit_score(Metric::Euclidean, &hit)? - 0.666_666_7).abs() < 1e-6);
         assert!((hit_score(Metric::Cosine, &hit)? - 0.25).abs() < 1e-6);
         Ok(())
     }
 
     #[test]
-    fn score_is_the_similarity_for_cosine_and_ip_and_shrinks_with_l2_and_l1() {
+    fn score_is_the_similarity_for_cosine_and_ip_and_maps_the_l2_and_l1_distance() {
         let cases = [
             (Metric::Cosine, 0.6, 0.6),
             (Metric::DotProduct, 2.0, 2.0),
-            (Metric::Euclidean, 0.8, 0.555_555_6),
+            // L2 reports the squared distance: 4 is a distance of 2.
+            (Metric::Euclidean, 4.0, 0.333_333_34),
+            (Metric::Euclidean, 0.0, 1.0),
+            // Rounding can report a squared distance just below 0.
+            (Metric::Euclidean, -1e-7, 1.0),
             (Metric::Manhattan, 1.0, 0.5),
         ];
         for (metric, distance, expected) in cases {

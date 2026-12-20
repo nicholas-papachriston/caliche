@@ -40,6 +40,21 @@ impl QdrantHttpBackend {
     }
 }
 
+/// The raw `score` Qdrant reports for one search hit: the similarity for
+/// `Cosine` and `Dot`, the distance for `Euclid`. A hit without a finite
+/// numeric score is an error, because scoring it 0 would make it the best
+/// `Euclid` hit. The error names only the hit's `id`.
+fn point_score(point: &Value) -> Result<f32, DripstoneError> {
+    let score = point.get("score").and_then(Value::as_f64).ok_or_else(|| {
+        let id = point
+            .get("id")
+            .map_or_else(|| "<none>".to_string(), Value::to_string);
+        DripstoneError::storage(format!("qdrant search hit {id} has no numeric score"))
+    })?;
+    checked_f64_to_f32(score)
+        .ok_or_else(|| DripstoneError::storage("qdrant score exceeds finite f32 range"))
+}
+
 #[async_trait]
 impl Backend for QdrantHttpBackend {
     fn capabilities(&self) -> Capabilities {
@@ -292,16 +307,7 @@ impl Backend for QdrantHttpBackend {
 
         let mut results = Vec::with_capacity(result.len());
         for point in result {
-            let score = point
-                .get("score")
-                .and_then(Value::as_f64)
-                .map(|score| {
-                    checked_f64_to_f32(score).ok_or_else(|| {
-                        DripstoneError::storage("qdrant score exceeds finite f32 range")
-                    })
-                })
-                .transpose()?
-                .unwrap_or(0.0);
+            let score = query.metric.score(point_score(point)?);
 
             let record = self.inner.record_from_point(namespace, point)?;
             let chunk = chunk_envelope::decode_chunk(&record, Some(namespace))?;
@@ -376,5 +382,89 @@ impl Backend for QdrantHttpBackend {
         }
 
         Ok(chunks)
+    }
+}
+
+#[cfg(test)]
+mod score_tests {
+    use super::QdrantHttpBackend;
+    use crate::backend::fake_http;
+    use crate::backend::qdrant::QdrantBackendOptions;
+    use crate::core::{Metric, SearchQuery};
+    use crate::embedding::SimilarityMetric;
+    use crate::errors::DripstoneError;
+    use crate::traits::Backend;
+    use serde_json::{Value, json};
+    use std::sync::Arc;
+
+    /// Search a fake Qdrant whose collection uses `distance` and whose search
+    /// answers `hits`, and return each result's id and score.
+    async fn search_scores(
+        distance: SimilarityMetric,
+        metric: Metric,
+        hits: Value,
+    ) -> Result<Result<Vec<(String, f32)>, String>, DripstoneError> {
+        let base_url = fake_http::start(Arc::new(move |_method: &str, path: &str, _body: &str| {
+            if path.ends_with("/points/search") {
+                json!({ "result": hits.clone() })
+            } else {
+                json!({ "result": {} })
+            }
+        }))?;
+        let mut options = QdrantBackendOptions::new(base_url, 2);
+        options.distance = distance;
+        let backend = QdrantHttpBackend::with_options(options).await?;
+        let query = SearchQuery::new(vec![0.0, 0.0]).limit(10).metric(metric);
+        Ok(backend
+            .search(&query)
+            .await
+            .map(|results| {
+                results
+                    .into_iter()
+                    .map(|result| (result.chunk.id, result.score))
+                    .collect()
+            })
+            .map_err(|error| error.to_string()))
+    }
+
+    fn hit(id: &str, score: f64) -> Value {
+        json!({ "id": id, "score": score, "vector": [0.0, 0.0], "payload": {} })
+    }
+
+    #[tokio::test]
+    async fn euclid_distance_maps_to_one_over_one_plus_distance() -> Result<(), DripstoneError> {
+        let hits = json!([hit("near", 0.0), hit("mid", 1.0), hit("far", 3.0)]);
+        let scores = search_scores(SimilarityMetric::Euclidean, Metric::Euclidean, hits).await?;
+        assert_eq!(
+            scores,
+            Ok(vec![
+                ("near".to_string(), 1.0),
+                ("mid".to_string(), 0.5),
+                ("far".to_string(), 0.25),
+            ])
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cosine_similarity_is_the_score() -> Result<(), DripstoneError> {
+        let hits = json!([hit("same", 1.0), hit("opposite", -1.0)]);
+        let scores = search_scores(SimilarityMetric::Cosine, Metric::Cosine, hits).await?;
+        assert_eq!(
+            scores,
+            Ok(vec![("same".to_string(), 1.0), ("opposite".to_string(), -1.0)])
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn hit_without_a_score_is_an_error() -> Result<(), DripstoneError> {
+        let hits = json!([{ "id": "a", "vector": [0.0, 0.0], "payload": {} }]);
+        let scores = search_scores(SimilarityMetric::Euclidean, Metric::Euclidean, hits).await?;
+        assert_eq!(
+            scores,
+            Err("storage error: qdrant search hit \"a\" has no numeric score".to_string())
+        );
+        Ok(())
     }
 }

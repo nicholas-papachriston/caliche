@@ -94,6 +94,18 @@ pub mod http;
 ))]
 pub mod retry;
 
+#[cfg(all(
+    test,
+    any(
+        feature = "qdrant-backend",
+        feature = "chroma-backend",
+        feature = "pinecone-backend",
+        feature = "weaviate-backend",
+        feature = "milvus-backend"
+    )
+))]
+pub(crate) mod fake_http;
+
 /// Compute optimal batch size for vector operations based on dimension.
 ///
 /// Returns a batch size that targets approximately 10-20MB per batch,
