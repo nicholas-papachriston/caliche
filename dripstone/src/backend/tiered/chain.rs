@@ -938,23 +938,23 @@ mod score_contract_tests {
         hot_chunks: Vec<Chunk>,
         query: Vec<f32>,
         metric: Metric,
-    ) -> Vec<(String, f32)> {
+    ) -> Result<Vec<(String, f32)>, DripstoneError> {
         let cold = Arc::new(MemoryBackend::new());
         let hot = Arc::new(MemoryBackend::new());
-        cold.upsert(&cold_chunks).await.expect("seed cold tier");
-        hot.upsert(&hot_chunks).await.expect("seed hot tier");
+        cold.upsert(&cold_chunks).await?;
+        hot.upsert(&hot_chunks).await?;
         let tiers: Vec<Arc<dyn Backend>> = vec![cold, hot];
         let tier_configs = vec![TierConfig::new("cold"), TierConfig::new("hot")];
         let config =
             TieredChainConfig::new(tier_configs).search_strategy(SearchStrategy::SearchAllTiers);
-        let backend = TieredChainBackend::new(tiers, config).expect("tiered chain");
+        let backend = TieredChainBackend::new(tiers, config)?;
 
         let query = SearchQuery::new(query)
             .metric(metric)
             .limit(4)
             .namespace(NAMESPACE);
-        let results = backend.search(&query).await.expect("search");
-        results.into_iter().map(|r| (r.chunk.id, r.score)).collect()
+        let results = backend.search(&query).await?;
+        Ok(results.into_iter().map(|r| (r.chunk.id, r.score)).collect())
     }
 
     fn assert_ranked(results: &[(String, f32)], expected: &[(&str, f32)]) {
@@ -970,7 +970,7 @@ mod score_contract_tests {
     }
 
     #[tokio::test]
-    async fn euclidean_search_across_tiers_returns_nearest_first() {
+    async fn euclidean_search_across_tiers_returns_nearest_first() -> Result<(), DripstoneError> {
         // Distances from the origin: near 1, mid 3, far 4, outer 10.
         let results = search_two_tiers(
             vec![point("near", vec![1.0, 0.0]), point("far", vec![0.0, 4.0])],
@@ -978,7 +978,7 @@ mod score_contract_tests {
             vec![0.0, 0.0],
             Metric::Euclidean,
         )
-        .await;
+        .await?;
         assert_ranked(
             &results,
             &[
@@ -988,10 +988,11 @@ mod score_contract_tests {
                 ("outer#0", 1.0 / 11.0),
             ],
         );
+        Ok(())
     }
 
     #[tokio::test]
-    async fn manhattan_search_across_tiers_returns_nearest_first() {
+    async fn manhattan_search_across_tiers_returns_nearest_first() -> Result<(), DripstoneError> {
         // Manhattan distances from the origin: near 1, mid 3, far 4, outer 14.
         let results = search_two_tiers(
             vec![point("near", vec![1.0, 0.0]), point("far", vec![0.0, 4.0])],
@@ -999,7 +1000,7 @@ mod score_contract_tests {
             vec![0.0, 0.0],
             Metric::Manhattan,
         )
-        .await;
+        .await?;
         assert_ranked(
             &results,
             &[
@@ -1009,10 +1010,11 @@ mod score_contract_tests {
                 ("outer#0", 1.0 / 15.0),
             ],
         );
+        Ok(())
     }
 
     #[tokio::test]
-    async fn cosine_search_across_tiers_returns_most_similar_first() {
+    async fn cosine_search_across_tiers_returns_most_similar_first() -> Result<(), DripstoneError> {
         // Cosine similarity to (1, 0): same 1, diagonal 1/sqrt(2), square 0,
         // opposite -1.
         let results = search_two_tiers(
@@ -1027,7 +1029,7 @@ mod score_contract_tests {
             vec![1.0, 0.0],
             Metric::Cosine,
         )
-        .await;
+        .await?;
         assert_ranked(
             &results,
             &[
@@ -1037,5 +1039,6 @@ mod score_contract_tests {
                 ("opposite#0", -1.0),
             ],
         );
+        Ok(())
     }
 }
