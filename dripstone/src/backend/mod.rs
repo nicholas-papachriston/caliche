@@ -128,3 +128,36 @@ pub fn compute_batch_size(dimension: usize) -> usize {
     // Clamp between reasonable bounds
     batch_size.clamp(1, 10_000)
 }
+
+/// Milvus `L2`, Pinecone `euclidean` and Chroma `l2` report the squared
+/// distance. Each must score a hit the same as the local backends do.
+#[cfg(all(
+    test,
+    feature = "chroma-backend",
+    feature = "milvus-backend",
+    feature = "pinecone-backend"
+))]
+mod squared_distance_score_tests {
+    use crate::core::Metric;
+    use crate::errors::DripstoneError;
+
+    #[test]
+    fn every_squared_distance_backend_scores_like_the_local_backends() -> Result<(), DripstoneError>
+    {
+        // Query (1, 0) and stored (1, 2): the distance is 2 and its square is 4.
+        let local = Metric::Euclidean.score(Metric::Euclidean.compute(&[1.0, 0.0], &[1.0, 2.0])?);
+        let milvus = super::milvus::score_from_distance(Metric::Euclidean, 4.0);
+        let pinecone = super::pinecone::match_score(
+            Metric::Euclidean,
+            "a",
+            &serde_json::json!({ "id": "a", "score": 4.0 }),
+        )?;
+        let chroma = super::chroma::ChromaSpace::L2.score(4.0);
+        let third = 1.0_f32 / 3.0;
+        assert_eq!(
+            [local, milvus, pinecone, chroma],
+            [third, third, third, third]
+        );
+        Ok(())
+    }
+}

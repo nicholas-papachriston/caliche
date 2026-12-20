@@ -404,13 +404,14 @@ mod score_tests {
         metric: Metric,
         hits: Value,
     ) -> Result<Result<Vec<(String, f32)>, String>, DripstoneError> {
-        let base_url = fake_http::start(Arc::new(move |_method: &str, path: &str, _body: &str| {
-            if path.ends_with("/points/search") {
-                json!({ "result": hits.clone() })
-            } else {
-                json!({ "result": {} })
-            }
-        }))?;
+        let base_url =
+            fake_http::start(Arc::new(move |_method: &str, path: &str, _body: &str| {
+                if path.ends_with("/points/search") {
+                    json!({ "status": "ok", "result": hits.clone() })
+                } else {
+                    json!({ "status": "ok", "result": {} })
+                }
+            }))?;
         let mut options = QdrantBackendOptions::new(base_url, 2);
         options.distance = distance;
         let backend = QdrantHttpBackend::with_options(options).await?;
@@ -452,7 +453,10 @@ mod score_tests {
         let scores = search_scores(SimilarityMetric::Cosine, Metric::Cosine, hits).await?;
         assert_eq!(
             scores,
-            Ok(vec![("same".to_string(), 1.0), ("opposite".to_string(), -1.0)])
+            Ok(vec![
+                ("same".to_string(), 1.0),
+                ("opposite".to_string(), -1.0)
+            ])
         );
         Ok(())
     }

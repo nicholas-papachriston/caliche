@@ -750,7 +750,15 @@ mod score_tests {
 
     #[test]
     fn cosine_score_is_one_minus_the_reported_distance() {
-        let cosine = |distance| scored(Metric::Cosine, VectorDistanceMetric::Cosine, Some(distance), None, false);
+        let cosine = |distance| {
+            scored(
+                Metric::Cosine,
+                VectorDistanceMetric::Cosine,
+                Some(distance),
+                None,
+                false,
+            )
+        };
         assert_eq!(cosine(0.0), Ok(1.0));
         assert_eq!(cosine(0.5), Ok(0.5));
         assert_eq!(cosine(1.5), Ok(-0.5));
@@ -760,7 +768,13 @@ mod score_tests {
     #[test]
     fn euclidean_score_is_one_over_one_plus_the_reported_distance() {
         let euclidean = |distance| {
-            scored(Metric::Euclidean, VectorDistanceMetric::Euclidean, Some(distance), None, false)
+            scored(
+                Metric::Euclidean,
+                VectorDistanceMetric::Euclidean,
+                Some(distance),
+                None,
+                false,
+            )
         };
         assert_eq!(euclidean(0.0), Ok(1.0));
         assert_eq!(euclidean(1.0), Ok(0.5));
@@ -771,16 +785,31 @@ mod score_tests {
     fn exact_vector_score_follows_the_contract() {
         let far: &[f32] = &[4.0, 0.0];
         let exact = |metric, s3_metric| scored(metric, s3_metric, Some(9.0), Some(far), true);
-        assert_eq!(exact(Metric::Euclidean, VectorDistanceMetric::Euclidean), Ok(0.25));
+        assert_eq!(
+            exact(Metric::Euclidean, VectorDistanceMetric::Euclidean),
+            Ok(0.25)
+        );
         assert_eq!(exact(Metric::Cosine, VectorDistanceMetric::Cosine), Ok(1.0));
-        let missing_distance = scored(Metric::Euclidean, VectorDistanceMetric::Euclidean, None, Some(far), false);
+        let missing_distance = scored(
+            Metric::Euclidean,
+            VectorDistanceMetric::Euclidean,
+            None,
+            Some(far),
+            false,
+        );
         assert_eq!(missing_distance, Ok(0.25));
     }
 
     #[test]
     fn result_with_no_distance_and_no_vector_is_an_error() {
         assert_eq!(
-            scored(Metric::Euclidean, VectorDistanceMetric::Euclidean, None, None, false),
+            scored(
+                Metric::Euclidean,
+                VectorDistanceMetric::Euclidean,
+                None,
+                None,
+                false
+            ),
             Err("storage error: s3 vectors query result docs/a#0 has no distance".to_string())
         );
     }
@@ -791,7 +820,9 @@ mod score_tests {
             let chunk = Chunk::new(doc, 0, "", vec![0.0], 0, 0, 1, serde_json::json!({}), None);
             SearchResult::new(chunk, score, 0)
         };
-        let query = SearchQuery::new(vec![0.0]).limit(2).metric(Metric::Euclidean);
+        let query = SearchQuery::new(vec![0.0])
+            .limit(2)
+            .metric(Metric::Euclidean);
         let mut results = vec![result("far", 0.25), result("near", 1.0), result("mid", 0.5)];
         S3VectorBackend::sort_results(&query, &mut results);
         let ranked: Vec<(&str, f32, usize)> = results

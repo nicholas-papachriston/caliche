@@ -429,7 +429,11 @@ impl PineconeBackend {
 /// similarity. For `euclidean` it reports the squared distance, so its square
 /// root is the distance that [`Metric::score`] maps. A match without a finite
 /// numeric score is an error that names only the match's id.
-fn match_score(metric: Metric, id: &str, match_obj: &Value) -> Result<f32, DripstoneError> {
+pub(crate) fn match_score(
+    metric: Metric,
+    id: &str,
+    match_obj: &Value,
+) -> Result<f32, DripstoneError> {
     let raw = match_obj
         .get("score")
         .and_then(Value::as_f64)
@@ -731,13 +735,14 @@ mod score_tests {
         metric: Metric,
         matches: Value,
     ) -> Result<Result<Vec<(String, f32)>, String>, DripstoneError> {
-        let base_url = fake_http::start(Arc::new(move |_method: &str, path: &str, _body: &str| {
-            if path == "/query" {
-                json!({ "matches": matches.clone() })
-            } else {
-                json!({ "namespaces": {}, "dimension": 2 })
-            }
-        }))?;
+        let base_url =
+            fake_http::start(Arc::new(move |_method: &str, path: &str, _body: &str| {
+                if path == "/query" {
+                    json!({ "matches": matches.clone() })
+                } else {
+                    json!({ "namespaces": {}, "dimension": 2 })
+                }
+            }))?;
         let backend = PineconeBackend::with_options(PineconeBackendOptions {
             base_url,
             api_key: "test-key".to_string(),
@@ -782,8 +787,14 @@ mod score_tests {
     #[tokio::test]
     async fn cosine_and_dot_product_similarity_is_the_score() -> Result<(), DripstoneError> {
         let matches = json!([hit("same", 1.0), hit("opposite", -1.0)]);
-        let expected = Ok(vec![("same".to_string(), 1.0), ("opposite".to_string(), -1.0)]);
-        assert_eq!(search_scores(Metric::Cosine, matches.clone()).await?, expected);
+        let expected = Ok(vec![
+            ("same".to_string(), 1.0),
+            ("opposite".to_string(), -1.0),
+        ]);
+        assert_eq!(
+            search_scores(Metric::Cosine, matches.clone()).await?,
+            expected
+        );
         assert_eq!(search_scores(Metric::DotProduct, matches).await?, expected);
         Ok(())
     }
@@ -802,8 +813,10 @@ mod score_tests {
     async fn manhattan_search_is_rejected() -> Result<(), DripstoneError> {
         assert_eq!(
             search_scores(Metric::Manhattan, json!([])).await?,
-            Err("backend misconfiguration: pinecone indexes do not support Manhattan distance"
-                .to_string())
+            Err(
+                "backend misconfiguration: pinecone indexes do not support Manhattan distance"
+                    .to_string()
+            )
         );
         Ok(())
     }

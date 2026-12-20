@@ -189,6 +189,27 @@ See [backends](docs/backends.md) and [indexing](docs/indexing.md) for usage deta
 
 This is a breaking change for Euclidean and Manhattan search on memory, mmap, sqlite, postgres, redis, `IndexedBackend` (HNSW and SPFresh), sharded, tiered, ColdForge, and `SearchPipeline`. Those searches used to return the raw distance (lower is better) and now return `1 / (1 + d)` (higher is better). To keep a distance radius `r`, keep results with `score >= Metric::Euclidean.score(r)` (or the Manhattan equivalent). The index layer (`VectorIndex`, `SimilarityResult`) returns raw metric values, best first. HNSW already did; SPFresh used to return `1 / (1 + d)` for Euclidean and Manhattan and now returns the raw distance, in ascending order, so direct SPFresh index callers are affected too. `SearchOptions::with_max_distance` still takes a distance.
 
+The service backends follow the same contract. Each maps the value its service reports, and a query metric must match the index metric:
+
+- Qdrant: the `Euclid` distance maps to `1 / (1 + d)` on the HTTP backend, as the gRPC backend already did. The HTTP backend rejects a query metric that differs from the collection's distance, as before.
+- Milvus: `L2` reports the squared distance, so the score is `1 / (1 + sqrt(d))`, the same as the local backends. `COSINE` and `IP` are the similarity.
+- Chroma: new collections are created with `hnsw:space` `cosine`. The backend reads each collection's space (Chroma's default is `l2`) and rejects a query whose metric does not match it: `l2` takes `Metric::Euclidean`, `cosine` takes `Metric::Cosine`, `ip` takes `Metric::DotProduct`. `l2` reports the squared distance, scored `1 / (1 + sqrt(d))`; `cosine` and `ip` report `1 - similarity`, scored `1 - d`.
+- Weaviate: classes are created with cosine distance, so only `Metric::Cosine` searches are accepted. The score is `1 - distance`, or `2 * certainty - 1` when only the certainty is returned.
+- Pinecone: the query metric is the index metric. `euclidean` reports the squared distance, scored `1 / (1 + sqrt(d))`; `cosine` and `dotproduct` are the similarity. `Metric::Manhattan` is rejected.
+- S3 Vectors: a cosine index scores `1 - distance`, a Euclidean index `1 / (1 + d)`. With refinement on, the score is computed from the stored vector.
+- DynamoDB: `COSINE` scores `1 - score`, `EUCLIDEAN` `1 / (1 + d)`, `DOT_PRODUCT` the dot product.
+
+Cosine scores are in [-1, 1] and dot product scores are unbounded on every backend; neither is clamped. A hit that comes back without a numeric score or distance is an error, because no score would rank it correctly.
+
+This is a breaking change for these backends. Callers must change:
+
+- Chroma: a collection created before this change has space `l2`, so `Metric::Cosine` searches against it (the `SearchQuery` default) now fail with a misconfiguration error. Search it with `Metric::Euclidean`, or recreate it so it gets the `cosine` space. Chroma scores were `1 - min(d, 1)` and are now the mapping above.
+- Weaviate: `Metric::Euclidean`, `Metric::DotProduct` and `Metric::Manhattan` searches now fail; they used to return cosine-ranked results.
+- Pinecone: `Metric::Manhattan` searches now fail. Euclidean scores were the raw squared distance and are now `1 / (1 + sqrt(d))`.
+- Milvus: Euclidean scores were `1 / (1 + squared distance)` and are now `1 / (1 + distance)`.
+- Qdrant (HTTP), S3 Vectors and DynamoDB: Euclidean scores were the raw distance (lower is better) and are now `1 / (1 + d)`. S3 Vectors cosine scores were clamped to [0, 1] and DynamoDB cosine scores to [-1, 1]; neither is clamped now.
+- Any caller that filtered these backends' Euclidean scores by a distance radius `r` keeps results with `score >= Metric::Euclidean.score(r)`.
+
 ## Distributed reads and durability
 
 ColdForge search runs against an in-process SPFresh index. `upsert` is not a durability barrier: the WAL buffer reaches object storage on `flush`, on a full batch (`wal_max_batch_size`), or after `wal_batch_interval_ms` (default 1000). A failed flush keeps the buffer and returns the error. `WalCompactor::compact` deletes older segments only when a membership snapshot is a fixed point of the log and every live envelope in the dropped prefix matches a chunk-id body. `ColdForgeBackend::compact_wal` saves that snapshot first. Direct `compact` without a snapshot still refuses and deletes nothing. Split and merge move chunk ids between clusters; body keys stay `{prefix}bodies/{namespace}/{chunk_id}`.

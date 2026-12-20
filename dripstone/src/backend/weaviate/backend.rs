@@ -325,14 +325,18 @@ mod score_tests {
     fn queried_class(body: &str) -> String {
         let query = serde_json::from_str::<Value>(body)
             .ok()
-            .and_then(|body| body.get("query").and_then(Value::as_str).map(str::to_string))
+            .and_then(|body| {
+                body.get("query")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
             .unwrap_or_default();
         query
             .split_once("Get {")
             .map(|(_, rest)| {
                 rest.trim_start()
                     .chars()
-                    .take_while(|c| c.is_alphanumeric())
+                    .take_while(|c| c.is_alphanumeric() || *c == '_')
                     .collect()
             })
             .unwrap_or_default()

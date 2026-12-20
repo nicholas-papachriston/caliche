@@ -79,10 +79,13 @@ pub(crate) fn decode_vector_attr(value: &Value) -> Result<Vec<f32>, DripstoneErr
 /// [`Metric::score`] maps. A score that is missing or outside the finite
 /// `f32` range is an error, because scoring it 0 would make it the best
 /// `COSINE` or `EUCLIDEAN` hit.
-pub(crate) fn map_dynamodb_score(metric: Metric, raw_score: Option<f64>) -> Result<f32, DripstoneError> {
-    let raw = raw_score
-        .and_then(checked_f64_to_f32)
-        .ok_or_else(|| DripstoneError::storage("dynamodb search hit has no finite numeric score"))?;
+pub(crate) fn map_dynamodb_score(
+    metric: Metric,
+    raw_score: Option<f64>,
+) -> Result<f32, DripstoneError> {
+    let raw = raw_score.and_then(checked_f64_to_f32).ok_or_else(|| {
+        DripstoneError::storage("dynamodb search hit has no finite numeric score")
+    })?;
     Ok(match metric {
         Metric::Cosine => 1.0 - raw,
         Metric::Euclidean | Metric::Manhattan | Metric::DotProduct => metric.score(raw),

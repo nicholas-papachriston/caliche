@@ -498,6 +498,17 @@ impl MilvusEmbeddingBackend {
         Ok(())
     }
 
+    /// List the namespace's records, at most `limit` of them.
+    ///
+    /// One Milvus query returns at most [`MAX_QUERY_WINDOW`] rows. A list that
+    /// asks for more (no limit, or a larger one) counts the namespace before
+    /// the query and again after a full window, and fails if either count is
+    /// above the window. This catches a list cut by records added during the
+    /// call. It does not catch a cut when records are added after the first
+    /// count and as many are deleted before the second: both counts then fit
+    /// the window and the list returns cut without an error. Callers that
+    /// write and delete during a list must pass a limit of at most
+    /// [`MAX_QUERY_WINDOW`] or list again.
     async fn list_collection_entities(
         &self,
         namespace: &str,
@@ -654,7 +665,7 @@ fn hit_score(metric: Metric, hit: &Value) -> Result<f32, DripstoneError> {
 /// `COSINE` and `IP` Milvus reports the similarity. For `L1` it reports the
 /// distance. For `L2` it reports the squared distance, so its square root is
 /// the distance that [`Metric::score`] maps.
-fn score_from_distance(metric: Metric, distance: f32) -> f32 {
+pub(crate) fn score_from_distance(metric: Metric, distance: f32) -> f32 {
     match metric {
         Metric::Euclidean => metric.score(distance.max(0.0).sqrt()),
         Metric::Cosine | Metric::DotProduct | Metric::Manhattan => metric.score(distance),
@@ -963,11 +974,10 @@ mod tests {
 #[cfg(test)]
 mod list_window_tests {
     use super::{MAX_QUERY_WINDOW, MilvusBackendOptions, MilvusEmbeddingBackend};
+    use crate::backend::fake_http;
     use crate::errors::DripstoneError;
     use serde_json::{Value, json};
     use std::collections::VecDeque;
-    use std::io::{BufRead, BufReader, Read, Write};
-    use std::net::{TcpListener, TcpStream};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
@@ -1005,43 +1015,6 @@ mod list_window_tests {
                 _ => json!({ "code": 0, "data": {} }),
             }
         }
-
-        fn serve(&self, stream: TcpStream) -> std::io::Result<()> {
-            let mut writer = stream.try_clone()?;
-            let mut reader = BufReader::new(stream);
-            loop {
-                let mut request_line = String::new();
-                if reader.read_line(&mut request_line)? == 0 {
-                    return Ok(());
-                }
-                let path = request_line.split(' ').nth(1).unwrap_or("").to_string();
-                let mut length = 0;
-                loop {
-                    let mut header = String::new();
-                    reader.read_line(&mut header)?;
-                    let header = header.trim_end();
-                    if header.is_empty() {
-                        break;
-                    }
-                    if let Some((name, value)) = header.split_once(':')
-                        && name.eq_ignore_ascii_case("content-length")
-                    {
-                        length = value.trim().parse().unwrap_or(0);
-                    }
-                }
-                let mut body = vec![0; length];
-                reader.read_exact(&mut body)?;
-                let answer = self
-                    .answer(&path, &String::from_utf8_lossy(&body))
-                    .to_string();
-                write!(
-                    writer,
-                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{answer}",
-                    answer.len()
-                )?;
-                writer.flush()?;
-            }
-        }
     }
 
     async fn list_against(
@@ -1049,21 +1022,15 @@ mod list_window_tests {
         rows: usize,
         limit: Option<usize>,
     ) -> Result<(Result<usize, String>, usize), DripstoneError> {
-        let io = |error: std::io::Error| DripstoneError::storage(error.to_string());
-        let listener = TcpListener::bind("127.0.0.1:0").map_err(io)?;
-        let endpoint = format!("http://{}", listener.local_addr().map_err(io)?);
         let fake = Arc::new(FakeMilvus {
             counts: Mutex::new(counts.iter().copied().collect()),
             count_calls: AtomicUsize::new(0),
             rows,
         });
         let server = Arc::clone(&fake);
-        std::thread::spawn(move || {
-            for stream in listener.incoming().flatten() {
-                let server = Arc::clone(&server);
-                std::thread::spawn(move || server.serve(stream));
-            }
-        });
+        let endpoint = fake_http::start(Arc::new(move |_method: &str, path: &str, body: &str| {
+            server.answer(path, body)
+        }))?;
         let backend = MilvusEmbeddingBackend::new(MilvusBackendOptions::new(endpoint, 2)).await?;
         let listed = backend
             .list_collection_entities("docs", limit)
@@ -1089,6 +1056,18 @@ mod list_window_tests {
             listed,
             Err("storage error: milvus namespace docs holds 16385 records; list returns at most 16384, so pass a limit of at most 16384".to_string())
         );
+        assert_eq!(count_calls, 2);
+        Ok(())
+    }
+
+    /// The documented limit: records added after the first count and as many
+    /// deleted before the recount leave both counts in the window, so the
+    /// list returns a full window without an error.
+    #[tokio::test]
+    async fn list_misses_a_cut_when_adds_and_deletes_balance_before_the_recount()
+    -> Result<(), DripstoneError> {
+        let (listed, count_calls) = list_against(&[16_000, 16_384], MAX_QUERY_WINDOW, None).await?;
+        assert_eq!(listed, Ok(16_384));
         assert_eq!(count_calls, 2);
         Ok(())
     }

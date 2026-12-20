@@ -13,7 +13,7 @@ use super::attrs::{
 };
 use super::client::DynamoDbJsonClient;
 use super::config::DynamoDbVectorConfig;
-use crate::core::{Capabilities, Chunk, Metric, SearchQuery, SearchResult};
+use crate::core::{Capabilities, Chunk, SearchQuery, SearchResult};
 use crate::errors::DripstoneError;
 use crate::search::Filter;
 use crate::traits::Backend;
@@ -682,6 +682,9 @@ mod sort_tests {
             .iter()
             .map(|r| (r.chunk.doc_id.as_str(), r.score, r.rank))
             .collect();
-        assert_eq!(ranked, vec![("near", 1.0, 0), ("mid", 0.5, 1), ("far", 0.25, 2)]);
+        assert_eq!(
+            ranked,
+            vec![("near", 1.0, 0), ("mid", 0.5, 1), ("far", 0.25, 2)]
+        );
     }
 }

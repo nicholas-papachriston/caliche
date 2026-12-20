@@ -1,7 +1,8 @@
 //! A local HTTP/1.1 server for unit tests of the HTTP backends.
 //!
 //! Each request is answered with the JSON value that the test's `answer`
-//! function returns for its method, path and body. The server runs on
+//! function returns for its method, path and body, with status 200; a
+//! `null` answer is a 404 with an empty JSON object. The server runs on
 //! `127.0.0.1` with a thread per connection and keeps connections alive, as
 //! the backends' clients expect.
 
@@ -59,10 +60,15 @@ fn serve(answer: &Answer, stream: TcpStream) -> std::io::Result<()> {
         }
         let mut body = vec![0; length];
         reader.read_exact(&mut body)?;
-        let reply = answer(&method, &path, &String::from_utf8_lossy(&body)).to_string();
+        let reply = answer(&method, &path, &String::from_utf8_lossy(&body));
+        let (status, reply) = if reply.is_null() {
+            ("404 Not Found", "{}".to_string())
+        } else {
+            ("200 OK", reply.to_string())
+        };
         write!(
             writer,
-            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{reply}",
+            "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{reply}",
             reply.len()
         )?;
         writer.flush()?;
