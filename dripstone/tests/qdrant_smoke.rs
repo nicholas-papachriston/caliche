@@ -73,32 +73,17 @@ async fn qdrant_backend_smoke() -> Result<(), DripstoneError> {
     }
 
     // `Chunk::new` names a chunk `{doc_id}#{chunk_index}`, so item-3's id is `item-3#0`.
-    let stored = match backend.get("item-3#0", Some(&namespace)).await {
-        Ok(Some(chunk)) => chunk,
-        Ok(None) => return Err(DripstoneError::NotFound("item-3#0".to_string())),
-        Err(error) => {
-            errorln!("skipping qdrant backend smoke test during get: {error}");
-            return Ok(());
-        }
-    };
+    // Past the upsert the server is up, so any error fails the test.
+    let stored = backend
+        .get("item-3#0", Some(&namespace))
+        .await?
+        .ok_or_else(|| DripstoneError::NotFound("item-3#0".to_string()))?;
     assert_eq!(stored.id, "item-3#0");
 
-    let count = match backend.count(Some(&namespace)).await {
-        Ok(count) => count,
-        Err(error) => {
-            errorln!("skipping qdrant backend smoke test during count: {error}");
-            return Ok(());
-        }
-    };
+    let count = backend.count(Some(&namespace)).await?;
     assert_eq!(count, 8);
 
-    let namespaces = match backend.namespaces().await {
-        Ok(namespaces) => namespaces,
-        Err(error) => {
-            errorln!("skipping qdrant backend smoke test during namespace listing: {error}");
-            return Ok(());
-        }
-    };
+    let namespaces = backend.namespaces().await?;
     assert!(
         namespaces.iter().any(|value| value == namespace.as_str()),
         "expected namespace to be discoverable"
@@ -108,13 +93,7 @@ async fn qdrant_backend_smoke() -> Result<(), DripstoneError> {
         .metric(Metric::Cosine)
         .limit(5)
         .namespace(&namespace);
-    let search = match backend.search(&query).await {
-        Ok(results) => results,
-        Err(error) => {
-            errorln!("skipping qdrant backend smoke test during similarity search: {error}");
-            return Ok(());
-        }
-    };
+    let search = backend.search(&query).await?;
     assert!(
         !search.is_empty(),
         "similarity search should return results"
@@ -130,16 +109,13 @@ async fn qdrant_backend_smoke() -> Result<(), DripstoneError> {
             field: "segment".to_string(),
             value: json!("beta"),
         });
-    let filtered: Vec<SearchResult> = match backend.search(&query_filtered).await {
-        Ok(results) => {
-            // Client-side filtering for min_score
-            results.into_iter().filter(|r| r.score >= 0.1).collect()
-        }
-        Err(error) => {
-            errorln!("skipping qdrant backend smoke test during filtered search: {error}");
-            return Ok(());
-        }
-    };
+    // Client-side filtering for min_score
+    let filtered: Vec<SearchResult> = backend
+        .search(&query_filtered)
+        .await?
+        .into_iter()
+        .filter(|r| r.score >= 0.1)
+        .collect();
     assert!(
         filtered.iter().all(|entry| !entry.chunk.metadata.is_null()),
         "metadata should be preserved"
