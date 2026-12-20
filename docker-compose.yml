@@ -371,7 +371,7 @@ services:
     restart: unless-stopped
 
   weaviate:
-    image: cr.weaviate.io/semitechnologies/weaviate:1.30.0
+    image: cr.weaviate.io/semitechnologies/weaviate:1.41.3
     ports:
       - "127.0.0.1:8080:8080"     # REST API
       # Host 50551 avoids clashing with other local gRPC listeners on 50051; container still listens on 50051

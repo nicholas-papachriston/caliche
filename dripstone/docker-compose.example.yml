@@ -97,7 +97,7 @@ services:
 
   weaviate:
     profiles: ["search"]
-    image: semitechnologies/weaviate:1.30.0
+    image: semitechnologies/weaviate:1.41.3
     environment:
       AUTHENTICATION_ANONYMOUS_ACCESS_ENABLED: "true"
       PERSISTENCE_DATA_PATH: /var/lib/weaviate
