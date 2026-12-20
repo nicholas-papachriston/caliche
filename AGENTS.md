@@ -285,6 +285,7 @@ Run these steps from the repository root, in order, and stop at the first failur
 
 ```bash
 cd "$(git rev-parse --show-toplevel)"
+. scripts/caliche/gate-env.sh  # gate build settings, as .ci.yml sources them
 ( ./caliche rust fmt-check && ./caliche rust clippy && ./caliche rust complexity --gate )  # lint
 ( ./caliche check && ./caliche rust windows-check )  # check
 ( ./caliche test && ./caliche rust test-linux )     # test
@@ -292,6 +293,8 @@ cd "$(git rev-parse --show-toplevel)"
 ```
 
 The stages are `lint`, `check`, `test`, and `build`.
+
+`scripts/caliche/gate-env.sh` sets `CARGO_INCREMENTAL=0` and `line-tables-only` debuginfo for the dev and test profiles. A gate run reuses no incremental cache and needs no full DWARF, and these settings cut a full gate's peak target from 96.4 GiB to 55.8 GiB. Developer builds outside the gate keep the `Cargo.toml` profiles.
 
 `.ci.yml` maps `build` to `./caliche build-dev`; use `./caliche build` only for release artifacts. `./caliche test` runs the Rust tests (the root crate, the CLI, the server, the sandbox, the embedded UI smoke test, and Dripstone), followed by the Python and JavaScript tests. `./caliche rust clippy` lints:
 

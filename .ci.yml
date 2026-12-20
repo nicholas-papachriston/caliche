@@ -1,13 +1,14 @@
+# Each stage sources scripts/caliche/gate-env.sh (gate build settings).
 # Keep local CI `build` fast. Full release artifacts remain `./caliche build`.
 # Without this map, detection would run release + LTO + wasm on every pre-push gate.
 commands:
-  build: ./caliche build-dev
-  lint: ./caliche rust fmt-check && cargo clippy --all-targets --features app,learning-loop,plugins,mcp-client,code-mode,discipline-budget-tests,testing,sqlite-store -- -D warnings && ./caliche rust clippy && ./caliche rust complexity --gate
-  check: ./caliche check && ./caliche rust windows-check
+  build: . scripts/caliche/gate-env.sh && ./caliche build-dev
+  lint: . scripts/caliche/gate-env.sh && ./caliche rust fmt-check && cargo clippy --all-targets --features app,learning-loop,plugins,mcp-client,code-mode,discipline-budget-tests,testing,sqlite-store -- -D warnings && ./caliche rust clippy && ./caliche rust complexity --gate
+  check: . scripts/caliche/gate-env.sh && ./caliche check && ./caliche rust windows-check
   # Root, CLI, server, sandbox, embedded web smoke, and dripstone, then Python and JS.
   # Postgres, Qdrant, Redis, Docker, CUDA, llama.cpp, and ONNX/Candle downloads
   # stay opt-in. Linux-only tests run in the pinned Rust image (Docker);
   # Windows-only tests run on a Windows host, and windows-check refuses a
   # Windows change without a recorded green run for HEAD.
   # See the Agent gate section in AGENTS.md.
-  test: ./caliche test && ./caliche rust test-linux
+  test: . scripts/caliche/gate-env.sh && ./caliche test && ./caliche rust test-linux
