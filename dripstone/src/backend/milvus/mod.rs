@@ -637,9 +637,13 @@ impl MilvusBackend {
 
 /// The score of one search hit. A hit without a finite numeric `distance`
 /// is an error: scoring it as 0 would make it the best `L2` or `L1` hit.
+/// The error names only the hit's `id`, never its vector or metadata.
 fn hit_score(metric: Metric, hit: &Value) -> Result<f32, DripstoneError> {
     let distance = hit.get("distance").and_then(Value::as_f64).ok_or_else(|| {
-        DripstoneError::storage(format!("milvus search hit has no numeric distance: {hit}"))
+        let id = hit
+            .get("id")
+            .map_or_else(|| "<none>".to_string(), Value::to_string);
+        DripstoneError::storage(format!("milvus search hit {id} has no numeric distance"))
     })?;
     let distance = checked_f64_to_f32(distance)
         .ok_or_else(|| DripstoneError::storage("milvus distance exceeds finite f32 range"))?;
@@ -854,18 +858,29 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn hit_without_a_numeric_distance_is_an_error() {
-        for hit in [
-            json!({ "id": "a#0" }),
-            json!({ "id": "a#0", "distance": null }),
-            json!({ "id": "a#0", "distance": "0.5" }),
-        ] {
+    fn hit_without_a_numeric_distance_is_an_error_naming_only_the_id() {
+        let cases = [
+            (
+                json!({ "id": "a#0" }),
+                r#"storage error: milvus search hit "a#0" has no numeric distance"#,
+            ),
+            (
+                json!({ "id": "a#0", "distance": null, "vector": [0.5, 0.25], "metadata": "{\"secret\":\"s3\"}", "content": "private text" }),
+                r#"storage error: milvus search hit "a#0" has no numeric distance"#,
+            ),
+            (
+                json!({ "id": 7, "distance": "0.5" }),
+                "storage error: milvus search hit 7 has no numeric distance",
+            ),
+            (
+                json!({ "content": "private text" }),
+                "storage error: milvus search hit <none> has no numeric distance",
+            ),
+        ];
+        for (hit, expected) in cases {
             let error = hit_score(Metric::Euclidean, &hit)
                 .map_or_else(|error| error.to_string(), |score| format!("scored {score}"));
-            assert!(
-                error.contains("milvus search hit has no numeric distance"),
-                "{hit}: {error}"
-            );
+            assert_eq!(error, expected, "{hit}");
         }
     }
 

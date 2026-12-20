@@ -273,11 +273,9 @@ impl WalShardedBackend {
         self.replay_wal().await
     }
 
-    fn merge_search_results(
-        shards: Vec<Vec<SearchResult>>,
-        limit: usize,
-        higher_is_better: bool,
-    ) -> Vec<SearchResult> {
+    /// Merges shard results by chunk id, keeping the best contract score
+    /// (higher is better) per id, and returns the top `limit` ranked.
+    fn merge_search_results(shards: Vec<Vec<SearchResult>>, limit: usize) -> Vec<SearchResult> {
         let mut best: HashMap<String, SearchResult> = HashMap::new();
         for results in shards {
             for result in results {
@@ -286,12 +284,7 @@ impl WalShardedBackend {
                         slot.insert(result);
                     }
                     std::collections::hash_map::Entry::Occupied(mut slot) => {
-                        let replace = if higher_is_better {
-                            result.score > slot.get().score
-                        } else {
-                            result.score < slot.get().score
-                        };
-                        if replace {
+                        if result.score > slot.get().score {
                             let _ = slot.insert(result);
                         }
                     }
@@ -299,19 +292,11 @@ impl WalShardedBackend {
             }
         }
         let mut merged: Vec<SearchResult> = best.into_values().collect();
-        if higher_is_better {
-            merged.sort_by(|a, b| {
-                b.score
-                    .partial_cmp(&a.score)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            });
-        } else {
-            merged.sort_by(|a, b| {
-                a.score
-                    .partial_cmp(&b.score)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            });
-        }
+        merged.sort_by(|a, b| {
+            b.score
+                .partial_cmp(&a.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
         merged.truncate(limit.max(1));
         for (rank, result) in merged.iter_mut().enumerate() {
             result.rank = rank;
@@ -384,24 +369,16 @@ impl Backend for WalShardedBackend {
     async fn search(&self, query: &SearchQuery) -> Result<Vec<SearchResult>, DripstoneError> {
         // For MaxSim, each shard must return an overfetched ranked list so the
         // global merge can recover the true top-`limit` across shards.
-        let (shard_query, merge_limit, higher_is_better) = if query.query_multi_vectors.is_some() {
-            let mut q = query.clone();
-            q.limit = crate::search::overfetch_limit(query);
-            // MaxSim scores are always higher-is-better after rerank.
-            (q, query.limit.max(1), true)
-        } else {
-            (
-                query.clone(),
-                query.limit.max(1),
-                query.metric.higher_is_better(),
-            )
-        };
+        let mut shard_query = query.clone();
+        if query.query_multi_vectors.is_some() {
+            shard_query.limit = crate::search::overfetch_limit(query);
+        }
         let futs = self.shards.iter().map(|s| s.search(&shard_query));
         let shard_results = try_join_all(futs).await?;
+        // Every shard returns contract scores (higher is better), MaxSim included.
         Ok(Self::merge_search_results(
             shard_results,
-            merge_limit,
-            higher_is_better,
+            query.limit.max(1),
         ))
     }
 

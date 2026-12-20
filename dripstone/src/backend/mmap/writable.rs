@@ -252,7 +252,7 @@ impl WritableStore {
                 continue;
             }
             let slice = chunk.vector.as_ref();
-            let score = query.metric.compute(q, slice)?;
+            let score = query.metric.score(query.metric.compute(q, slice)?);
             let mut c = chunk.clone();
             if !query.include_content {
                 c.content.clear();
@@ -262,19 +262,11 @@ impl WritableStore {
             }
             results.push(SearchResult::new(c, score, 0));
         }
-        if query.metric.higher_is_better() {
-            results.sort_by(|a, b| {
-                b.score
-                    .partial_cmp(&a.score)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            });
-        } else {
-            results.sort_by(|a, b| {
-                a.score
-                    .partial_cmp(&b.score)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            });
-        }
+        results.sort_by(|a, b| {
+            b.score
+                .partial_cmp(&a.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
         results.truncate(query.limit);
         for (i, r) in results.iter_mut().enumerate() {
             r.rank = i;

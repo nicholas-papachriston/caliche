@@ -203,7 +203,7 @@ async fn run_performance_suite(url: &str, namespace_hint: &str) -> Result<(), Dr
         .search(&query_euclidean)
         .await?
         .into_iter()
-        .filter(|r| r.score <= radius_distance)
+        .filter(|r| search_options_respects_distance(r.score, radius_distance))
         .collect();
     let radius_span = radius_start.elapsed();
     outputln!(
@@ -265,8 +265,10 @@ fn performance_budget(key: &str, default: Duration) -> Duration {
         .map_or(default, Duration::from_millis)
 }
 
-fn search_options_respects_distance(distance: f32, max_distance: f32) -> bool {
-    distance <= max_distance
+/// Scores are 1 / (1 + d), so d <= `max_distance` exactly when
+/// score >= 1 / (1 + `max_distance`).
+fn search_options_respects_distance(score: f32, max_distance: f32) -> bool {
+    score >= Metric::Euclidean.score(max_distance)
 }
 
 fn env_min_score() -> f32 {

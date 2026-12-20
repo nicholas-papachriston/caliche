@@ -356,7 +356,13 @@ where
                 {
                     continue;
                 }
-                results.push(SearchResult::new(chunk, candidate.score, results.len()));
+                // Index scores are raw metric values, best first; map them to
+                // the higher-is-better contract (the order is unchanged).
+                results.push(SearchResult::new(
+                    chunk,
+                    context.metric().score(candidate.score),
+                    results.len(),
+                ));
             }
         }
         results.truncate(self.limit);
@@ -391,6 +397,7 @@ where
     }
 }
 
+/// Min-max normalizes contract scores (higher is better) into [0, 1].
 struct ScoreNormalizationStage;
 
 #[async_trait]
@@ -401,14 +408,13 @@ where
     async fn execute(
         &self,
         _backend: &B,
-        context: &PipelineContext<'_>,
+        _context: &PipelineContext<'_>,
         mut results: Vec<SearchResult>,
     ) -> Result<Vec<SearchResult>, DripstoneError> {
         if results.is_empty() {
             return Ok(results);
         }
 
-        let metric = context.metric();
         let mut min_score = f32::MAX;
         let mut max_score = f32::MIN;
         for result in &results {
@@ -423,20 +429,16 @@ where
 
         if min_score.total_cmp(&max_score).is_eq() {
             for result in &mut results {
-                result.score = if metric.higher_is_better() { 1.0 } else { 0.0 };
+                result.score = 1.0;
             }
             return Ok(results);
         }
 
+        // Inputs are already higher-is-better for every metric, so a distance
+        // query is not inverted here.
         for result in &mut results {
-            if metric.higher_is_better() {
-                let normalized = (result.score - min_score) / (max_score - min_score);
-                result.score = normalized.clamp(0.0, 1.0);
-            } else {
-                // For distance metrics, lower is better, so invert the normalization
-                let normalized = 1.0 - (result.score - min_score) / (max_score - min_score);
-                result.score = normalized.clamp(0.0, 1.0);
-            }
+            let normalized = (result.score - min_score) / (max_score - min_score);
+            result.score = normalized.clamp(0.0, 1.0);
         }
         Ok(results)
     }

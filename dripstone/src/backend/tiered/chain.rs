@@ -562,6 +562,7 @@ impl TieredChainBackend {
     ) -> Result<Vec<SearchResult>, DripstoneError> {
         let inner = &self.inner;
         let mut results: Vec<SearchResult> = merged.into_values().map(|(_, r)| r).collect();
+        // Every tier returns contract scores (higher is better) for all metrics.
         results.sort_by(|a, b| {
             b.score
                 .partial_cmp(&a.score)
@@ -904,5 +905,63 @@ mod background_sync_tests {
         tokio::time::sleep(Duration::from_secs(3 * INTERVAL_SECS + 1)).await;
 
         assert_eq!(cold_ids(&cold).await, Vec::<String>::new());
+    }
+}
+
+#[cfg(all(test, feature = "memory-backend"))]
+mod score_contract_tests {
+    use super::*;
+    use crate::backend::memory::MemoryBackend;
+    use crate::backend::tiered::config::TierConfig;
+    use crate::core::Metric;
+
+    const NAMESPACE: &str = "ns";
+
+    fn point(id: &str, vector: Vec<f32>) -> Chunk {
+        Chunk::new(
+            id,
+            0,
+            id,
+            vector,
+            0,
+            id.len(),
+            1,
+            serde_json::json!({}),
+            Some(NAMESPACE.to_string()),
+        )
+    }
+
+    #[tokio::test]
+    async fn euclidean_search_across_tiers_returns_nearest_first() {
+        let cold = Arc::new(MemoryBackend::new());
+        let hot = Arc::new(MemoryBackend::new());
+        // Distances from the origin: near 1, mid 3, far 4, outer 10.
+        let cold_chunks = vec![point("near", vec![1.0, 0.0]), point("far", vec![0.0, 4.0])];
+        let hot_chunks = vec![point("mid", vec![3.0, 0.0]), point("outer", vec![6.0, 8.0])];
+        cold.upsert(&cold_chunks).await.expect("seed cold tier");
+        hot.upsert(&hot_chunks).await.expect("seed hot tier");
+        let tiers: Vec<Arc<dyn Backend>> = vec![cold, hot];
+        let tier_configs = vec![TierConfig::new("cold"), TierConfig::new("hot")];
+        let config =
+            TieredChainConfig::new(tier_configs).search_strategy(SearchStrategy::SearchAllTiers);
+        let backend = TieredChainBackend::new(tiers, config).expect("tiered chain");
+
+        let query = SearchQuery::new(vec![0.0, 0.0])
+            .metric(Metric::Euclidean)
+            .limit(4)
+            .namespace(NAMESPACE);
+        let results = backend.search(&query).await.expect("search");
+
+        let ids: Vec<&str> = results.iter().map(|r| r.chunk.id.as_str()).collect();
+        assert_eq!(ids, vec!["near#0", "mid#0", "far#0", "outer#0"]);
+        let expected = [0.5_f32, 0.25, 0.2, 1.0 / 11.0];
+        for (result, want) in results.iter().zip(expected) {
+            assert!(
+                (result.score - want).abs() < 1e-6,
+                "{}: score {}, expected {want}",
+                result.chunk.id,
+                result.score
+            );
+        }
     }
 }

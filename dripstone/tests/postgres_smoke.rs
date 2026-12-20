@@ -149,15 +149,17 @@ async fn postgres_backend_roundtrip() -> Result<(), DripstoneError> {
         maxsim: None,
     };
     let all_euclidean_results = backend.search(&query_euclidean).await?;
-    // Filter by max_distance client-side
+    // Filter by a max distance of 1.0 client-side. Scores are 1 / (1 + d),
+    // so d <= 1.0 exactly when score >= 0.5.
+    let min_score = Metric::Euclidean.score(1.0);
     let euclidean_results: Vec<_> = all_euclidean_results
         .into_iter()
-        .filter(|r| r.score <= 1.0 + f32::EPSILON)
+        .filter(|r| r.score >= min_score - f32::EPSILON)
         .collect();
     assert!(
         euclidean_results
             .iter()
-            .all(|entry| entry.score <= 1.0_f32 + f32::EPSILON),
+            .all(|entry| (entry.score - 0.5) >= -f32::EPSILON),
         "Euclidean search exceeded distance threshold"
     );
 
