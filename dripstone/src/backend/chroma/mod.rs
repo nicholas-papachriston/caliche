@@ -1258,3 +1258,46 @@ mod score_tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod read_back_tests {
+    use super::{ChromaBackend, ChromaBackendOptions};
+    use crate::backend::fake_http;
+    use crate::errors::DripstoneError;
+    use crate::traits::Backend;
+    use serde_json::json;
+    use std::sync::Arc;
+
+    const COLLECTIONS: &str =
+        "/api/v2/tenants/default_tenant/databases/default_database/collections";
+
+    /// The get names the id the add sent, and an empty get is `None`.
+    #[tokio::test]
+    async fn a_read_names_the_id_the_upsert_sent() -> Result<(), DripstoneError> {
+        let (base_url, log) =
+            fake_http::start_logged(Arc::new(|method: &str, path: &str, _body: &str| {
+                match (method, path) {
+                    ("GET", "/api/v2/heartbeat") => json!({ "nanosecond heartbeat": 1 }),
+                    ("GET", p) if p == format!("{COLLECTIONS}/dripstone_default") => json!({
+                        "id": "uuid-1",
+                        "configuration_json": { "hnsw": { "space": "cosine" } }
+                    }),
+                    ("POST", p) if p.ends_with("/get") => {
+                        json!({ "ids": [], "embeddings": [], "metadatas": [] })
+                    }
+                    _ => json!({}),
+                }
+            }))?;
+        let backend = ChromaBackend::with_options(ChromaBackendOptions::new(base_url)).await?;
+        backend.upsert(&[fake_http::item_one()]).await?;
+        let read = backend.get("item-1#0", None).await?;
+        let added = fake_http::sent(&log, |path| path.ends_with("/add"), "/ids/0");
+        assert_eq!(added, vec![json!("item-1#0")]);
+        assert_eq!(
+            fake_http::sent(&log, |path| path.ends_with("/get"), "/ids/0"),
+            added
+        );
+        assert_eq!(read.map(|chunk| chunk.id), None);
+        Ok(())
+    }
+}
