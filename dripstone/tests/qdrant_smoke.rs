@@ -72,18 +72,16 @@ async fn qdrant_backend_smoke() -> Result<(), DripstoneError> {
         return Ok(());
     }
 
-    let stored = match backend.get("item-3", Some(&namespace)).await {
+    // `Chunk::new` names a chunk `{doc_id}#{chunk_index}`, so item-3's id is `item-3#0`.
+    let stored = match backend.get("item-3#0", Some(&namespace)).await {
         Ok(Some(chunk)) => chunk,
-        Ok(None) => {
-            errorln!("skipping qdrant backend smoke test: missing expected record");
-            return Ok(());
-        }
+        Ok(None) => return Err(DripstoneError::NotFound("item-3#0".to_string())),
         Err(error) => {
             errorln!("skipping qdrant backend smoke test during get: {error}");
             return Ok(());
         }
     };
-    assert_eq!(stored.id, "item-3");
+    assert_eq!(stored.id, "item-3#0");
 
     let count = match backend.count(Some(&namespace)).await {
         Ok(count) => count,
