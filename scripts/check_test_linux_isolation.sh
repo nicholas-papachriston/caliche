@@ -47,6 +47,7 @@ run_case() {
   mkdir -p "${tmp}/${name}/calls" "${tmp}/${name}/tmp"
   set +e
   case_out="$(cd "$ROOT" && PATH="${tmp}/bin:${PATH}" TMPDIR="${tmp}/${name}/tmp" \
+    CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_PROFILE_TEST_DEBUG=line-tables-only \
     FAKE_DOCKER_CALLS="${tmp}/${name}/calls" FAKE_RUSTC="$2" FAKE_RUSTC_STATUS="$3" \
     ./caliche rust test-linux 2>&1)"
   case_status=$?
@@ -88,5 +89,9 @@ grep -Fxq -- --init "${case_calls}/2" || fail "pinned toolchain: second docker c
 assert_isolated "${case_calls}/1" "toolchain check"
 assert_isolated "${case_calls}/2" "test run"
 assert_contains "$case_out" "Linux-only tests complete" "pinned toolchain"
+# The test run passes the gate build settings through by name.
+for var in CARGO_INCREMENTAL CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_TEST_DEBUG; do
+  grep -Fxq -- "$var" "${case_calls}/2" || fail "test run: docker run does not pass [${var}]"
+done
 
 printf 'ok test-linux pulls and installs nothing\n'

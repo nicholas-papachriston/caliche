@@ -208,6 +208,8 @@ linux_test_toolchain() {
 }
 
 # docker run in the Linux test image, with no pull and no rustup install.
+# The test run passes the gate build settings (scripts/caliche/gate-env.sh)
+# through by name, so they reach the container only when they are set.
 linux_docker_run() {
   local toolchain="$1"
   shift
@@ -249,6 +251,9 @@ run_linux_tests() {
     -e HOME=/work/home \
     -e CARGO_HOME=/work/cargo \
     -e CARGO_TARGET_DIR=/work/target \
+    -e CARGO_INCREMENTAL \
+    -e CARGO_PROFILE_DEV_DEBUG \
+    -e CARGO_PROFILE_TEST_DEBUG \
     -w /work/src \
     "$LINUX_TEST_IMAGE" \
     bash -c '
