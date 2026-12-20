@@ -32,8 +32,82 @@ pub struct ChromaEmbeddingBackend {
     expected_dimension: Option<usize>,
     batch_size: usize,
     api: ChromaApi,
-    /// v2 record routes key by collection UUID. v1 uses the collection name.
-    collection_ids: std::sync::Mutex<HashMap<String, String>>,
+    /// Collections seen so far, by name.
+    collections: std::sync::Mutex<HashMap<String, ChromaCollection>>,
+}
+
+/// The distance space of a Chroma collection (`hnsw:space`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ChromaSpace {
+    L2,
+    Cosine,
+    Ip,
+}
+
+impl ChromaSpace {
+    /// The space Dripstone gives the collections it creates, which matches
+    /// the default [`SearchQuery`] metric.
+    const CREATED: Self = Self::Cosine;
+
+    const fn name(self) -> &'static str {
+        match self {
+            Self::L2 => "l2",
+            Self::Cosine => "cosine",
+            Self::Ip => "ip",
+        }
+    }
+
+    /// The query metric that ranks the same way as this space.
+    const fn metric(self) -> Metric {
+        match self {
+            Self::L2 => Metric::Euclidean,
+            Self::Cosine => Metric::Cosine,
+            Self::Ip => Metric::DotProduct,
+        }
+    }
+
+    /// Read the space from a collection body: `configuration_json.hnsw.space`
+    /// or `configuration.hnsw.space` (Chroma 1.x), else the
+    /// `metadata["hnsw:space"]` key (Chroma 0.x). Chroma's default is l2.
+    fn from_collection_body(body: &Value) -> Result<Self, DripstoneError> {
+        let body = if body.get("id").is_some() {
+            body
+        } else {
+            body.get("data").unwrap_or(body)
+        };
+        let space = ["configuration_json", "configuration"]
+            .iter()
+            .find_map(|key| body.get(key)?.get("hnsw")?.get("space")?.as_str())
+            .or_else(|| body.get("metadata")?.get("hnsw:space")?.as_str());
+        match space {
+            None | Some("l2") => Ok(Self::L2),
+            Some("cosine") => Ok(Self::Cosine),
+            Some("ip") => Ok(Self::Ip),
+            Some(other) => Err(DripstoneError::storage(format!(
+                "chroma collection space {other} is not l2, cosine or ip"
+            ))),
+        }
+    }
+
+    /// Map a distance Chroma reports to [`Metric::score`]. l2 reports the
+    /// squared distance, so its square root is mapped to `1 / (1 + d)`.
+    /// cosine reports `1 - cosine` and ip reports `1 - dot`, so the score is
+    /// `1 - distance`.
+    pub(crate) fn score(self, distance: f32) -> f32 {
+        match self {
+            Self::L2 => Metric::Euclidean.score(distance.max(0.0).sqrt()),
+            Self::Cosine | Self::Ip => 1.0 - distance,
+        }
+    }
+}
+
+/// A Chroma collection: the key its record routes use (the UUID on v2, the
+/// name on v1) and its distance space.
+#[derive(Clone, Debug)]
+struct ChromaCollection {
+    name: String,
+    key: String,
+    space: ChromaSpace,
 }
 
 fn chroma_collection_root(api: ChromaApi) -> String {
@@ -107,7 +181,7 @@ impl ChromaEmbeddingBackend {
             expected_dimension: options.expected_dimension,
             batch_size,
             api,
-            collection_ids: std::sync::Mutex::new(HashMap::new()),
+            collections: std::sync::Mutex::new(HashMap::new()),
         })
     }
 
@@ -115,51 +189,64 @@ impl ChromaEmbeddingBackend {
         format!("{}{}", self.collection_prefix, namespace)
     }
 
-    fn cached_collection_id(&self, name: &str) -> Option<String> {
+    fn cached_collection(&self, name: &str) -> Option<ChromaCollection> {
         let guard = self
-            .collection_ids
+            .collections
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         guard.get(name).cloned()
     }
 
-    fn remember_collection_id(&self, name: &str, id: &str) {
+    fn remember_collection(&self, collection: &ChromaCollection) {
         let mut guard = self
-            .collection_ids
+            .collections
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        guard.insert(name.to_string(), id.to_string());
+        guard.insert(collection.name.clone(), collection.clone());
     }
 
-    fn forget_collection_id(&self, name: &str) {
+    fn forget_collection(&self, name: &str) {
         let mut guard = self
-            .collection_ids
+            .collections
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         guard.remove(name);
     }
 
-    async fn ensure_collection(&self, namespace: &str) -> Result<String, DripstoneError> {
+    /// The namespace's collection, created with [`ChromaSpace::CREATED`]
+    /// when it does not exist.
+    async fn ensure_collection(&self, namespace: &str) -> Result<ChromaCollection, DripstoneError> {
         let name = self.collection_name(namespace);
-        match self.api {
-            ChromaApi::V1 => {
-                self.ensure_v1_collection(&name).await?;
-                Ok(name)
-            }
-            ChromaApi::V2 => self.ensure_v2_collection(&name).await,
+        if let Some(collection) = self.cached_collection(&name) {
+            return Ok(collection);
         }
+        let collection = match self.api {
+            ChromaApi::V1 => self.ensure_v1_collection(&name).await?,
+            ChromaApi::V2 => match self.lookup_v2_collection(&name).await? {
+                Some(collection) => collection,
+                None => self.create_v2_collection(&name).await?,
+            },
+        };
+        self.remember_collection(&collection);
+        Ok(collection)
     }
 
-    async fn ensure_v1_collection(&self, collection: &str) -> Result<(), DripstoneError> {
-        let get_path = format!("{}/{collection}", chroma_collection_root(ChromaApi::V1));
+    async fn ensure_v1_collection(&self, name: &str) -> Result<ChromaCollection, DripstoneError> {
+        let collection = |space| ChromaCollection {
+            name: name.to_string(),
+            key: name.to_string(),
+            space,
+        };
+        let get_path = format!("{}/{name}", chroma_collection_root(ChromaApi::V1));
         match self.http.get(get_path.as_str()).await {
             Ok(response) => {
                 if response.status() == reqwest::StatusCode::OK {
-                    return Ok(());
+                    let body: Value = response.json().await.map_err(DripstoneError::from)?;
+                    return Ok(collection(ChromaSpace::from_collection_body(&body)?));
                 }
                 if response.status() != reqwest::StatusCode::NOT_FOUND {
                     return Err(DripstoneError::storage(format!(
-                        "failed to inspect chroma collection {collection}: status {}",
+                        "failed to inspect chroma collection {name}: status {}",
                         response.status()
                     )));
                 }
@@ -167,32 +254,37 @@ impl ChromaEmbeddingBackend {
             Err(error) if error.is_not_found() => {}
             Err(error) => return Err(error),
         }
-        let payload = json!({ "name": collection });
+        let payload = json!({
+            "name": name,
+            "metadata": { "hnsw:space": ChromaSpace::CREATED.name() },
+        });
         let create_path = chroma_collection_root(ChromaApi::V1);
         let create_response = self.http.post_json(create_path.as_str(), &payload).await?;
         if !create_response.status().is_success() {
             return Err(DripstoneError::storage(format!(
-                "failed to create chroma collection {collection}: status {}",
+                "failed to create chroma collection {name}: status {}",
                 create_response.status()
             )));
         }
-        Ok(())
+        Ok(collection(ChromaSpace::CREATED))
     }
 
-    async fn ensure_v2_collection(&self, name: &str) -> Result<String, DripstoneError> {
-        if let Some(id) = self.cached_collection_id(name) {
-            return Ok(id);
-        }
-        if let Some(id) = self.lookup_v2_collection(name).await? {
-            self.remember_collection_id(name, &id);
-            return Ok(id);
-        }
-        let id = self.create_v2_collection(name).await?;
-        self.remember_collection_id(name, &id);
-        Ok(id)
+    /// Build a collection from a v2 collection body.
+    fn v2_collection(name: &str, body: &Value) -> Result<ChromaCollection, DripstoneError> {
+        let key = collection_id_from_body(body).ok_or_else(|| {
+            DripstoneError::storage(format!("chroma collection {name} response missing id"))
+        })?;
+        Ok(ChromaCollection {
+            name: name.to_string(),
+            key,
+            space: ChromaSpace::from_collection_body(body)?,
+        })
     }
 
-    async fn lookup_v2_collection(&self, name: &str) -> Result<Option<String>, DripstoneError> {
+    async fn lookup_v2_collection(
+        &self,
+        name: &str,
+    ) -> Result<Option<ChromaCollection>, DripstoneError> {
         let path = format!("{}/{name}", chroma_collection_root(ChromaApi::V2));
         match self.http.get(path.as_str()).await {
             Ok(response) => {
@@ -206,31 +298,32 @@ impl ChromaEmbeddingBackend {
                     )));
                 }
                 let body: Value = response.json().await.map_err(DripstoneError::from)?;
-                Ok(collection_id_from_body(&body))
+                Self::v2_collection(name, &body).map(Some)
             }
             Err(error) if error.is_not_found() => Ok(None),
             Err(error) => Err(error),
         }
     }
 
-    async fn create_v2_collection(&self, name: &str) -> Result<String, DripstoneError> {
+    async fn create_v2_collection(&self, name: &str) -> Result<ChromaCollection, DripstoneError> {
         let path = chroma_collection_root(ChromaApi::V2);
         let payload = json!({
             "name": name,
             "get_or_create": true,
+            "metadata": { "hnsw:space": ChromaSpace::CREATED.name() },
         });
         let response = match self.http.post_json(path.as_str(), &payload).await {
             Ok(response) => response,
             Err(error) => {
-                if let Some(id) = self.lookup_v2_collection(name).await? {
-                    return Ok(id);
+                if let Some(collection) = self.lookup_v2_collection(name).await? {
+                    return Ok(collection);
                 }
                 return Err(error);
             }
         };
         if !response.status().is_success() {
-            if let Some(id) = self.lookup_v2_collection(name).await? {
-                return Ok(id);
+            if let Some(collection) = self.lookup_v2_collection(name).await? {
+                return Ok(collection);
             }
             return Err(DripstoneError::storage(format!(
                 "failed to create chroma collection {name}: status {}",
@@ -238,11 +331,7 @@ impl ChromaEmbeddingBackend {
             )));
         }
         let body: Value = response.json().await.map_err(DripstoneError::from)?;
-        collection_id_from_body(&body).ok_or_else(|| {
-            DripstoneError::storage(format!(
-                "chroma create collection {name} response missing id"
-            ))
-        })
+        Self::v2_collection(name, &body)
     }
 
     async fn upsert_records(
@@ -254,7 +343,7 @@ impl ChromaEmbeddingBackend {
             return Ok(());
         }
 
-        let collection = self.ensure_collection(namespace).await?;
+        let collection = self.ensure_collection(namespace).await?.key;
         let path = chroma_records_path(self.api, &collection, "add");
 
         let mut ids = Vec::with_capacity(records.len());
@@ -302,7 +391,7 @@ impl ChromaEmbeddingBackend {
         ids: Option<Vec<String>>,
         filter: Option<Value>,
     ) -> Result<Vec<EmbeddingRecord>, DripstoneError> {
-        let collection = self.ensure_collection(namespace).await?;
+        let collection = self.ensure_collection(namespace).await?.key;
         let path = chroma_records_path(self.api, &collection, "get");
         let payload = json!({
             "ids": ids,
@@ -329,7 +418,7 @@ impl ChromaEmbeddingBackend {
         namespace: &str,
         ids: Vec<String>,
     ) -> Result<(), DripstoneError> {
-        let collection = self.ensure_collection(namespace).await?;
+        let collection = self.ensure_collection(namespace).await?.key;
         let path = chroma_records_path(self.api, &collection, "delete");
         let payload = json!({ "ids": ids });
         let response = self.http.post_json(path.as_str(), &payload).await?;
@@ -348,13 +437,12 @@ impl ChromaEmbeddingBackend {
 
     async fn query_collection(
         &self,
-        namespace: &str,
+        collection: &str,
         vector: &[f32],
         limit: usize,
         filter: Option<Value>,
     ) -> Result<Value, DripstoneError> {
-        let collection = self.ensure_collection(namespace).await?;
-        let path = chroma_records_path(self.api, &collection, "query");
+        let path = chroma_records_path(self.api, collection, "query");
         let include = match self.api {
             ChromaApi::V1 => json!(["embeddings", "metadatas", "distances", "ids"]),
             // v2 rejects `ids` in `include`; ids are always returned.
@@ -542,7 +630,7 @@ fn build_chroma_headers(api_key: &str) -> Result<HeaderMap, DripstoneError> {
 // =============================================================================
 
 use crate::backend::chunk_envelope::{self, decode_chunk_from_envelope};
-use crate::core::{Capabilities, Chunk, SearchQuery, SearchResult};
+use crate::core::{Capabilities, Chunk, Metric, SearchQuery, SearchResult};
 use crate::traits::Backend;
 use std::fmt;
 
@@ -670,9 +758,18 @@ impl Backend for ChromaBackend {
 
         let filter = query.filter.as_ref().map(filter_to_chroma).transpose()?;
 
+        let collection = self.inner.ensure_collection(namespace).await?;
+        if collection.space.metric() != query.metric {
+            return Err(DripstoneError::Misconfiguration(format!(
+                "chroma collection {} uses space {}; requested metric {:?}",
+                collection.name,
+                collection.space.name(),
+                query.metric
+            )));
+        }
         let query_result = self
             .inner
-            .query_collection(namespace, &query.vector, query.limit, filter)
+            .query_collection(&collection.key, &query.vector, query.limit, filter)
             .await?;
 
         let empty: Vec<Value> = Vec::new();
@@ -710,15 +807,13 @@ impl Backend for ChromaBackend {
             let distance = distances
                 .get(i)
                 .and_then(Value::as_f64)
-                .map(|distance| {
-                    checked_f64_to_f32(distance).ok_or_else(|| {
-                        DripstoneError::storage("chroma distance exceeds finite f32 range")
-                    })
-                })
-                .transpose()?
-                .unwrap_or(0.0);
-            // Chroma returns distances (lower is better), convert to similarity score
-            let score = 1.0 - distance.min(1.0);
+                .and_then(checked_f64_to_f32)
+                .ok_or_else(|| {
+                    DripstoneError::storage(format!(
+                        "chroma search hit {id} has no finite numeric distance"
+                    ))
+                })?;
+            let score = collection.space.score(distance);
 
             let vector = embeddings
                 .get(i)
@@ -779,7 +874,7 @@ impl Backend for ChromaBackend {
             Err(error) if error.is_not_found() => {}
             Err(error) => return Err(error),
         }
-        self.inner.forget_collection_id(&collection);
+        self.inner.forget_collection(&collection);
         Ok(())
     }
 
@@ -935,5 +1030,231 @@ mod tests {
         }));
         let (metadata, _, _) = decode_metadata(coerced).expect("decode");
         assert_eq!(metadata.expect("meta")["doc_id"], "a");
+    }
+}
+
+#[cfg(test)]
+mod score_tests {
+    use super::{ChromaBackend, ChromaBackendOptions, ChromaSpace};
+    use crate::backend::fake_http;
+    use crate::core::{Metric, SearchQuery};
+    use crate::errors::DripstoneError;
+    use crate::traits::Backend;
+    use serde_json::{Value, json};
+    use std::sync::{Arc, Mutex};
+
+    const COLLECTIONS: &str =
+        "/api/v2/tenants/default_tenant/databases/default_database/collections";
+
+    /// A fake Chroma 1.x server. `existing` is the stored collection body, or
+    /// `None` when the collection does not exist yet; a create answers with
+    /// the space its payload asked for. Every create payload is kept.
+    struct FakeChroma {
+        existing: Option<Value>,
+        distances: Vec<Value>,
+        creates: Mutex<Vec<Value>>,
+    }
+
+    impl FakeChroma {
+        fn answer(&self, method: &str, path: &str, body: &str) -> Value {
+            let ids: Vec<String> = (0..self.distances.len())
+                .map(|i| format!("d{i}#0"))
+                .collect();
+            let embeddings: Vec<Value> = ids.iter().map(|_| json!([0.0, 0.0])).collect();
+            let metadatas: Vec<Value> = ids.iter().map(|_| json!({})).collect();
+            match (method, path) {
+                ("GET", "/api/v2/heartbeat") => json!({ "nanosecond heartbeat": 1 }),
+                ("GET", p) if p == format!("{COLLECTIONS}/dripstone_default") => {
+                    self.existing.clone().unwrap_or(Value::Null)
+                }
+                ("POST", p) if p == COLLECTIONS => {
+                    let payload: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+                    let space = payload["metadata"]["hnsw:space"].clone();
+                    if let Ok(mut creates) = self.creates.lock() {
+                        creates.push(payload);
+                    }
+                    json!({ "id": "uuid-1", "configuration_json": { "hnsw": { "space": space } } })
+                }
+                ("POST", p) if p.ends_with("/query") => json!({
+                    "ids": [ids],
+                    "distances": [self.distances],
+                    "embeddings": [embeddings],
+                    "metadatas": [metadatas],
+                }),
+                _ => json!({}),
+            }
+        }
+    }
+
+    type Searched = (Result<Vec<(String, f32)>, String>, Vec<Value>);
+
+    async fn search_scores(
+        existing: Option<Value>,
+        distances: Vec<Value>,
+        metric: Metric,
+    ) -> Result<Searched, DripstoneError> {
+        let fake = Arc::new(FakeChroma {
+            existing,
+            distances,
+            creates: Mutex::new(Vec::new()),
+        });
+        let server = Arc::clone(&fake);
+        let base_url = fake_http::start(Arc::new(move |method: &str, path: &str, body: &str| {
+            server.answer(method, path, body)
+        }))?;
+        let backend = ChromaBackend::with_options(ChromaBackendOptions::new(base_url)).await?;
+        let query = SearchQuery::new(vec![1.0, 0.0]).limit(10).metric(metric);
+        let scores = backend
+            .search(&query)
+            .await
+            .map(|results| {
+                results
+                    .into_iter()
+                    .map(|result| (result.chunk.id, result.score))
+                    .collect()
+            })
+            .map_err(|error| error.to_string());
+        let creates = fake.creates.lock().map(|c| c.clone()).unwrap_or_default();
+        Ok((scores, creates))
+    }
+
+    fn collection(space: &str) -> Value {
+        json!({ "id": "uuid-1", "configuration_json": { "hnsw": { "space": space } } })
+    }
+
+    fn d(distances: &[f64]) -> Vec<Value> {
+        distances.iter().map(|distance| json!(distance)).collect()
+    }
+
+    fn ids(scores: &[f32]) -> Vec<(String, f32)> {
+        scores
+            .iter()
+            .enumerate()
+            .map(|(i, score)| (format!("d{i}#0"), *score))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn l2_squared_distance_maps_to_one_over_one_plus_distance() -> Result<(), DripstoneError>
+    {
+        let (scores, _) = search_scores(
+            Some(collection("l2")),
+            d(&[0.0, 1.0, 9.0]),
+            Metric::Euclidean,
+        )
+        .await?;
+        assert_eq!(scores, Ok(ids(&[1.0, 0.5, 0.25])));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cosine_and_ip_score_is_one_minus_the_distance() -> Result<(), DripstoneError> {
+        let (scores, _) = search_scores(
+            Some(collection("cosine")),
+            d(&[0.0, 0.5, 1.5, 2.0]),
+            Metric::Cosine,
+        )
+        .await?;
+        assert_eq!(scores, Ok(ids(&[1.0, 0.5, -0.5, -1.0])));
+        let (scores, _) = search_scores(
+            Some(collection("ip")),
+            d(&[-2.0, 0.5, 3.0]),
+            Metric::DotProduct,
+        )
+        .await?;
+        assert_eq!(scores, Ok(ids(&[3.0, 0.5, -2.0])));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_query_metric_that_differs_from_the_space_is_rejected() -> Result<(), DripstoneError>
+    {
+        let (scores, _) = search_scores(Some(collection("l2")), d(&[0.0]), Metric::Cosine).await?;
+        assert_eq!(
+            scores,
+            Err("backend misconfiguration: chroma collection dripstone_default uses space l2; requested metric Cosine".to_string())
+        );
+        // A collection with no space set is l2, Chroma's default.
+        let (scores, _) =
+            search_scores(Some(json!({ "id": "uuid-1" })), d(&[0.0]), Metric::Cosine).await?;
+        assert_eq!(
+            scores,
+            Err("backend misconfiguration: chroma collection dripstone_default uses space l2; requested metric Cosine".to_string())
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_new_collection_is_created_with_cosine_space() -> Result<(), DripstoneError> {
+        let (scores, creates) = search_scores(None, d(&[0.25]), Metric::Cosine).await?;
+        assert_eq!(scores, Ok(ids(&[0.75])));
+        assert_eq!(
+            creates,
+            vec![json!({
+                "name": "dripstone_default",
+                "get_or_create": true,
+                "metadata": { "hnsw:space": "cosine" },
+            })]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn hit_without_a_distance_is_an_error() -> Result<(), DripstoneError> {
+        let (scores, _) = search_scores(
+            Some(collection("cosine")),
+            vec![Value::Null],
+            Metric::Cosine,
+        )
+        .await?;
+        assert_eq!(
+            scores,
+            Err("storage error: chroma search hit d0#0 has no finite numeric distance".to_string())
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn space_is_read_from_configuration_or_metadata() -> Result<(), DripstoneError> {
+        let cases = [
+            (
+                json!({ "id": "a", "configuration_json": { "hnsw": { "space": "ip" } } }),
+                ChromaSpace::Ip,
+            ),
+            (
+                json!({ "id": "a", "configuration": { "hnsw": { "space": "cosine" } } }),
+                ChromaSpace::Cosine,
+            ),
+            (
+                json!({ "id": "a", "metadata": { "hnsw:space": "cosine" } }),
+                ChromaSpace::Cosine,
+            ),
+            (
+                json!({ "id": "a", "configuration_json": { "hnsw": null }, "metadata": null }),
+                ChromaSpace::L2,
+            ),
+            (
+                json!({ "data": { "id": "a", "metadata": { "hnsw:space": "ip" } } }),
+                ChromaSpace::Ip,
+            ),
+        ];
+        for (body, expected) in cases {
+            assert_eq!(
+                ChromaSpace::from_collection_body(&body)?,
+                expected,
+                "{body}"
+            );
+        }
+        assert_eq!(
+            ChromaSpace::from_collection_body(
+                &json!({ "id": "a", "metadata": { "hnsw:space": "hamming" } })
+            )
+            .map_err(|error| error.to_string()),
+            Err(
+                "storage error: chroma collection space hamming is not l2, cosine or ip"
+                    .to_string()
+            )
+        );
+        Ok(())
     }
 }

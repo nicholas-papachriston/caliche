@@ -13,7 +13,7 @@ use super::attrs::{
 };
 use super::client::DynamoDbJsonClient;
 use super::config::DynamoDbVectorConfig;
-use crate::core::{Capabilities, Chunk, Metric, SearchQuery, SearchResult};
+use crate::core::{Capabilities, Chunk, SearchQuery, SearchResult};
 use crate::errors::DripstoneError;
 use crate::search::Filter;
 use crate::traits::Backend;
@@ -271,20 +271,9 @@ impl DynamoDbVectorBackend {
         oversampled.min(self.config.top_k_cap.max(1)).min(100)
     }
 
-    fn sort_results(metric: Metric, results: &mut [SearchResult]) {
-        if metric.higher_is_better() {
-            results.sort_by(|a, b| {
-                b.score
-                    .partial_cmp(&a.score)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            });
-        } else {
-            results.sort_by(|a, b| {
-                a.score
-                    .partial_cmp(&b.score)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            });
-        }
+    /// Sort best first: every score is higher-is-better.
+    fn sort_results(results: &mut [SearchResult]) {
+        results.sort_by(|a, b| b.score.total_cmp(&a.score));
         for (i, result) in results.iter_mut().enumerate() {
             result.rank = i;
         }
@@ -529,18 +518,14 @@ impl Backend for DynamoDbVectorBackend {
                 }
             }
             let chunk = item_to_chunk(&mapped)?;
-            let score = hit.get("Score").and_then(Value::as_f64).unwrap_or(0.0);
-            results.push(SearchResult::new(
-                chunk,
-                map_dynamodb_score(query.metric, score),
-                rank,
-            ));
+            let score = map_dynamodb_score(query.metric, hit.get("Score").and_then(Value::as_f64))?;
+            results.push(SearchResult::new(chunk, score, rank));
             if results.len() >= query.limit {
                 break;
             }
         }
 
-        Self::sort_results(query.metric, &mut results);
+        Self::sort_results(&mut results);
         results.truncate(query.limit);
         for (i, result) in results.iter_mut().enumerate() {
             result.rank = i;
@@ -677,5 +662,29 @@ impl Backend for DynamoDbVectorBackend {
             chunks.push(item_to_chunk(&mapped)?);
         }
         Ok(chunks)
+    }
+}
+
+#[cfg(test)]
+mod sort_tests {
+    use super::DynamoDbVectorBackend;
+    use crate::core::{Chunk, SearchResult};
+
+    #[test]
+    fn results_sort_best_first() {
+        let result = |doc: &str, score: f32| {
+            let chunk = Chunk::new(doc, 0, "", vec![0.0], 0, 0, 1, serde_json::json!({}), None);
+            SearchResult::new(chunk, score, 0)
+        };
+        let mut results = vec![result("far", 0.25), result("near", 1.0), result("mid", 0.5)];
+        DynamoDbVectorBackend::sort_results(&mut results);
+        let ranked: Vec<(&str, f32, usize)> = results
+            .iter()
+            .map(|r| (r.chunk.doc_id.as_str(), r.score, r.rank))
+            .collect();
+        assert_eq!(
+            ranked,
+            vec![("near", 1.0, 0), ("mid", 0.5, 1), ("far", 0.25, 2)]
+        );
     }
 }

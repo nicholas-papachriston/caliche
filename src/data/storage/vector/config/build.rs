@@ -282,6 +282,7 @@ async fn build_pinecone_backend(
         timeout: None,
         batch_size: None,
         retry_config: None,
+        metric: dripstone::Metric::Cosine,
     };
     let backend = PineconeBackend::with_options(options).await?;
     Ok(Arc::new(backend))

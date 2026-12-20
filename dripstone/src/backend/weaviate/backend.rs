@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::fmt;
 
 use crate::backend::chunk_envelope;
-use crate::core::{Capabilities, Chunk, SearchQuery, SearchResult};
+use crate::core::{Capabilities, Chunk, Metric, SearchQuery, SearchResult};
 use crate::embedding::{DEFAULT_NAMESPACE, EmbeddingRecord};
 use crate::errors::DripstoneError;
 use crate::search::filter_to_weaviate::filter_to_weaviate;
@@ -156,6 +156,14 @@ impl Backend for WeaviateBackend {
 
     async fn search(&self, query: &SearchQuery) -> Result<Vec<SearchResult>, DripstoneError> {
         const MAX_OVERSAMPLE: usize = 1024;
+        // Dripstone creates every Weaviate class with cosine distance, so the
+        // distances it reports are cosine distances.
+        if query.metric != Metric::Cosine {
+            return Err(DripstoneError::Misconfiguration(format!(
+                "weaviate classes use cosine distance; requested metric {:?}",
+                query.metric
+            )));
+        }
         let namespace = query.namespace.as_deref().unwrap_or(DEFAULT_NAMESPACE);
 
         let (where_filter, client_filter_fallback) =
@@ -216,7 +224,12 @@ impl Backend for WeaviateBackend {
                         })
                     })
                     .transpose()?;
-                let score = distance.map(|d| 1.0 - d).or(certainty);
+                // For cosine, Weaviate reports `distance = 1 - cosine` and
+                // `certainty = 1 - distance / 2`, so the cosine is `1 - distance`
+                // or `2 * certainty - 1`.
+                let score = distance
+                    .map(|d| 1.0 - d)
+                    .or_else(|| certainty.map(|c| 2.0f32.mul_add(c, -1.0)));
                 records_with_score.push((record, score));
             }
         }
@@ -294,5 +307,123 @@ impl Backend for WeaviateBackend {
         }
 
         Ok(chunks)
+    }
+}
+
+#[cfg(test)]
+mod score_tests {
+    use super::WeaviateBackend;
+    use crate::backend::fake_http;
+    use crate::backend::weaviate::WeaviateBackendOptions;
+    use crate::core::{Metric, SearchQuery};
+    use crate::errors::DripstoneError;
+    use crate::traits::Backend;
+    use serde_json::{Value, json};
+    use std::sync::Arc;
+
+    /// The class a GraphQL `Get` query asks for.
+    fn queried_class(body: &str) -> String {
+        let query = serde_json::from_str::<Value>(body)
+            .ok()
+            .and_then(|body| {
+                body.get("query")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .unwrap_or_default();
+        query
+            .split_once("Get {")
+            .map(|(_, rest)| {
+                rest.trim_start()
+                    .chars()
+                    .take_while(|c| c.is_alphanumeric() || *c == '_')
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Search a fake Weaviate whose `nearVector` query answers `objects`, and
+    /// return each result's id and score.
+    async fn search_scores(
+        metric: Metric,
+        objects: Value,
+    ) -> Result<Result<Vec<(String, f32)>, String>, DripstoneError> {
+        let base_url = fake_http::start(Arc::new(move |_method: &str, path: &str, body: &str| {
+            if path == "/v1/graphql" {
+                let mut get = serde_json::Map::new();
+                get.insert(queried_class(body), objects.clone());
+                json!({ "data": { "Get": get } })
+            } else {
+                json!({})
+            }
+        }))?;
+        let backend =
+            WeaviateBackend::with_options(WeaviateBackendOptions::new(base_url, 2)).await?;
+        let query = SearchQuery::new(vec![1.0, 0.0]).limit(10).metric(metric);
+        Ok(backend
+            .search(&query)
+            .await
+            .map(|results| {
+                results
+                    .into_iter()
+                    .map(|result| (result.chunk.id, result.score))
+                    .collect()
+            })
+            .map_err(|error| error.to_string()))
+    }
+
+    fn object(id: &str, additional: Value) -> Value {
+        let mut additional = additional;
+        additional["vector"] = json!([0.0, 0.0]);
+        json!({ "record_id": id, "metadata": "{}", "_additional": additional })
+    }
+
+    #[tokio::test]
+    async fn cosine_score_is_one_minus_the_reported_distance() -> Result<(), DripstoneError> {
+        let objects = json!([
+            object("same#0", json!({ "distance": 0.0 })),
+            object("mid#0", json!({ "distance": 0.5 })),
+            object("away#0", json!({ "distance": 1.5 })),
+        ]);
+        assert_eq!(
+            search_scores(Metric::Cosine, objects).await?,
+            Ok(vec![
+                ("same#0".to_string(), 1.0),
+                ("mid#0".to_string(), 0.5),
+                ("away#0".to_string(), -0.5),
+            ])
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn certainty_maps_to_the_cosine() -> Result<(), DripstoneError> {
+        let objects = json!([
+            object("same#0", json!({ "certainty": 1.0 })),
+            object("mid#0", json!({ "certainty": 0.75 })),
+            object("away#0", json!({ "certainty": 0.25 })),
+        ]);
+        assert_eq!(
+            search_scores(Metric::Cosine, objects).await?,
+            Ok(vec![
+                ("same#0".to_string(), 1.0),
+                ("mid#0".to_string(), 0.5),
+                ("away#0".to_string(), -0.5),
+            ])
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn non_cosine_search_is_rejected() -> Result<(), DripstoneError> {
+        for metric in [Metric::Euclidean, Metric::DotProduct, Metric::Manhattan] {
+            assert_eq!(
+                search_scores(metric, json!([])).await?,
+                Err(format!(
+                    "backend misconfiguration: weaviate classes use cosine distance; requested metric {metric:?}"
+                ))
+            );
+        }
+        Ok(())
     }
 }

@@ -61,6 +61,7 @@ async fn pinecone_backend_performance() -> Result<(), DripstoneError> {
         timeout: None,
         batch_size: None,
         retry_config: None,
+        metric: dripstone::Metric::Cosine,
     };
 
     let backend: Arc<dyn Backend> = match PineconeBackend::with_options(options).await {
