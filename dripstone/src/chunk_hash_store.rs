@@ -2,7 +2,9 @@
 //!
 //! When hashline incremental indexing is enabled, a `ChunkHashStore` records
 //! content hashes per chunk. On re-ingest, unchanged chunks are skipped
-//! (no re-embedding, no upsert) to save compute and storage.
+//! (no re-embedding, no upsert) to save compute and storage. A chunk is
+//! skipped only when the backend also still holds its text, so data that was
+//! deleted from the backend is stored again.
 
 use crate::errors::DripstoneError;
 use async_trait::async_trait;
@@ -17,8 +19,9 @@ fn doc_key(doc_id: &str, namespace: Option<&str>) -> String {
 /// Optional store for chunk content hashes.
 ///
 /// Used when `HashlineConfig::incremental_indexing` is enabled. Before
-/// embedding, existing hashes are loaded. Chunks whose content hash matches
-/// are skipped. After upsert, new hashes are saved.
+/// embedding, existing hashes are loaded. A chunk whose content hash matches
+/// is read from the backend, and skipped if the backend holds the same text.
+/// After upsert, new hashes are saved.
 #[async_trait]
 pub trait ChunkHashStore: Send + Sync {
     /// Load chunk hashes for a document.
