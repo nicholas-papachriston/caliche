@@ -154,6 +154,9 @@ run_workspace_tests() {
   step "Running dripstone tests (no-service features)"
   cargo test -p dripstone --no-fail-fast --lib --tests --features \
     memory-backend,mmap-backend,sqlite-backend,s3-backend,coldforge-backend,corpus,ast,simd,search-advanced,rust-stemmers,hnsw,graph-age,graph-neo4j
+  step "Running dripstone unit tests with the service backends"
+  cargo test -p dripstone --no-fail-fast --lib --features "$DRIPSTONE_SERVICE_TEST_FEATURES"
+  step "Running dripstone doc tests"
   cargo test -p dripstone --no-fail-fast --doc --features \
     memory-backend,mmap-backend,sqlite-backend,s3-backend,coldforge-backend,corpus,ast,simd,search-advanced,rust-stemmers,hnsw
 
@@ -633,6 +636,11 @@ EOF
       cargo clippy --features memory-backend,mmap-backend,sqlite-backend,s3-backend,coldforge-backend,hnsw,graph-age,graph-neo4j \
         --lib --tests -- -D warnings
     )
+    # The lib unit tests and the smoke tests, which compile to nothing
+    # without their backend's feature.
+    step "Running Clippy on dripstone service backend tests"
+    cargo clippy -p dripstone --lib --test qdrant_smoke --test chroma_smoke \
+      --profile test --features "$DRIPSTONE_SERVICE_TEST_FEATURES" -- -D warnings
     step "Checking dripstone default dependencies"
     "$DRIPSTONE_DIR/scripts/check-default-deps.sh"
     ok "Clippy check complete"
