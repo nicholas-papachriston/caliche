@@ -50,8 +50,8 @@ impl From<&Chunk> for EmbeddingRecord {
 
 /// Maps core search metrics to index-layer similarity metrics.
 ///
-/// `Chebyshev` exists only on [`SimilarityMetric`]; backends that need it (Qdrant,
-/// Postgres, Weaviate) handle fallbacks when mapping `SimilarityMetric` to native APIs.
+/// `Chebyshev` exists only on [`SimilarityMetric`]; Postgres and Weaviate
+/// handle it when mapping `SimilarityMetric` to native APIs, and Qdrant rejects it.
 impl From<Metric> for SimilarityMetric {
     fn from(m: Metric) -> Self {
         match m {
