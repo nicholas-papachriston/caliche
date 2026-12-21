@@ -860,3 +860,47 @@ mod score_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod read_back_tests {
+    use super::{PineconeBackend, PineconeBackendOptions};
+    use crate::backend::fake_http;
+    use crate::core::Metric;
+    use crate::errors::DripstoneError;
+    use crate::traits::Backend;
+    use serde_json::json;
+    use std::sync::Arc;
+
+    /// The fetch names the id the upsert sent, and an empty fetch is `None`.
+    #[tokio::test]
+    async fn a_read_names_the_id_the_upsert_sent() -> Result<(), DripstoneError> {
+        let (base_url, log) =
+            fake_http::start_logged(Arc::new(|_method: &str, path: &str, _body: &str| {
+                if path == "/vectors/fetch" {
+                    json!({ "vectors": {} })
+                } else {
+                    json!({ "namespaces": {}, "dimension": 2 })
+                }
+            }))?;
+        let backend = PineconeBackend::with_options(PineconeBackendOptions {
+            base_url,
+            api_key: "test-key".to_string(),
+            dimension: 2,
+            timeout: None,
+            batch_size: None,
+            retry_config: None,
+            metric: Metric::Cosine,
+        })
+        .await?;
+        backend.upsert(&[fake_http::item_one()]).await?;
+        let read = backend.get("item-1#0", None).await?;
+        let upserted = fake_http::sent(&log, |path| path == "/vectors/upsert", "/vectors/0/id");
+        assert_eq!(upserted, vec![json!("item-1#0")]);
+        assert_eq!(
+            fake_http::sent(&log, |path| path == "/vectors/fetch", "/ids/0"),
+            upserted
+        );
+        assert_eq!(read.map(|chunk| chunk.id), None);
+        Ok(())
+    }
+}

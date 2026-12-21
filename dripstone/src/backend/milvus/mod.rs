@@ -1093,3 +1093,50 @@ mod list_window_tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod read_back_tests {
+    use super::{MilvusBackend, MilvusBackendOptions};
+    use crate::backend::fake_http;
+    use crate::errors::DripstoneError;
+    use crate::traits::Backend;
+    use serde_json::json;
+    use std::sync::Arc;
+
+    /// The query filters on the id the upsert sent, and an empty query is
+    /// `None`.
+    #[tokio::test]
+    async fn a_read_names_the_id_the_upsert_sent() -> Result<(), DripstoneError> {
+        let (endpoint, log) = fake_http::start_logged(Arc::new(
+            |_method: &str, path: &str, _body: &str| match path {
+                "/v2/vectordb/collections/has" => {
+                    json!({ "code": 0, "data": { "has": true } })
+                }
+                "/v2/vectordb/collections/get_load_state" => {
+                    json!({ "code": 0, "data": { "loadState": "LoadStateLoaded" } })
+                }
+                "/v2/vectordb/entities/query" => json!({ "code": 0, "data": [] }),
+                _ => json!({ "code": 0, "data": {} }),
+            },
+        ))?;
+        let backend = MilvusBackend::with_options(MilvusBackendOptions::new(endpoint, 2)).await?;
+        backend.upsert(&[fake_http::item_one()]).await?;
+        let read = backend.get("item-1#0", None).await?;
+        let upserted = fake_http::sent(
+            &log,
+            |path| path == "/v2/vectordb/entities/upsert",
+            "/data/0/id",
+        );
+        assert_eq!(upserted, vec![json!("item-1#0")]);
+        assert_eq!(
+            fake_http::sent(
+                &log,
+                |path| path == "/v2/vectordb/entities/query",
+                "/filter"
+            ),
+            vec![json!("id == \"item-1#0\"")]
+        );
+        assert_eq!(read.map(|chunk| chunk.id), None);
+        Ok(())
+    }
+}

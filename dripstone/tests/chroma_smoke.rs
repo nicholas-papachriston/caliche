@@ -74,22 +74,14 @@ async fn chroma_backend_smoke() -> Result<(), DripstoneError> {
         return Ok(());
     }
 
-    match backend.get("item-1#0", Some(namespace.as_str())).await {
-        Ok(Some(chunk)) => assert_eq!(chunk.id, "item-1#0"),
-        Ok(None) => return Err(DripstoneError::NotFound("item-1#0".to_string())),
-        Err(error) => {
-            errorln!("skipping chroma backend smoke test during get: {error}");
-            return Ok(());
-        }
-    }
+    // Past the upsert the server is up, so any error fails the test.
+    let stored = backend
+        .get("item-1#0", Some(namespace.as_str()))
+        .await?
+        .ok_or_else(|| DripstoneError::NotFound("item-1#0".to_string()))?;
+    assert_eq!(stored.id, "item-1#0");
 
-    match backend.count(Some(namespace.as_str())).await {
-        Ok(count) => assert_eq!(count, 6),
-        Err(error) => {
-            errorln!("skipping chroma backend smoke test during count: {error}");
-            return Ok(());
-        }
-    }
+    assert_eq!(backend.count(Some(namespace.as_str())).await?, 6);
 
     let query_vector = build_vector(3);
     let query = SearchQuery {
@@ -105,13 +97,7 @@ async fn chroma_backend_smoke() -> Result<(), DripstoneError> {
         query_multi_vectors: None,
         maxsim: None,
     };
-    let search = match backend.search(&query).await {
-        Ok(results) => results,
-        Err(error) => {
-            errorln!("skipping chroma backend smoke test during search: {error}");
-            return Ok(());
-        }
-    };
+    let search = backend.search(&query).await?;
     assert!(
         !search.is_empty(),
         "similarity search expected at least one result"
@@ -135,13 +121,7 @@ async fn chroma_backend_smoke() -> Result<(), DripstoneError> {
         query_multi_vectors: None,
         maxsim: None,
     };
-    let filtered = match backend.search(&query_filtered).await {
-        Ok(results) => results,
-        Err(error) => {
-            errorln!("skipping chroma backend smoke test during filtered search: {error}");
-            return Ok(());
-        }
-    };
+    let filtered = backend.search(&query_filtered).await?;
     assert!(
         filtered.iter().all(|entry| !entry.chunk.metadata.is_null()),
         "metadata should be preserved"

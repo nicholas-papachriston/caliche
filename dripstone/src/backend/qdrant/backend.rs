@@ -472,3 +472,48 @@ mod score_tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod read_back_tests {
+    use super::{QdrantBackendOptions, QdrantHttpBackend};
+    use crate::backend::fake_http;
+    use crate::backend::qdrant::helpers::ORIGINAL_ID_KEY;
+    use crate::errors::DripstoneError;
+    use crate::traits::Backend;
+    use serde_json::json;
+    use std::sync::Arc;
+
+    /// The scroll names the original id the upsert stored, and an empty
+    /// scroll is `None`.
+    #[tokio::test]
+    async fn a_read_names_the_id_the_upsert_sent() -> Result<(), DripstoneError> {
+        let (base_url, log) =
+            fake_http::start_logged(Arc::new(|_method: &str, path: &str, _body: &str| {
+                if path.ends_with("/points/scroll") {
+                    json!({ "status": "ok", "result": { "points": [] } })
+                } else {
+                    json!({ "status": "ok", "result": { "status": "completed" } })
+                }
+            }))?;
+        let backend =
+            QdrantHttpBackend::with_options(QdrantBackendOptions::new(base_url, 2)).await?;
+        backend.upsert(&[fake_http::item_one()]).await?;
+        let read = backend.get("item-1#0", None).await?;
+        let upserted = fake_http::sent(
+            &log,
+            |path| path.ends_with("/points"),
+            &format!("/points/0/payload/{ORIGINAL_ID_KEY}"),
+        );
+        assert_eq!(upserted, vec![json!("item-1#0")]);
+        assert_eq!(
+            fake_http::sent(
+                &log,
+                |path| path.ends_with("/points/scroll"),
+                "/filter/must/0/match/value"
+            ),
+            upserted
+        );
+        assert_eq!(read.map(|chunk| chunk.id), None);
+        Ok(())
+    }
+}
