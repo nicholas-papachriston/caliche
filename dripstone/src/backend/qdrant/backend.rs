@@ -1,5 +1,5 @@
 use super::client::{QdrantBackendOptions, QdrantEmbeddingBackend};
-use super::helpers::{SCROLL_PAGE_SIZE, count_namespace};
+use super::helpers::{SCROLL_PAGE_SIZE, check_query_metric, count_namespace};
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -255,7 +255,8 @@ impl Backend for QdrantHttpBackend {
         const MAX_OVERSAMPLE: usize = 1024;
         let namespace = query.namespace.as_deref().unwrap_or(DEFAULT_NAMESPACE);
         let metric = SimilarityMetric::from(query.metric);
-        self.inner.validate_metric(metric)?;
+        check_query_metric(metric, self.inner.distance)?;
+        self.inner.check_collection_once(namespace).await?;
 
         let collection = self.inner.collection_name(namespace);
         let path = format!("/collections/{collection}/points/search");
@@ -386,10 +387,26 @@ impl Backend for QdrantHttpBackend {
 }
 
 #[cfg(test)]
+mod test_collection {
+    use serde_json::{Value, json};
+
+    /// Qdrant's answer for a collection that stores `distance`.
+    pub(super) fn info(distance: &str) -> Value {
+        json!({
+            "status": "ok",
+            "result": {
+                "config": { "params": { "vectors": { "size": 2, "distance": distance } } }
+            }
+        })
+    }
+}
+
+#[cfg(test)]
 mod score_tests {
     use super::QdrantHttpBackend;
     use crate::backend::fake_http;
     use crate::backend::qdrant::QdrantBackendOptions;
+    use crate::backend::qdrant::helpers::qdrant_distance;
     use crate::core::{Metric, SearchQuery};
     use crate::embedding::SimilarityMetric;
     use crate::errors::DripstoneError;
@@ -404,12 +421,13 @@ mod score_tests {
         metric: Metric,
         hits: Value,
     ) -> Result<Result<Vec<(String, f32)>, String>, DripstoneError> {
+        let name = qdrant_distance(distance)?;
         let base_url =
             fake_http::start(Arc::new(move |_method: &str, path: &str, _body: &str| {
                 if path.ends_with("/points/search") {
                     json!({ "status": "ok", "result": hits.clone() })
                 } else {
-                    json!({ "status": "ok", "result": {} })
+                    super::test_collection::info(name)
                 }
             }))?;
         let mut options = QdrantBackendOptions::new(base_url, 2);
@@ -443,6 +461,17 @@ mod score_tests {
                 ("mid".to_string(), 0.5),
                 ("far".to_string(), 0.25),
             ])
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn manhattan_distance_maps_to_one_over_one_plus_distance() -> Result<(), DripstoneError> {
+        let hits = json!([hit("near", 1.0), hit("far", 3.0)]);
+        let scores = search_scores(SimilarityMetric::Manhattan, Metric::Manhattan, hits).await?;
+        assert_eq!(
+            scores,
+            Ok(vec![("near".to_string(), 0.5), ("far".to_string(), 0.25)])
         );
         Ok(())
     }
@@ -485,7 +514,7 @@ mod collection_distance_tests {
 
     /// Upsert into a fake Qdrant that has no collection yet, and return the
     /// `vectors` config of each request to the collection: `null` for the
-    /// lookup, then the created config.
+    /// lookup, the created config, then `null` for the check after it.
     async fn collection_requests(distance: SimilarityMetric) -> Result<Vec<Value>, DripstoneError> {
         let (base_url, log) =
             fake_http::start_logged(Arc::new(|method: &str, path: &str, _body: &str| {
@@ -516,7 +545,11 @@ mod collection_distance_tests {
         ] {
             assert_eq!(
                 collection_requests(metric).await?,
-                [Value::Null, json!({ "size": 2, "distance": distance })],
+                [
+                    Value::Null,
+                    json!({ "size": 2, "distance": distance }),
+                    Value::Null
+                ],
                 "{metric:?}"
             );
         }
@@ -533,7 +566,11 @@ mod collection_distance_tests {
             .map(|error| error.to_string());
         assert_eq!(
             error.as_deref(),
-            Some("backend misconfiguration: qdrant does not support Chebyshev distance")
+            Some(
+                "backend misconfiguration: qdrant does not support Chebyshev distance; a \
+                 collection that an earlier version created for it uses Euclid, so set the \
+                 backend distance and query metric to Euclidean to keep it"
+            )
         );
     }
 }
@@ -556,6 +593,8 @@ mod read_back_tests {
             fake_http::start_logged(Arc::new(|_method: &str, path: &str, _body: &str| {
                 if path.ends_with("/points/scroll") {
                     json!({ "status": "ok", "result": { "points": [] } })
+                } else if path == "/collections/embeddings_default" {
+                    super::test_collection::info("Cosine")
                 } else {
                     json!({ "status": "ok", "result": { "status": "completed" } })
                 }
@@ -579,6 +618,96 @@ mod read_back_tests {
             upserted
         );
         assert_eq!(read.map(|chunk| chunk.id), None);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod stored_distance_tests {
+    use super::{QdrantBackendOptions, QdrantHttpBackend};
+    use crate::backend::fake_http;
+    use crate::core::{Metric, SearchQuery};
+    use crate::embedding::SimilarityMetric;
+    use crate::errors::DripstoneError;
+    use crate::traits::Backend;
+    use serde_json::json;
+    use std::sync::Arc;
+
+    const OLD_IS_EUCLID: &str = "backend misconfiguration: qdrant collection embeddings_old uses \
+         Euclid distance, but the backend is configured for Manhattan; set the backend distance \
+         and query metric to Euclidean to keep the collection, or delete and re-ingest it";
+
+    /// A backend for `distance` on a fake Qdrant where the `old` namespace
+    /// stores Euclid and every other one stores Manhattan.
+    async fn backend(
+        distance: SimilarityMetric,
+    ) -> Result<(QdrantHttpBackend, fake_http::Log), DripstoneError> {
+        let (base_url, log) =
+            fake_http::start_logged(Arc::new(|_method: &str, path: &str, _body: &str| {
+                if path.ends_with("/points/search") {
+                    json!({ "status": "ok", "result": [] })
+                } else if path.contains("/points") {
+                    json!({ "status": "ok", "result": { "status": "completed" } })
+                } else if path == "/collections/embeddings_old" {
+                    super::test_collection::info("Euclid")
+                } else {
+                    super::test_collection::info("Manhattan")
+                }
+            }))?;
+        let mut options = QdrantBackendOptions::new(base_url, 2);
+        options.distance = distance;
+        Ok((QdrantHttpBackend::with_options(options).await?, log))
+    }
+
+    fn query(metric: Metric, namespace: &str) -> SearchQuery {
+        SearchQuery::new(vec![1.0, 0.0])
+            .metric(metric)
+            .namespace(namespace)
+    }
+
+    fn count(log: &fake_http::Log, path: &str) -> usize {
+        fake_http::requests(log, |requested| requested == path).len()
+    }
+
+    #[tokio::test]
+    async fn a_search_rejects_only_the_namespace_that_differs() -> Result<(), DripstoneError> {
+        let (backend, log) = backend(SimilarityMetric::Manhattan).await?;
+        backend.search(&query(Metric::Manhattan, "new")).await?;
+        let error = backend
+            .search(&query(Metric::Manhattan, "old"))
+            .await
+            .err()
+            .map(|error| error.to_string());
+        assert_eq!(error.as_deref(), Some(OLD_IS_EUCLID));
+        assert_eq!(count(&log, "/collections/embeddings_new/points/search"), 1);
+        assert_eq!(count(&log, "/collections/embeddings_old/points/search"), 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_upsert_into_a_collection_that_differs_is_rejected() -> Result<(), DripstoneError> {
+        let (backend, log) = backend(SimilarityMetric::Manhattan).await?;
+        let mut chunk = fake_http::item_one();
+        chunk.namespace = Some("old".to_string());
+        let error = backend
+            .upsert(&[chunk])
+            .await
+            .err()
+            .map(|error| error.to_string());
+        assert_eq!(error.as_deref(), Some(OLD_IS_EUCLID));
+        assert_eq!(count(&log, "/collections/embeddings_old/points"), 0);
+        Ok(())
+    }
+
+    /// The remedy the error names works, and a collection is read once.
+    #[tokio::test]
+    async fn an_old_collection_can_be_searched_as_euclidean() -> Result<(), DripstoneError> {
+        let (backend, log) = backend(SimilarityMetric::Euclidean).await?;
+        for _ in 0..2 {
+            backend.search(&query(Metric::Euclidean, "old")).await?;
+        }
+        assert_eq!(count(&log, "/collections/embeddings_old"), 1);
+        assert_eq!(count(&log, "/collections/embeddings_old/points/search"), 2);
         Ok(())
     }
 }

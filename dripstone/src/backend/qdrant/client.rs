@@ -1,7 +1,11 @@
 use super::convert::{PointPayload, UpsertRequest};
-use super::helpers::{ORIGINAL_ID_KEY, SCROLL_PAGE_SIZE, normalize_prefix, qdrant_distance};
+use super::helpers::{
+    ORIGINAL_ID_KEY, SCROLL_PAGE_SIZE, check_stored_distance, normalize_prefix, qdrant_distance,
+};
 use reqwest::header::{HeaderMap, HeaderValue};
 use serde_json::{Value, json};
+use std::collections::HashSet;
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use crate::backend::http::HttpClient;
@@ -21,6 +25,8 @@ pub struct QdrantEmbeddingBackend {
     pub(crate) vector_dimension: usize,
     pub(crate) distance: SimilarityMetric,
     pub(crate) batch_size: usize,
+    /// Collections whose stored distance is known to match `distance`.
+    pub(crate) checked_collections: Mutex<HashSet<String>>,
 }
 
 #[cfg(feature = "qdrant-backend")]
@@ -100,6 +106,7 @@ impl QdrantEmbeddingBackend {
             vector_dimension,
             distance,
             batch_size,
+            checked_collections: Mutex::new(HashSet::new()),
         };
         backend.health_check().await?;
         Ok(backend)
@@ -120,31 +127,61 @@ impl QdrantEmbeddingBackend {
         )))
     }
 
+    /// Create the namespace's collection if it is missing, and check the
+    /// distance of the one that is there. The check also follows a create,
+    /// because another client may have created the collection first.
     pub(crate) async fn ensure_collection(&self, namespace: &str) -> Result<(), DripstoneError> {
+        if !self.check_collection(namespace).await? {
+            self.create_collection(namespace).await?;
+            self.check_collection(namespace).await?;
+        }
+        Ok(())
+    }
+
+    /// Check a collection before its first search. A collection that passed
+    /// is not read again, so a search costs no extra request after that.
+    pub(crate) async fn check_collection_once(
+        &self,
+        namespace: &str,
+    ) -> Result<(), DripstoneError> {
+        let collection = self.collection_name(namespace);
+        let checked = self
+            .checked_collections
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&collection);
+        if !checked {
+            self.check_collection(namespace).await?;
+        }
+        Ok(())
+    }
+
+    /// Whether the namespace's collection exists.
+    ///
+    /// # Errors
+    ///
+    /// Returns a configuration error when its distance is not the configured one.
+    async fn check_collection(&self, namespace: &str) -> Result<bool, DripstoneError> {
         let collection = self.collection_name(namespace);
         let path = format!("/collections/{collection}");
         let response = match self.http.get(path.as_str()).await {
-            Ok(response) => response,
-            Err(e) => {
-                // Check if the error is a 404 (collection doesn't exist)
-                let error_msg = format!("{e}");
-                if error_msg.contains("404")
-                    || error_msg.contains("Not found")
-                    || error_msg.contains("doesn't exist")
-                {
-                    // Collection doesn't exist, create it
-                } else {
-                    return Err(e);
-                }
-                // Fall through to create collection
-                return self.create_collection(namespace).await;
+            Ok(response) if response.status() == reqwest::StatusCode::NOT_FOUND => {
+                return Ok(false);
             }
+            Ok(response) => response,
+            Err(error) if error.is_not_found() => return Ok(false),
+            Err(error) => return Err(error),
         };
-        if response.status() == reqwest::StatusCode::NOT_FOUND {
-            return self.create_collection(namespace).await;
-        }
-        self.expect_ok(response).await?;
-        Ok(())
+        let body = self.expect_ok(response).await?;
+        let stored = body
+            .pointer("/result/config/params/vectors/distance")
+            .and_then(Value::as_str);
+        check_stored_distance(&collection, stored, self.distance)?;
+        self.checked_collections
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(collection);
+        Ok(true)
     }
 
     pub(crate) async fn create_collection(&self, namespace: &str) -> Result<(), DripstoneError> {
@@ -282,16 +319,6 @@ impl QdrantEmbeddingBackend {
         self.expect_ok(response).await
     }
 
-    pub(crate) fn validate_metric(&self, metric: SimilarityMetric) -> Result<(), DripstoneError> {
-        if metric != self.distance {
-            return Err(DripstoneError::Misconfiguration(format!(
-                "requested metric {:?} differs from collection metric {:?}",
-                metric, self.distance
-            )));
-        }
-        Ok(())
-    }
-
     pub(crate) async fn list_namespace_embeddings(
         &self,
         namespace: &str,
@@ -349,6 +376,10 @@ impl QdrantEmbeddingBackend {
     }
 
     pub(crate) async fn delete_collection(&self, namespace: &str) -> Result<(), DripstoneError> {
+        self.checked_collections
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.collection_name(namespace));
         let path = format!("/collections/{}?wait=true", self.collection_name(namespace));
         let response = match self.http.delete(path.as_str()).await {
             Ok(response) => {
