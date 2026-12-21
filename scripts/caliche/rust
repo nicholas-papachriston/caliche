@@ -10,6 +10,11 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 # download test stays ignored. `mysql` is the sqlx MySQL pool.
 ROOT_TEST_FEATURES="app,learning-loop,plugins,mcp-client,code-mode,discipline-budget-tests,testing,otlp,profiles,document-loaders-extended,graph-neo4j,graph-age,scheduling,sandbox-docker,agentfs,tools-media,sqlite-store,durable-streams-redis,durable-streams-mmap,durable-streams-sqlite,durable-streams-postgres,durable-streams-s3,bindings,bindings-sql,bindings-redis,local-inference-candle,mysql,embedding-candle"
 
+# The Redis release whose data volume the upgrade test starts from:
+# redis:7.4-alpine, by digest.
+REDIS_UPGRADE_FROM="7.4.12"
+REDIS_UPGRADE_FROM_IMAGE="redis@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe"
+
 usage() {
   cat <<EOF
 Usage: ./caliche rust <subcommand>
@@ -21,6 +26,7 @@ Usage: ./caliche rust <subcommand>
   install            wasm UI, then cargo install the CLI with embedded-ui
   test               Root, CLI, server, sandbox, embedded web smoke, and dripstone
   test-embedded-ui   GET / is HTML when the embedded-ui feature is on
+  test-redis-upgrade  Write on Redis ${REDIS_UPGRADE_FROM}, read back on the compose image on the same volume (needs Docker)
   test-linux         Linux-only tests in the pinned Rust image (needs Docker)
   windows-check      Refuse when Windows code changed and HEAD has no green Windows run
   windows-record     Record a Windows test report: windows-record <sha> <report>
@@ -50,6 +56,67 @@ SERVER_ROUTE_FEATURES="tools-rag,document-loaders,chains,retrieval-chains,reason
 # `full` preset enables none of them, so the sandbox crate is tested and
 # linted on its own.
 SANDBOX_FEATURES="all,landlock-net"
+
+# Write records on Redis ${REDIS_UPGRADE_FROM}, replace the container with the
+# image in the example compose file on the same volume, and read them back.
+# It uses its own compose project, volume and a free port, and removes them.
+redis_upgrade_test() {
+  (
+    local work compose_file url version to password="dripstone_dev_redis"
+    work="$(mktemp -d)"
+    compose_file="${DRIPSTONE_DIR}/docker-compose.example.yml"
+    to="$(sed -nE 's|^ *image: redis:([0-9.]+)-alpine$|\1|p' "$compose_file")"
+    [[ -n "$to" ]] || die "No Redis image in ${compose_file}"
+    cat >"${work}/volume.yml" <<'EOF'
+services:
+  redis:
+    ports: !override ["127.0.0.1::6379"]
+    volumes: ["upgrade:/data"]
+volumes:
+  upgrade:
+EOF
+    cat >"${work}/old.yml" <<EOF
+services:
+  redis:
+    image: ${REDIS_UPGRADE_FROM_IMAGE}
+EOF
+    compose() {
+      docker compose -p caliche-redis-upgrade \
+        -f "$compose_file" -f "${work}/volume.yml" "$@"
+    }
+    cleanup() {
+      compose down -v --timeout 30 || true
+      rm -rf "$work"
+    }
+    trap cleanup EXIT
+
+    # Set `url`; the running release must be $1.
+    ready() {
+      url="redis://:${password}@$(compose port redis 6379)/0"
+      version="$(compose exec -T redis redis-cli -a "$password" --no-auth-warning info server |
+        sed -nE 's/^redis_version:([0-9.]+).*/\1/p')"
+      [[ "$version" == "$1" ]] || die "Redis is '${version}', expected $1"
+    }
+    # Run one test; a run that matches no test is a failure.
+    phase() {
+      REDIS_URL="$url" cargo test -p dripstone --features redis-backend --test redis_upgrade \
+        -- --ignored --exact "$1" | tee "${work}/$1.log"
+      grep -q "test result: ok. 1 passed" "${work}/$1.log" || die "$1 did not run"
+    }
+
+    # A volume left by an interrupted run would hold old records.
+    compose down -v
+    step "Writing records on Redis ${REDIS_UPGRADE_FROM}"
+    compose -f "${work}/old.yml" up -d --wait redis
+    ready "$REDIS_UPGRADE_FROM"
+    phase write_records
+    step "Reading them back on Redis ${to}, same volume"
+    compose up -d --wait redis
+    ready "$to"
+    phase read_records_back
+    ok "Redis ${REDIS_UPGRADE_FROM} volume upgrades in place to ${to}"
+  )
+}
 
 # Prove GET / is HTML when embedded-ui is compiled in.
 # A missing dist gets a fixture index.html for this cargo test only.
@@ -544,6 +611,9 @@ EOF
       cases::filters_fts::test_full_text_snapshot_and_hybrid_paths cases::filters_fts::test_native_filter_index_paths \
       cases::scaling::test_batch_size_optimization cases::scaling::test_cold_vs_warm_performance
     ok "Dataset tests complete"
+    ;;
+  test-redis-upgrade)
+    redis_upgrade_test
     ;;
   test-features)
     step "Running root crate tests (macOS; no CUDA; no ONNX runtime download)"

@@ -318,6 +318,7 @@ The stages are `lint`, `check`, `test`, and `build`.
 These test runs are optional, because they need a service, a GPU, a model download, or another operating system:
 
 - PostgreSQL, Qdrant, Redis, Milvus, Weaviate, and Chroma: start the service with `docker compose up`, then run `cargo test -p dripstone --features postgres-backend` (or `qdrant-backend`, `redis-backend`, and the other backend features)
+- Redis volume upgrade: `./caliche rust test-redis-upgrade` writes records on the old release, starts the release in `dripstone/docker-compose.example.yml` on the same volume and reads them back. Run it when that image changes
 - Docker sandbox: `cargo test -p caliche_sandbox --features docker`
 - llama.cpp: `cargo test -p caliche --features local-inference-llamacpp` and `cargo test -p dripstone --features inference-llamacpp`
 - ONNX Runtime, `hybrid-search`, and the `full` preset: `cargo test -p caliche --features full` when `libonnxruntime` is installed. The CLI `local-inference` feature is the same opt-in: `cargo test -p caliche_cli --features local-inference,lsp,scheduling,test-utils`. Candle and ONNX model downloads: `cargo test -p dripstone --features embedding-ort` or `embedding-candle`, and `cargo test --features full-local` for the root local-embedding tests

@@ -326,6 +326,11 @@ namespace as it is, so a namespace that contains `_` now maps to a new, empty
 collection (`my_docs` was `dripstone_my_docs` and is now
 `dripstone_my__docs`). The backend leaves the old collection as it is.
 
+Redis 8.2 opens data that Redis 7.4 wrote. Going back is not supported: a
+volume that holds a type or index only Redis 8 has, such as a vector set, a
+JSON document or a search index, stops Redis 7.4 at startup. Back up the volume
+before the first start on 8.2 if you may need to return.
+
 The default `objects` service is MinIO. It keeps its objects on the `objects`
 named volume.
 
