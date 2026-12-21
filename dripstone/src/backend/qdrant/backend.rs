@@ -632,10 +632,13 @@ mod stored_distance_tests {
     use crate::traits::Backend;
     use serde_json::json;
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     const OLD_IS_EUCLID: &str = "backend misconfiguration: qdrant collection embeddings_old uses \
-         Euclid distance, but the backend is configured for Manhattan; set the backend distance \
-         and query metric to Euclidean to keep the collection, or delete and re-ingest it";
+         Euclid distance, but the backend is configured for Manhattan; to keep the data, set the \
+         backend distance and query metric to Euclidean; to change the distance, delete the \
+         collection itself in Qdrant and re-ingest from the source, because deleting only its \
+         points or its namespace can leave the distance in place";
 
     /// A backend for `distance` on a fake Qdrant where the `old` namespace
     /// stores Euclid and every other one stores Manhattan.
@@ -696,6 +699,80 @@ mod stored_distance_tests {
             .map(|error| error.to_string());
         assert_eq!(error.as_deref(), Some(OLD_IS_EUCLID));
         assert_eq!(count(&log, "/collections/embeddings_old/points"), 0);
+        Ok(())
+    }
+
+    /// Another client replaces a collection that passed. The upsert reads it
+    /// again and fails, and that takes back the pass the search relied on.
+    #[tokio::test]
+    async fn a_failed_check_clears_an_earlier_pass() -> Result<(), DripstoneError> {
+        let replaced = Arc::new(AtomicBool::new(false));
+        let is_replaced = Arc::clone(&replaced);
+        let (base_url, log) =
+            fake_http::start_logged(Arc::new(move |_method: &str, path: &str, _body: &str| {
+                if path.ends_with("/points/search") {
+                    json!({ "status": "ok", "result": [] })
+                } else if is_replaced.load(Ordering::SeqCst) {
+                    super::test_collection::info("Euclid")
+                } else {
+                    super::test_collection::info("Manhattan")
+                }
+            }))?;
+        let mut options = QdrantBackendOptions::new(base_url, 2);
+        options.distance = SimilarityMetric::Manhattan;
+        let backend = QdrantHttpBackend::with_options(options).await?;
+        backend.search(&query(Metric::Manhattan, "old")).await?;
+        replaced.store(true, Ordering::SeqCst);
+        let mut chunk = fake_http::item_one();
+        chunk.namespace = Some("old".to_string());
+        let upsert = backend.upsert(&[chunk]).await.err();
+        assert_eq!(
+            upsert.map(|error| error.to_string()).as_deref(),
+            Some(OLD_IS_EUCLID)
+        );
+        let search = backend.search(&query(Metric::Manhattan, "old")).await.err();
+        assert_eq!(
+            search.map(|error| error.to_string()).as_deref(),
+            Some(OLD_IS_EUCLID)
+        );
+        assert_eq!(count(&log, "/collections/embeddings_old/points/search"), 1);
+        Ok(())
+    }
+
+    /// Search a collection whose `vectors` config is a map with one name.
+    async fn search_named(name: &str) -> Result<Option<String>, DripstoneError> {
+        let vectors = json!({ name: { "size": 2, "distance": "Manhattan" } });
+        let base_url =
+            fake_http::start(Arc::new(move |_method: &str, path: &str, _body: &str| {
+                if path.ends_with("/points/search") {
+                    json!({ "status": "ok", "result": [] })
+                } else {
+                    json!({
+                        "status": "ok",
+                        "result": { "config": { "params": { "vectors": vectors.clone() } } }
+                    })
+                }
+            }))?;
+        let mut options = QdrantBackendOptions::new(base_url, 2);
+        options.distance = SimilarityMetric::Manhattan;
+        let backend = QdrantHttpBackend::with_options(options).await?;
+        let result = backend.search(&query(Metric::Manhattan, "a")).await;
+        Ok(result.err().map(|error| error.to_string()))
+    }
+
+    #[tokio::test]
+    async fn a_vector_with_the_empty_name_is_the_unnamed_vector() -> Result<(), DripstoneError> {
+        assert_eq!(search_named("").await?, None);
+        for name in ["title", "distance"] {
+            assert_eq!(
+                search_named(name).await?.as_deref(),
+                Some(
+                    "backend misconfiguration: qdrant collection embeddings_a has no unnamed \
+                     vector with a distance"
+                ),
+                "vector named {name}"
+            );
+        }
         Ok(())
     }
 
