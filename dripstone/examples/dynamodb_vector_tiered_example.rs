@@ -148,11 +148,10 @@ async fn search_until_visible(
     query: &SearchQuery,
 ) -> Result<Vec<dripstone::SearchResult>, Box<dyn std::error::Error>> {
     const ATTEMPTS: usize = 8;
-    let mut last = Vec::new();
     for attempt in 0..ATTEMPTS {
-        last = backend.search(query).await?;
-        if !last.is_empty() {
-            return Ok(last);
+        let results = backend.search(query).await?;
+        if !results.is_empty() {
+            return Ok(results);
         }
         if attempt + 1 < ATTEMPTS {
             tokio::time::sleep(std::time::Duration::from_millis(250)).await;
