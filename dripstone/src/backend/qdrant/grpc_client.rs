@@ -72,12 +72,14 @@ fn grpc_distance(metric: SimilarityMetric) -> Result<Distance, DripstoneError> {
     }
 }
 
-/// The distance of a collection's single unnamed vector.
+/// The distance of a collection's unnamed vector. Qdrant treats that vector
+/// as the name `""`, so it can also be in the map of named vectors.
 fn stored_distance(info: Option<CollectionInfo>) -> Option<Distance> {
-    match info?.config?.params?.vectors_config?.config? {
-        vectors_config::Config::Params(params) => Distance::try_from(params.distance).ok(),
-        vectors_config::Config::ParamsMap(_) => None,
-    }
+    let params = match info?.config?.params?.vectors_config?.config? {
+        vectors_config::Config::Params(params) => params,
+        vectors_config::Config::ParamsMap(mut named) => named.map.remove("")?,
+    };
+    Distance::try_from(params.distance).ok()
 }
 
 /// Map a raw Qdrant score to a similarity. Qdrant reports the distance for
@@ -897,9 +899,9 @@ impl Backend for QdrantBackend {
 #[cfg(test)]
 mod distance_tests {
     use super::{
-        CollectionInfo, Distance, HashSet, Mutex, Qdrant, QdrantBackend, QdrantGrpcBackend,
-        QdrantGrpcBackendOptions, VectorParams, VectorsConfig, grpc_distance, similarity_score,
-        stored_distance, vectors_config,
+        CollectionInfo, Distance, HashMap, HashSet, Mutex, Qdrant, QdrantBackend,
+        QdrantGrpcBackend, QdrantGrpcBackendOptions, VectorParams, VectorsConfig, grpc_distance,
+        similarity_score, stored_distance, vectors_config,
     };
     use crate::core::{Metric, SearchQuery};
     use crate::embedding::SimilarityMetric;
@@ -958,10 +960,18 @@ mod distance_tests {
             distance: 2,
             ..Default::default()
         };
-        let info = collection_info(vectors_config::Config::Params(params));
+        let info = collection_info(vectors_config::Config::Params(params.clone()));
         assert_eq!(stored_distance(Some(info)), Some(Distance::Euclid));
-        let named = vectors_config::Config::ParamsMap(VectorParamsMap::default());
-        assert_eq!(stored_distance(Some(collection_info(named))), None);
+        for (name, distance) in [("", Some(Distance::Euclid)), ("title", None)] {
+            let named = vectors_config::Config::ParamsMap(VectorParamsMap {
+                map: HashMap::from([(name.to_string(), params.clone())]),
+            });
+            assert_eq!(
+                stored_distance(Some(collection_info(named))),
+                distance,
+                "vector named {name:?}"
+            );
+        }
         assert_eq!(stored_distance(None), None);
     }
 

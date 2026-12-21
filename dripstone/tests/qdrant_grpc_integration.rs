@@ -4,6 +4,7 @@ mod common;
 
 use dripstone::backend::qdrant::{QdrantBackend, QdrantGrpcBackendOptions};
 use dripstone::core::{Chunk, Metric, SearchQuery};
+use dripstone::embedding::SimilarityMetric;
 use dripstone::traits::Backend;
 use std::sync::Arc;
 
@@ -147,4 +148,78 @@ async fn test_qdrant_grpc_bulk_operations() {
         .delete_namespace("test_grpc_bulk")
         .await
         .expect("flush failed");
+}
+
+/// A collection keeps the distance it was created with, also after its
+/// namespace is deleted, so a backend for another distance is refused.
+#[tokio::test]
+async fn test_qdrant_grpc_rejects_a_stored_distance_that_differs() {
+    const NAMESPACE: &str = "test_grpc_mismatch";
+    const REFUSED: &str = "backend misconfiguration: qdrant collection embeddings_test_grpc_mismatch \
+         uses Euclid distance, but the backend is configured for Manhattan; ";
+    let grpc_url =
+        std::env::var("QDRANT_GRPC_URL").unwrap_or_else(|_| "http://localhost:6334".to_string());
+    let connect = async |distance| {
+        let mut options = QdrantGrpcBackendOptions::new(grpc_url.clone(), 2);
+        options.api_key = common::qdrant_api_key();
+        options.distance = distance;
+        QdrantBackend::with_options(options)
+            .await
+            .expect("failed to create qdrant grpc backend")
+    };
+    let chunk = Chunk::new(
+        "kept",
+        0,
+        "",
+        vec![1.0, 0.0],
+        0,
+        0,
+        1,
+        serde_json::json!({}),
+        Some(NAMESPACE.to_string()),
+    );
+    let query = |metric| {
+        SearchQuery::new(vec![1.0, 0.0])
+            .metric(metric)
+            .limit(5)
+            .namespace(NAMESPACE)
+    };
+
+    let euclidean = connect(SimilarityMetric::Euclidean).await;
+    euclidean
+        .upsert(&[chunk.clone()])
+        .await
+        .expect("upsert failed");
+
+    let manhattan = connect(SimilarityMetric::Manhattan).await;
+    let search = manhattan
+        .search(&query(Metric::Manhattan))
+        .await
+        .expect_err("the search ranks by Euclid");
+    assert!(search.to_string().starts_with(REFUSED), "{search}");
+    let upsert = manhattan
+        .upsert(&[chunk.clone()])
+        .await
+        .expect_err("the upsert goes to a Euclid collection");
+    assert!(upsert.to_string().starts_with(REFUSED), "{upsert}");
+
+    let kept = euclidean
+        .search(&query(Metric::Euclidean))
+        .await
+        .expect("search failed");
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].chunk.id, "kept#0");
+
+    manhattan
+        .delete_namespace(NAMESPACE)
+        .await
+        .expect("flush failed");
+    let after_delete = manhattan
+        .upsert(&[chunk])
+        .await
+        .expect_err("the collection keeps its distance");
+    assert!(
+        after_delete.to_string().starts_with(REFUSED),
+        "{after_delete}"
+    );
 }
