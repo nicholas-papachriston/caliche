@@ -427,3 +427,49 @@ mod score_tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod read_back_tests {
+    use super::{WeaviateBackend, WeaviateBackendOptions};
+    use crate::backend::fake_http;
+    use crate::backend::weaviate::convert::generate_weaviate_uuid;
+    use crate::embedding::DEFAULT_NAMESPACE;
+    use crate::errors::DripstoneError;
+    use crate::traits::Backend;
+    use serde_json::{Value, json};
+    use std::sync::Arc;
+
+    /// The object get names the UUID the batch upsert sent, and a missing
+    /// object is `None`.
+    #[tokio::test]
+    async fn a_read_names_the_id_the_upsert_sent() -> Result<(), DripstoneError> {
+        let (base_url, log) =
+            fake_http::start_logged(Arc::new(|_method: &str, path: &str, _body: &str| {
+                if path.starts_with("/v1/objects/") {
+                    Value::Null
+                } else {
+                    json!({})
+                }
+            }))?;
+        let backend =
+            WeaviateBackend::with_options(WeaviateBackendOptions::new(base_url, 2)).await?;
+        backend.upsert(&[fake_http::item_one()]).await?;
+        let read = backend.get("item-1#0", None).await?;
+        let uuid = generate_weaviate_uuid(DEFAULT_NAMESPACE, "item-1#0").to_string();
+        assert_eq!(
+            fake_http::sent(&log, |path| path == "/v1/batch/objects", "/objects/0/id"),
+            vec![json!(uuid)]
+        );
+        let read_uuids: Vec<String> =
+            fake_http::requests(&log, |path| path.starts_with("/v1/objects/"))
+                .iter()
+                .filter_map(|request| {
+                    let path = request.path.split('?').next()?;
+                    path.rsplit('/').next().map(str::to_string)
+                })
+                .collect();
+        assert_eq!(read_uuids, vec![uuid]);
+        assert_eq!(read.map(|chunk| chunk.id), None);
+        Ok(())
+    }
+}

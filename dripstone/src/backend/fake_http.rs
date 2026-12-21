@@ -10,7 +10,7 @@ use crate::errors::DripstoneError;
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// The function that answers one request: `(method, path, body) -> JSON`.
 pub(crate) type Answer = dyn Fn(&str, &str, &str) -> Value + Send + Sync;
@@ -31,6 +31,80 @@ pub(crate) fn start(answer: Arc<Answer>) -> Result<String, DripstoneError> {
         }
     });
     Ok(base_url)
+}
+
+/// One request the server received; `body` is `null` when it is not JSON.
+#[derive(Clone, Debug)]
+pub(crate) struct Request {
+    pub(crate) path: String,
+    pub(crate) body: Value,
+}
+
+/// The requests a [`start_logged`] server has received, in order.
+pub(crate) type Log = Arc<Mutex<Vec<Request>>>;
+
+/// Start a server like [`start`] that also logs every request.
+///
+/// # Errors
+///
+/// Returns a storage error when the listener cannot bind.
+pub(crate) fn start_logged(answer: Arc<Answer>) -> Result<(String, Log), DripstoneError> {
+    let log: Log = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&log);
+    let base_url = start(Arc::new(move |method: &str, path: &str, body: &str| {
+        if let Ok(mut requests) = sink.lock() {
+            requests.push(Request {
+                path: path.to_string(),
+                body: serde_json::from_str(body).unwrap_or(Value::Null),
+            });
+        }
+        answer(method, path, body)
+    }))?;
+    Ok((base_url, log))
+}
+
+/// The logged requests whose path, without its query string, satisfies `matches`.
+pub(crate) fn requests(log: &Log, matches: impl Fn(&str) -> bool) -> Vec<Request> {
+    log.lock()
+        .map(|requests| {
+            requests
+                .iter()
+                .filter(|request| matches(request.path.split('?').next().unwrap_or("")))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The value at JSON `pointer` in each logged request body whose path
+/// satisfies `matches`, in order; a body without it gives `null`.
+pub(crate) fn sent(log: &Log, matches: impl Fn(&str) -> bool, pointer: &str) -> Vec<Value> {
+    requests(log, matches)
+        .iter()
+        .map(|request| {
+            request
+                .body
+                .pointer(pointer)
+                .cloned()
+                .unwrap_or(Value::Null)
+        })
+        .collect()
+}
+
+/// The chunk the read-back tests store: `Chunk::new("item-1", 0, ..)` with a
+/// two-dimensional vector and no namespace, so its id is `item-1#0`.
+pub(crate) fn item_one() -> crate::core::Chunk {
+    crate::core::Chunk::new(
+        "item-1",
+        0,
+        "",
+        vec![1.0_f32, 0.0],
+        0,
+        0,
+        1,
+        serde_json::json!({}),
+        None,
+    )
 }
 
 fn serve(answer: &Answer, stream: TcpStream) -> std::io::Result<()> {

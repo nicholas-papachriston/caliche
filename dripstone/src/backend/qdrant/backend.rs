@@ -475,44 +475,35 @@ mod score_tests {
 
 #[cfg(test)]
 mod collection_distance_tests {
-    use super::QdrantHttpBackend;
+    use super::{QdrantBackendOptions, QdrantHttpBackend};
     use crate::backend::fake_http;
-    use crate::backend::qdrant::QdrantBackendOptions;
-    use crate::core::Chunk;
     use crate::embedding::SimilarityMetric;
     use crate::errors::DripstoneError;
     use crate::traits::Backend;
     use serde_json::{Value, json};
-    use std::sync::{Arc, Mutex, PoisonError};
+    use std::sync::Arc;
 
     /// Upsert into a fake Qdrant that has no collection yet, and return the
-    /// body of each request that created one.
-    async fn created_collections(distance: SimilarityMetric) -> Result<Vec<Value>, DripstoneError> {
-        let created = Arc::new(Mutex::new(Vec::new()));
-        let log = Arc::clone(&created);
-        let base_url = fake_http::start(Arc::new(move |method: &str, path: &str, body: &str| {
-            let is_collection = path.starts_with("/collections/") && !path.contains("/points");
-            if is_collection && method == "GET" {
-                return Value::Null;
-            }
-            if is_collection && method == "PUT" {
-                log.lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .push(serde_json::from_str(body).unwrap_or(Value::Null));
-                return json!({ "status": "ok", "result": true });
-            }
-            json!({ "status": "ok", "result": { "status": "completed" } })
-        }))?;
+    /// `vectors` config of each request to the collection: `null` for the
+    /// lookup, then the created config.
+    async fn collection_requests(distance: SimilarityMetric) -> Result<Vec<Value>, DripstoneError> {
+        let (base_url, log) =
+            fake_http::start_logged(Arc::new(|method: &str, path: &str, _body: &str| {
+                if method == "GET" && path.starts_with("/collections/") {
+                    Value::Null
+                } else {
+                    json!({ "status": "ok", "result": { "status": "completed" } })
+                }
+            }))?;
         let mut options = QdrantBackendOptions::new(base_url, 2);
         options.distance = distance;
         let backend = QdrantHttpBackend::with_options(options).await?;
-        let chunk = Chunk::new("item-1", 0, "", vec![1.0, 0.0], 0, 0, 1, json!({}), None);
-        backend.upsert(&[chunk]).await?;
-        let bodies = created
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        Ok(bodies)
+        backend.upsert(&[fake_http::item_one()]).await?;
+        Ok(fake_http::sent(
+            &log,
+            |path| path == "/collections/embeddings_default",
+            "/vectors",
+        ))
     }
 
     #[tokio::test]
@@ -524,8 +515,8 @@ mod collection_distance_tests {
             (SimilarityMetric::Manhattan, "Manhattan"),
         ] {
             assert_eq!(
-                created_collections(metric).await?,
-                [json!({ "vectors": { "size": 2, "distance": distance } })],
+                collection_requests(metric).await?,
+                [Value::Null, json!({ "size": 2, "distance": distance })],
                 "{metric:?}"
             );
         }
@@ -544,5 +535,50 @@ mod collection_distance_tests {
             error.as_deref(),
             Some("backend misconfiguration: qdrant does not support Chebyshev distance")
         );
+    }
+}
+
+#[cfg(test)]
+mod read_back_tests {
+    use super::{QdrantBackendOptions, QdrantHttpBackend};
+    use crate::backend::fake_http;
+    use crate::backend::qdrant::helpers::ORIGINAL_ID_KEY;
+    use crate::errors::DripstoneError;
+    use crate::traits::Backend;
+    use serde_json::json;
+    use std::sync::Arc;
+
+    /// The scroll names the original id the upsert stored, and an empty
+    /// scroll is `None`.
+    #[tokio::test]
+    async fn a_read_names_the_id_the_upsert_sent() -> Result<(), DripstoneError> {
+        let (base_url, log) =
+            fake_http::start_logged(Arc::new(|_method: &str, path: &str, _body: &str| {
+                if path.ends_with("/points/scroll") {
+                    json!({ "status": "ok", "result": { "points": [] } })
+                } else {
+                    json!({ "status": "ok", "result": { "status": "completed" } })
+                }
+            }))?;
+        let backend =
+            QdrantHttpBackend::with_options(QdrantBackendOptions::new(base_url, 2)).await?;
+        backend.upsert(&[fake_http::item_one()]).await?;
+        let read = backend.get("item-1#0", None).await?;
+        let upserted = fake_http::sent(
+            &log,
+            |path| path.ends_with("/points"),
+            &format!("/points/0/payload/{ORIGINAL_ID_KEY}"),
+        );
+        assert_eq!(upserted, vec![json!("item-1#0")]);
+        assert_eq!(
+            fake_http::sent(
+                &log,
+                |path| path.ends_with("/points/scroll"),
+                "/filter/must/0/match/value"
+            ),
+            upserted
+        );
+        assert_eq!(read.map(|chunk| chunk.id), None);
+        Ok(())
     }
 }
