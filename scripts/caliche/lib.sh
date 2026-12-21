@@ -52,6 +52,12 @@ CALICHE_PRESET_BUILDS=(
   "dripstone dynamodb-backend"
 )
 
+# The dripstone service backends whose unit tests need no running service:
+# they test pure code or talk to a fake server on 127.0.0.1. The clippy and
+# test stages both use this list, so the tests that are linted are the tests
+# that run.
+DRIPSTONE_SERVICE_TEST_FEATURES="postgres-backend,redis-backend,qdrant-backend,qdrant-grpc-backend,pinecone-backend,chroma-backend,weaviate-backend,milvus-backend,dynamodb-backend"
+
 # binaryen 116 and older parse `table.fill` as "invalid code after misc
 # prefix: 17" and ignore feature flags. 117+ accepts it when bulk-memory
 # and reference-types are enabled. These flags are the wasm32-unknown-unknown

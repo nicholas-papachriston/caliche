@@ -432,12 +432,14 @@ mod score_tests {
 mod read_back_tests {
     use super::{WeaviateBackend, WeaviateBackendOptions};
     use crate::backend::fake_http;
-    use crate::backend::weaviate::convert::generate_weaviate_uuid;
-    use crate::embedding::DEFAULT_NAMESPACE;
     use crate::errors::DripstoneError;
     use crate::traits::Backend;
     use serde_json::{Value, json};
     use std::sync::Arc;
+
+    /// The version 5 UUID of `default:item-1#0` in the DNS namespace. Stored
+    /// objects are found by it, so it must not change.
+    const ITEM_ONE_UUID: &str = "ea6b0e4a-2c03-5695-ac3d-11e23d8153e8";
 
     /// The object get names the UUID the batch upsert sent, and a missing
     /// object is `None`.
@@ -455,10 +457,9 @@ mod read_back_tests {
             WeaviateBackend::with_options(WeaviateBackendOptions::new(base_url, 2)).await?;
         backend.upsert(&[fake_http::item_one()]).await?;
         let read = backend.get("item-1#0", None).await?;
-        let uuid = generate_weaviate_uuid(DEFAULT_NAMESPACE, "item-1#0").to_string();
         assert_eq!(
             fake_http::sent(&log, |path| path == "/v1/batch/objects", "/objects/0/id"),
-            vec![json!(uuid)]
+            vec![json!(ITEM_ONE_UUID)]
         );
         let read_uuids: Vec<String> =
             fake_http::requests(&log, |path| path.starts_with("/v1/objects/"))
@@ -468,7 +469,7 @@ mod read_back_tests {
                     path.rsplit('/').next().map(str::to_string)
                 })
                 .collect();
-        assert_eq!(read_uuids, vec![uuid]);
+        assert_eq!(read_uuids, vec![ITEM_ONE_UUID]);
         assert_eq!(read.map(|chunk| chunk.id), None);
         Ok(())
     }

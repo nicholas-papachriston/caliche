@@ -312,6 +312,7 @@ The stages are `lint`, `check`, `test`, and `build`.
 - the server tests with `app,tools-rag,document-loaders,chains,retrieval-chains,reasoning-patterns`
 - the sandbox tests with `all,landlock-net`
 - the Dripstone `--lib --tests` pass and a separate `--doc` pass, with `memory-backend,mmap-backend,sqlite-backend,s3-backend,coldforge-backend,corpus,ast,simd,search-advanced,rust-stemmers,hnsw`
+- the Dripstone `--lib` unit tests with the service backends in `DRIPSTONE_SERVICE_TEST_FEATURES` (`scripts/caliche/lib.sh`). They use a fake local server, so they need no running service. `./caliche rust clippy` lints the same tests
 - the embedded UI smoke test, which checks that `GET /` returns HTML
 
 These test runs are optional, because they need a service, a GPU, a model download, or another operating system:

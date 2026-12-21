@@ -47,10 +47,8 @@ async fn chroma_backend_smoke() -> Result<(), DripstoneError> {
         }
     };
 
-    if let Err(error) = backend.delete_namespace(namespace.as_str()).await {
-        errorln!("skipping chroma backend smoke test during flush: {error}");
-        return Ok(());
-    }
+    // The constructor probed the server, so any error from here fails the test.
+    backend.delete_namespace(namespace.as_str()).await?;
 
     let mut chunks = Vec::new();
     for index in 0..6 {
@@ -69,12 +67,8 @@ async fn chroma_backend_smoke() -> Result<(), DripstoneError> {
         chunks.push(chunk);
     }
 
-    if let Err(error) = backend.upsert(&chunks).await {
-        errorln!("skipping chroma backend smoke test during upsert: {error}");
-        return Ok(());
-    }
+    backend.upsert(&chunks).await?;
 
-    // Past the upsert the server is up, so any error fails the test.
     let stored = backend
         .get("item-1#0", Some(namespace.as_str()))
         .await?
