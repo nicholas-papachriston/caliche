@@ -31,12 +31,25 @@ DRIPSTONE_DIR="${ROOT}/dripstone"
 # check-features` checks each one. A build with no features and a marker
 # feature on its own (`local-inference-base`) are not supported. Of the local
 # inference backends only Candle is here: `ort` downloads a native library at
-# build time, and llama.cpp is a large native build.
+# build time, and llama.cpp is a large native build. Each dripstone service
+# backend is built on its own, because code shared by several backends can
+# carry a cfg that misses one of them.
 CALICHE_PRESET_BUILDS=(
   "caliche agent"
   "caliche bindings-minimal"
   "caliche bindings-agent"
   "caliche_cli local-inference-candle"
+  "dripstone postgres-backend"
+  "dripstone redis-backend"
+  "dripstone qdrant-backend"
+  "dripstone qdrant-grpc-backend"
+  "dripstone pinecone-backend"
+  "dripstone chroma-backend"
+  "dripstone weaviate-backend"
+  "dripstone milvus-backend"
+  "dripstone s3-backend"
+  "dripstone coldforge-backend"
+  "dripstone dynamodb-backend"
 )
 
 # binaryen 116 and older parse `table.fill` as "invalid code after misc

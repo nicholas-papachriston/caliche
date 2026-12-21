@@ -1,15 +1,23 @@
 #![cfg(any(feature = "qdrant-backend", feature = "qdrant-grpc-backend"))]
 
+// The gRPC client uses only the prefix and payload keys; the rest serves the
+// HTTP backend.
+#[cfg(feature = "qdrant-backend")]
 use serde_json::{Value, json};
+#[cfg(feature = "qdrant-backend")]
 use time::OffsetDateTime;
 
 #[cfg(feature = "qdrant-backend")]
 use crate::backend::http::HttpClient;
+#[cfg(feature = "qdrant-backend")]
 use crate::embedding::{EmbeddingRecord, SimilarityMetric};
+#[cfg(feature = "qdrant-backend")]
 use crate::errors::DripstoneError;
+#[cfg(feature = "qdrant-backend")]
 use crate::utils::numeric::checked_f64_to_f32;
 
 pub const DEFAULT_COLLECTION_PREFIX: &str = "embeddings_";
+#[cfg(feature = "qdrant-backend")]
 pub const SCROLL_PAGE_SIZE: usize = 64;
 pub const ORIGINAL_ID_KEY: &str = "__dripstone_original_id";
 pub const ORIGINAL_NORM_KEY: &str = "__dripstone_vector_norm";
@@ -21,6 +29,7 @@ pub fn normalize_prefix(prefix: Option<String>) -> String {
     }
 }
 
+#[cfg(feature = "qdrant-backend")]
 pub const fn qdrant_distance(metric: SimilarityMetric) -> &'static str {
     match metric {
         SimilarityMetric::Cosine => "Cosine",
@@ -32,6 +41,7 @@ pub const fn qdrant_distance(metric: SimilarityMetric) -> &'static str {
     }
 }
 
+#[cfg(feature = "qdrant-backend")]
 pub fn parse_vector(value: &Value) -> Result<Vec<f32>, DripstoneError> {
     if let Some(array) = value.as_array() {
         let mut output = Vec::with_capacity(array.len());
@@ -57,6 +67,7 @@ pub fn parse_vector(value: &Value) -> Result<Vec<f32>, DripstoneError> {
     ))
 }
 
+#[cfg(feature = "qdrant-backend")]
 pub fn parse_timestamp_field(value: Option<&Value>) -> Result<OffsetDateTime, DripstoneError> {
     match value {
         Some(Value::String(string)) => EmbeddingRecord::parse_timestamp(string.as_str()),
