@@ -156,13 +156,31 @@ impl QdrantEmbeddingBackend {
         Ok(())
     }
 
-    /// Whether the namespace's collection exists.
+    /// Whether the namespace's collection exists. Only a collection that
+    /// passes stays marked as checked, so a search after a failed check reads
+    /// the collection again.
     ///
     /// # Errors
     ///
     /// Returns a configuration error when its distance is not the configured one.
     async fn check_collection(&self, namespace: &str) -> Result<bool, DripstoneError> {
         let collection = self.collection_name(namespace);
+        let result = self.read_stored_distance(&collection).await;
+        let mut checked = self
+            .checked_collections
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if matches!(result, Ok(true)) {
+            checked.insert(collection);
+        } else {
+            checked.remove(&collection);
+        }
+        drop(checked);
+        result
+    }
+
+    /// Read a collection and check its distance; `false` when it is missing.
+    async fn read_stored_distance(&self, collection: &str) -> Result<bool, DripstoneError> {
         let path = format!("/collections/{collection}");
         let response = match self.http.get(path.as_str()).await {
             Ok(response) if response.status() == reqwest::StatusCode::NOT_FOUND => {
@@ -173,14 +191,16 @@ impl QdrantEmbeddingBackend {
             Err(error) => return Err(error),
         };
         let body = self.expect_ok(response).await?;
+        // Qdrant treats the unnamed vector as the name `""`, so a collection
+        // can hold it on its own or under that name in the map of vectors.
         let stored = body
-            .pointer("/result/config/params/vectors/distance")
-            .and_then(Value::as_str);
-        check_stored_distance(&collection, stored, self.distance)?;
-        self.checked_collections
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(collection);
+            .pointer("/result/config/params/vectors")
+            .and_then(|vectors| {
+                ["/distance", "//distance"]
+                    .into_iter()
+                    .find_map(|pointer| vectors.pointer(pointer)?.as_str())
+            });
+        check_stored_distance(collection, stored, self.distance)?;
         Ok(true)
     }
 

@@ -32,7 +32,9 @@ pub fn chebyshev_unsupported() -> DripstoneError {
 }
 
 /// Reject a collection whose stored distance is not the configured one,
-/// because Qdrant ranks by the stored distance.
+/// because Qdrant ranks by the stored distance. The advice names the Qdrant
+/// collection, because `delete_namespace` on the gRPC backend deletes the
+/// points and keeps the collection with its distance.
 pub fn check_stored_distance(
     collection: &str,
     stored: Option<&str>,
@@ -41,7 +43,7 @@ pub fn check_stored_distance(
     let expected = qdrant_distance(configured)?;
     let Some(stored) = stored else {
         return Err(DripstoneError::configuration(format!(
-            "qdrant collection {collection} has no single unnamed vector with a distance"
+            "qdrant collection {collection} has no unnamed vector with a distance"
         )));
     };
     if stored == expected {
@@ -54,8 +56,10 @@ pub fn check_stored_distance(
     };
     Err(DripstoneError::configuration(format!(
         "qdrant collection {collection} uses {stored} distance, but the backend is configured \
-         for {expected}; set the backend distance and query metric to {metric} to keep the \
-         collection, or delete and re-ingest it"
+         for {expected}; to keep the data, set the backend distance and query metric to \
+         {metric}; to change the distance, delete the collection itself in Qdrant and re-ingest \
+         from the source, because deleting only its points or its namespace can leave the \
+         distance in place"
     )))
 }
 
