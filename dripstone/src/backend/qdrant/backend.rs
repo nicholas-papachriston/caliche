@@ -472,3 +472,77 @@ mod score_tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod collection_distance_tests {
+    use super::QdrantHttpBackend;
+    use crate::backend::fake_http;
+    use crate::backend::qdrant::QdrantBackendOptions;
+    use crate::core::Chunk;
+    use crate::embedding::SimilarityMetric;
+    use crate::errors::DripstoneError;
+    use crate::traits::Backend;
+    use serde_json::{Value, json};
+    use std::sync::{Arc, Mutex, PoisonError};
+
+    /// Upsert into a fake Qdrant that has no collection yet, and return the
+    /// body of each request that created one.
+    async fn created_collections(distance: SimilarityMetric) -> Result<Vec<Value>, DripstoneError> {
+        let created = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&created);
+        let base_url = fake_http::start(Arc::new(move |method: &str, path: &str, body: &str| {
+            let is_collection = path.starts_with("/collections/") && !path.contains("/points");
+            if is_collection && method == "GET" {
+                return Value::Null;
+            }
+            if is_collection && method == "PUT" {
+                log.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(serde_json::from_str(body).unwrap_or(Value::Null));
+                return json!({ "status": "ok", "result": true });
+            }
+            json!({ "status": "ok", "result": { "status": "completed" } })
+        }))?;
+        let mut options = QdrantBackendOptions::new(base_url, 2);
+        options.distance = distance;
+        let backend = QdrantHttpBackend::with_options(options).await?;
+        let chunk = Chunk::new("item-1", 0, "", vec![1.0, 0.0], 0, 0, 1, json!({}), None);
+        backend.upsert(&[chunk]).await?;
+        let bodies = created
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        Ok(bodies)
+    }
+
+    #[tokio::test]
+    async fn a_collection_is_created_with_the_configured_distance() -> Result<(), DripstoneError> {
+        for (metric, distance) in [
+            (SimilarityMetric::Cosine, "Cosine"),
+            (SimilarityMetric::Dot, "Dot"),
+            (SimilarityMetric::Euclidean, "Euclid"),
+            (SimilarityMetric::Manhattan, "Manhattan"),
+        ] {
+            assert_eq!(
+                created_collections(metric).await?,
+                [json!({ "vectors": { "size": 2, "distance": distance } })],
+                "{metric:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn chebyshev_is_rejected_before_connecting() {
+        let mut options = QdrantBackendOptions::new("http://127.0.0.1:1", 2);
+        options.distance = SimilarityMetric::Chebyshev;
+        let error = QdrantHttpBackend::with_options(options)
+            .await
+            .err()
+            .map(|error| error.to_string());
+        assert_eq!(
+            error.as_deref(),
+            Some("backend misconfiguration: qdrant does not support Chebyshev distance")
+        );
+    }
+}

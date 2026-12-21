@@ -1,7 +1,7 @@
 #![cfg(any(feature = "qdrant-backend", feature = "qdrant-grpc-backend"))]
 
-// The gRPC client uses only the prefix and payload keys; the rest serves the
-// HTTP backend.
+// The gRPC client uses only the prefix, the payload keys and the Chebyshev
+// error; the rest serves the HTTP backend.
 #[cfg(feature = "qdrant-backend")]
 use serde_json::{Value, json};
 #[cfg(feature = "qdrant-backend")]
@@ -11,7 +11,6 @@ use time::OffsetDateTime;
 use crate::backend::http::HttpClient;
 #[cfg(feature = "qdrant-backend")]
 use crate::embedding::{EmbeddingRecord, SimilarityMetric};
-#[cfg(feature = "qdrant-backend")]
 use crate::errors::DripstoneError;
 #[cfg(feature = "qdrant-backend")]
 use crate::utils::numeric::checked_f64_to_f32;
@@ -22,6 +21,11 @@ pub const SCROLL_PAGE_SIZE: usize = 64;
 pub const ORIGINAL_ID_KEY: &str = "__dripstone_original_id";
 pub const ORIGINAL_NORM_KEY: &str = "__dripstone_vector_norm";
 
+/// Qdrant has no Chebyshev distance, and any other distance would rank wrongly.
+pub fn chebyshev_unsupported() -> DripstoneError {
+    DripstoneError::configuration("qdrant does not support Chebyshev distance")
+}
+
 pub fn normalize_prefix(prefix: Option<String>) -> String {
     match prefix {
         Some(value) if !value.is_empty() => value,
@@ -30,14 +34,13 @@ pub fn normalize_prefix(prefix: Option<String>) -> String {
 }
 
 #[cfg(feature = "qdrant-backend")]
-pub const fn qdrant_distance(metric: SimilarityMetric) -> &'static str {
+pub fn qdrant_distance(metric: SimilarityMetric) -> Result<&'static str, DripstoneError> {
     match metric {
-        SimilarityMetric::Cosine => "Cosine",
-        SimilarityMetric::Dot => "Dot",
-        // Qdrant doesn't support Manhattan/Chebyshev natively, use Euclidean as fallback.
-        SimilarityMetric::Euclidean | SimilarityMetric::Manhattan | SimilarityMetric::Chebyshev => {
-            "Euclid"
-        }
+        SimilarityMetric::Cosine => Ok("Cosine"),
+        SimilarityMetric::Dot => Ok("Dot"),
+        SimilarityMetric::Euclidean => Ok("Euclid"),
+        SimilarityMetric::Manhattan => Ok("Manhattan"),
+        SimilarityMetric::Chebyshev => Err(chebyshev_unsupported()),
     }
 }
 

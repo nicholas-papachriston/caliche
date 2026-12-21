@@ -12,7 +12,7 @@ use crate::backend::chunk_envelope::{self, doc_id_from_envelope};
 use crate::embedding::{DEFAULT_NAMESPACE, EmbeddingRecord, SimilarityMetric, SimilarityResult};
 use crate::errors::DripstoneError;
 
-use super::helpers::{ORIGINAL_ID_KEY, ORIGINAL_NORM_KEY, normalize_prefix};
+use super::helpers::{ORIGINAL_ID_KEY, ORIGINAL_NORM_KEY, chebyshev_unsupported, normalize_prefix};
 
 const DEFAULT_BATCH_SIZE: usize = 500;
 
@@ -56,6 +56,16 @@ impl QdrantGrpcBackendOptions {
     }
 }
 
+fn grpc_distance(metric: SimilarityMetric) -> Result<Distance, DripstoneError> {
+    match metric {
+        SimilarityMetric::Cosine => Ok(Distance::Cosine),
+        SimilarityMetric::Dot => Ok(Distance::Dot),
+        SimilarityMetric::Euclidean => Ok(Distance::Euclid),
+        SimilarityMetric::Manhattan => Ok(Distance::Manhattan),
+        SimilarityMetric::Chebyshev => Err(chebyshev_unsupported()),
+    }
+}
+
 impl QdrantGrpcBackend {
     ///
     /// # Errors
@@ -67,6 +77,8 @@ impl QdrantGrpcBackend {
                 "vector dimension must be greater than zero".to_string(),
             ));
         }
+
+        grpc_distance(options.distance)?;
 
         let mut client_builder = Qdrant::from_url(&options.grpc_url);
         if let Some(ref api_key) = options.api_key {
@@ -115,14 +127,7 @@ impl QdrantGrpcBackend {
             })?;
 
         if !exists {
-            let distance = match self.distance {
-                SimilarityMetric::Cosine => Distance::Cosine,
-                SimilarityMetric::Dot => Distance::Dot,
-                // Qdrant doesn't support Manhattan/Chebyshev natively, use Euclidean as fallback.
-                SimilarityMetric::Euclidean
-                | SimilarityMetric::Manhattan
-                | SimilarityMetric::Chebyshev => Distance::Euclid,
-            };
+            let distance = grpc_distance(self.distance)?;
 
             let vector_params = VectorParams {
                 size: self.vector_dimension as u64,
@@ -838,5 +843,37 @@ impl Backend for QdrantBackend {
         }
 
         Ok(chunks)
+    }
+}
+
+#[cfg(test)]
+mod distance_tests {
+    use super::{Distance, QdrantGrpcBackend, QdrantGrpcBackendOptions, grpc_distance};
+    use crate::embedding::SimilarityMetric;
+
+    #[test]
+    fn each_metric_maps_to_its_own_qdrant_distance() {
+        for (metric, distance) in [
+            (SimilarityMetric::Cosine, Distance::Cosine),
+            (SimilarityMetric::Dot, Distance::Dot),
+            (SimilarityMetric::Euclidean, Distance::Euclid),
+            (SimilarityMetric::Manhattan, Distance::Manhattan),
+        ] {
+            assert_eq!(grpc_distance(metric).ok(), Some(distance), "{metric:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn chebyshev_is_rejected_before_connecting() {
+        let mut options = QdrantGrpcBackendOptions::new("http://127.0.0.1:1", 2);
+        options.distance = SimilarityMetric::Chebyshev;
+        let error = QdrantGrpcBackend::new(options)
+            .await
+            .err()
+            .map(|error| error.to_string());
+        assert_eq!(
+            error.as_deref(),
+            Some("backend misconfiguration: qdrant does not support Chebyshev distance")
+        );
     }
 }
