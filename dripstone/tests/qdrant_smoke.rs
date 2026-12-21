@@ -43,10 +43,8 @@ async fn qdrant_backend_smoke() -> Result<(), DripstoneError> {
         }
     };
 
-    if let Err(error) = backend.delete_namespace(&namespace).await {
-        errorln!("skipping qdrant backend smoke test during flush: {error}");
-        return Ok(());
-    }
+    // The constructor probed the server, so any error from here fails the test.
+    backend.delete_namespace(&namespace).await?;
 
     let mut chunks = Vec::new();
     for index in 0..8 {
@@ -67,13 +65,9 @@ async fn qdrant_backend_smoke() -> Result<(), DripstoneError> {
         );
         chunks.push(chunk);
     }
-    if let Err(error) = backend.upsert(&chunks).await {
-        errorln!("skipping qdrant backend smoke test during upsert: {error}");
-        return Ok(());
-    }
+    backend.upsert(&chunks).await?;
 
     // `Chunk::new` names a chunk `{doc_id}#{chunk_index}`, so item-3's id is `item-3#0`.
-    // Past the upsert the server is up, so any error fails the test.
     let stored = backend
         .get("item-3#0", Some(&namespace))
         .await?
