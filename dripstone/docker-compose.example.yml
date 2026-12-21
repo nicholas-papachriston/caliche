@@ -25,7 +25,7 @@ name: dripstone
 
 services:
   redis:
-    image: redis:7.4-alpine
+    image: redis:8.2.13-alpine
     command: ["redis-server", "--requirepass", "dripstone_dev_redis"]
     ports:
       - "127.0.0.1:6379:6379"
