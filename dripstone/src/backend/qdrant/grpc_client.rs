@@ -1,18 +1,22 @@
 use async_trait::async_trait;
 use qdrant_client::Qdrant;
 use qdrant_client::qdrant::{
-    CreateCollectionBuilder, DeletePointsBuilder, Distance, GetPointsBuilder, PointStruct,
-    ScrollPointsBuilder, SearchPointsBuilder, UpsertPointsBuilder, VectorParams, VectorsConfig,
-    vectors_output::VectorsOptions as OutputVectorsOptions,
+    CollectionInfo, CreateCollectionBuilder, DeletePointsBuilder, Distance, GetPointsBuilder,
+    PointStruct, ScrollPointsBuilder, SearchPointsBuilder, UpsertPointsBuilder, VectorParams,
+    VectorsConfig, vectors_config, vectors_output::VectorsOptions as OutputVectorsOptions,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, PoisonError};
 use uuid::{NoContext, Timestamp, Uuid};
 
 use crate::backend::chunk_envelope::{self, doc_id_from_envelope};
 use crate::embedding::{DEFAULT_NAMESPACE, EmbeddingRecord, SimilarityMetric, SimilarityResult};
 use crate::errors::DripstoneError;
 
-use super::helpers::{ORIGINAL_ID_KEY, ORIGINAL_NORM_KEY, chebyshev_unsupported, normalize_prefix};
+use super::helpers::{
+    ORIGINAL_ID_KEY, ORIGINAL_NORM_KEY, chebyshev_unsupported, check_query_metric,
+    check_stored_distance, normalize_prefix,
+};
 
 const DEFAULT_BATCH_SIZE: usize = 500;
 
@@ -29,6 +33,8 @@ pub struct QdrantGrpcBackend {
     collection_prefix: String,
     vector_dimension: usize,
     distance: SimilarityMetric,
+    /// Collections whose stored distance is known to match `distance`.
+    checked_collections: Mutex<HashSet<String>>,
     #[expect(dead_code, reason = "stored from the config but not read yet")]
     batch_size: usize,
 }
@@ -66,6 +72,24 @@ fn grpc_distance(metric: SimilarityMetric) -> Result<Distance, DripstoneError> {
     }
 }
 
+/// The distance of a collection's single unnamed vector.
+fn stored_distance(info: Option<CollectionInfo>) -> Option<Distance> {
+    match info?.config?.params?.vectors_config?.config? {
+        vectors_config::Config::Params(params) => Distance::try_from(params.distance).ok(),
+        vectors_config::Config::ParamsMap(_) => None,
+    }
+}
+
+/// Map a raw Qdrant score to a similarity. Qdrant reports the distance for
+/// `Euclid` and `Manhattan`, and the similarity for `Cosine` and `Dot`.
+fn similarity_score(metric: SimilarityMetric, raw: f32) -> f32 {
+    if metric.prefers_lower_scores() {
+        1.0 / (1.0 + raw)
+    } else {
+        raw
+    }
+}
+
 impl QdrantGrpcBackend {
     ///
     /// # Errors
@@ -97,6 +121,7 @@ impl QdrantGrpcBackend {
             collection_prefix: prefix,
             vector_dimension: options.vector_dimension,
             distance: options.distance,
+            checked_collections: Mutex::new(HashSet::new()),
             batch_size,
         };
 
@@ -135,9 +160,7 @@ impl QdrantGrpcBackend {
                 ..Default::default()
             };
             let vectors_config = VectorsConfig {
-                config: Some(qdrant_client::qdrant::vectors_config::Config::Params(
-                    vector_params,
-                )),
+                config: Some(vectors_config::Config::Params(vector_params)),
             };
 
             self.client
@@ -150,6 +173,38 @@ impl QdrantGrpcBackend {
                 })?;
         }
 
+        Ok(())
+    }
+
+    /// Create the namespace's collection if it is missing, and check the
+    /// distance of the one that is there. A collection that passed is not
+    /// read again.
+    async fn ensure_matching_collection(&self, namespace: &str) -> Result<(), DripstoneError> {
+        self.ensure_collection(namespace).await?;
+        let collection = self.collection_name(namespace);
+        let checked = self
+            .checked_collections
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&collection);
+        if checked {
+            return Ok(());
+        }
+        let info = self
+            .client
+            .collection_info(&collection)
+            .await
+            .map_err(|e| DripstoneError::storage_with_source("failed to read collection", e))?;
+        let stored = stored_distance(info.result);
+        check_stored_distance(
+            &collection,
+            stored.as_ref().map(Distance::as_str_name),
+            self.distance,
+        )?;
+        self.checked_collections
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(collection);
         Ok(())
     }
 
@@ -363,7 +418,7 @@ impl QdrantGrpcBackend {
         record: EmbeddingRecord,
     ) -> Result<(), DripstoneError> {
         let namespace = record.namespace.as_deref().unwrap_or(DEFAULT_NAMESPACE);
-        self.ensure_collection(namespace).await?;
+        self.ensure_matching_collection(namespace).await?;
 
         let collection = self.collection_name(namespace);
         let point = Self::record_to_point(&record)?;
@@ -441,8 +496,9 @@ impl QdrantGrpcBackend {
         metric: SimilarityMetric,
         namespace: Option<&str>,
     ) -> Result<Vec<SimilarityResult>, DripstoneError> {
+        check_query_metric(metric, self.distance)?;
         let namespace = namespace.unwrap_or(DEFAULT_NAMESPACE);
-        self.ensure_collection(namespace).await?;
+        self.ensure_matching_collection(namespace).await?;
 
         let collection = self.collection_name(namespace);
 
@@ -459,15 +515,7 @@ impl QdrantGrpcBackend {
         let mut results = Vec::new();
         for scored_point in search_result.result {
             let record = Self::scored_point_to_record(scored_point.clone())?;
-            // Convert Qdrant score to similarity score
-            // Qdrant returns distance for Euclidean, similarity for Cosine/Dot
-            let score = if metric.prefers_lower_scores() {
-                // For distance metrics, convert to similarity (lower distance = higher similarity)
-                1.0 / (1.0 + scored_point.score)
-            } else {
-                // For similarity metrics, use score directly
-                scored_point.score
-            };
+            let score = similarity_score(metric, scored_point.score);
 
             results.push(SimilarityResult::new(std::sync::Arc::new(record), score));
         }
@@ -848,8 +896,15 @@ impl Backend for QdrantBackend {
 
 #[cfg(test)]
 mod distance_tests {
-    use super::{Distance, QdrantGrpcBackend, QdrantGrpcBackendOptions, grpc_distance};
+    use super::{
+        CollectionInfo, Distance, HashSet, Mutex, Qdrant, QdrantBackend, QdrantGrpcBackend,
+        QdrantGrpcBackendOptions, VectorParams, VectorsConfig, grpc_distance, similarity_score,
+        stored_distance, vectors_config,
+    };
+    use crate::core::{Metric, SearchQuery};
     use crate::embedding::SimilarityMetric;
+    use crate::traits::Backend;
+    use qdrant_client::qdrant::{CollectionConfig, CollectionParams, VectorParamsMap};
 
     #[test]
     fn each_metric_maps_to_its_own_qdrant_distance() {
@@ -873,7 +928,90 @@ mod distance_tests {
             .map(|error| error.to_string());
         assert_eq!(
             error.as_deref(),
-            Some("backend misconfiguration: qdrant does not support Chebyshev distance")
+            Some(
+                "backend misconfiguration: qdrant does not support Chebyshev distance; a \
+                 collection that an earlier version created for it uses Euclid, so set the \
+                 backend distance and query metric to Euclidean to keep it"
+            )
         );
+    }
+
+    fn collection_info(config: vectors_config::Config) -> CollectionInfo {
+        CollectionInfo {
+            config: Some(CollectionConfig {
+                params: Some(CollectionParams {
+                    vectors_config: Some(VectorsConfig {
+                        config: Some(config),
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_stored_distance_is_read_from_the_collection_info() {
+        let params = VectorParams {
+            size: 2,
+            distance: 2,
+            ..Default::default()
+        };
+        let info = collection_info(vectors_config::Config::Params(params));
+        assert_eq!(stored_distance(Some(info)), Some(Distance::Euclid));
+        let named = vectors_config::Config::ParamsMap(VectorParamsMap::default());
+        assert_eq!(stored_distance(Some(collection_info(named))), None);
+        assert_eq!(stored_distance(None), None);
+    }
+
+    #[test]
+    fn distances_score_one_over_one_plus_d_and_similarities_score_raw() {
+        for (metric, score) in [
+            (SimilarityMetric::Manhattan, 0.25_f32),
+            (SimilarityMetric::Euclidean, 0.25),
+            (SimilarityMetric::Cosine, 3.0),
+            (SimilarityMetric::Dot, 3.0),
+        ] {
+            let actual = similarity_score(metric, 3.0);
+            assert!(
+                (actual - score).abs() < f32::EPSILON,
+                "{metric:?}: {actual}"
+            );
+        }
+    }
+
+    /// The backend is built without its health check, and nothing listens on
+    /// the port, so only a check made before any request gives this error.
+    #[tokio::test]
+    async fn a_query_metric_that_differs_is_rejected() -> Result<(), String> {
+        let client = Qdrant::from_url("http://127.0.0.1:1")
+            .skip_compatibility_check()
+            .build()
+            .map_err(|error| error.to_string())?;
+        let backend = QdrantBackend {
+            inner: QdrantGrpcBackend {
+                client,
+                collection_prefix: "embeddings_".to_string(),
+                vector_dimension: 2,
+                distance: SimilarityMetric::Manhattan,
+                checked_collections: Mutex::new(HashSet::new()),
+                batch_size: 1,
+            },
+        };
+        let query = SearchQuery::new(vec![1.0, 0.0]).metric(Metric::Euclidean);
+        let error = backend
+            .search(&query)
+            .await
+            .err()
+            .map(|error| error.to_string());
+        assert_eq!(
+            error.as_deref(),
+            Some(
+                "backend misconfiguration: requested metric Euclidean differs from collection \
+                 metric Manhattan"
+            )
+        );
+        Ok(())
     }
 }

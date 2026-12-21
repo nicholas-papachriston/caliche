@@ -1,7 +1,7 @@
 #![cfg(any(feature = "qdrant-backend", feature = "qdrant-grpc-backend"))]
 
-// The gRPC client uses only the prefix, the payload keys and the Chebyshev
-// error; the rest serves the HTTP backend.
+// Items without a feature gate serve both clients; the rest serves only the
+// HTTP backend.
 #[cfg(feature = "qdrant-backend")]
 use serde_json::{Value, json};
 #[cfg(feature = "qdrant-backend")]
@@ -10,7 +10,8 @@ use time::OffsetDateTime;
 #[cfg(feature = "qdrant-backend")]
 use crate::backend::http::HttpClient;
 #[cfg(feature = "qdrant-backend")]
-use crate::embedding::{EmbeddingRecord, SimilarityMetric};
+use crate::embedding::EmbeddingRecord;
+use crate::embedding::SimilarityMetric;
 use crate::errors::DripstoneError;
 #[cfg(feature = "qdrant-backend")]
 use crate::utils::numeric::checked_f64_to_f32;
@@ -23,7 +24,52 @@ pub const ORIGINAL_NORM_KEY: &str = "__dripstone_vector_norm";
 
 /// Qdrant has no Chebyshev distance, and any other distance would rank wrongly.
 pub fn chebyshev_unsupported() -> DripstoneError {
-    DripstoneError::configuration("qdrant does not support Chebyshev distance")
+    DripstoneError::configuration(
+        "qdrant does not support Chebyshev distance; a collection that an earlier version \
+         created for it uses Euclid, so set the backend distance and query metric to \
+         Euclidean to keep it",
+    )
+}
+
+/// Reject a collection whose stored distance is not the configured one,
+/// because Qdrant ranks by the stored distance.
+pub fn check_stored_distance(
+    collection: &str,
+    stored: Option<&str>,
+    configured: SimilarityMetric,
+) -> Result<(), DripstoneError> {
+    let expected = qdrant_distance(configured)?;
+    let Some(stored) = stored else {
+        return Err(DripstoneError::configuration(format!(
+            "qdrant collection {collection} has no single unnamed vector with a distance"
+        )));
+    };
+    if stored == expected {
+        return Ok(());
+    }
+    let metric = if stored == "Euclid" {
+        "Euclidean"
+    } else {
+        stored
+    };
+    Err(DripstoneError::configuration(format!(
+        "qdrant collection {collection} uses {stored} distance, but the backend is configured \
+         for {expected}; set the backend distance and query metric to {metric} to keep the \
+         collection, or delete and re-ingest it"
+    )))
+}
+
+/// Reject a query metric that is not the configured distance.
+pub fn check_query_metric(
+    requested: SimilarityMetric,
+    configured: SimilarityMetric,
+) -> Result<(), DripstoneError> {
+    if requested == configured {
+        return Ok(());
+    }
+    Err(DripstoneError::configuration(format!(
+        "requested metric {requested:?} differs from collection metric {configured:?}"
+    )))
 }
 
 pub fn normalize_prefix(prefix: Option<String>) -> String {
@@ -33,7 +79,6 @@ pub fn normalize_prefix(prefix: Option<String>) -> String {
     }
 }
 
-#[cfg(feature = "qdrant-backend")]
 pub fn qdrant_distance(metric: SimilarityMetric) -> Result<&'static str, DripstoneError> {
     match metric {
         SimilarityMetric::Cosine => Ok("Cosine"),
