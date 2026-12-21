@@ -26,7 +26,7 @@
 //! docker run -d \
 //!   --name caliche-redis \
 //!   -p 127.0.0.1:6379:6379 \
-//!   redis:7.4-alpine
+//!   redis:8.2.13-alpine
 //! ```
 //!
 //! Then set environment variables:
