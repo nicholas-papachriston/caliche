@@ -65,6 +65,8 @@ impl QdrantEmbeddingBackend {
             ));
         }
 
+        qdrant_distance(options.distance)?;
+
         let QdrantBackendOptions {
             base_url,
             collection_prefix,
@@ -150,7 +152,7 @@ impl QdrantEmbeddingBackend {
         let payload = json!({
             "vectors": {
                 "size": self.vector_dimension,
-                "distance": qdrant_distance(self.distance),
+                "distance": qdrant_distance(self.distance)?,
             }
         });
         let create_path = format!("/collections/{collection}?wait=true");

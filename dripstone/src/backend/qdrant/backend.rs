@@ -474,6 +474,71 @@ mod score_tests {
 }
 
 #[cfg(test)]
+mod collection_distance_tests {
+    use super::{QdrantBackendOptions, QdrantHttpBackend};
+    use crate::backend::fake_http;
+    use crate::embedding::SimilarityMetric;
+    use crate::errors::DripstoneError;
+    use crate::traits::Backend;
+    use serde_json::{Value, json};
+    use std::sync::Arc;
+
+    /// Upsert into a fake Qdrant that has no collection yet, and return the
+    /// `vectors` config of each request to the collection: `null` for the
+    /// lookup, then the created config.
+    async fn collection_requests(distance: SimilarityMetric) -> Result<Vec<Value>, DripstoneError> {
+        let (base_url, log) =
+            fake_http::start_logged(Arc::new(|method: &str, path: &str, _body: &str| {
+                if method == "GET" && path.starts_with("/collections/") {
+                    Value::Null
+                } else {
+                    json!({ "status": "ok", "result": { "status": "completed" } })
+                }
+            }))?;
+        let mut options = QdrantBackendOptions::new(base_url, 2);
+        options.distance = distance;
+        let backend = QdrantHttpBackend::with_options(options).await?;
+        backend.upsert(&[fake_http::item_one()]).await?;
+        Ok(fake_http::sent(
+            &log,
+            |path| path == "/collections/embeddings_default",
+            "/vectors",
+        ))
+    }
+
+    #[tokio::test]
+    async fn a_collection_is_created_with_the_configured_distance() -> Result<(), DripstoneError> {
+        for (metric, distance) in [
+            (SimilarityMetric::Cosine, "Cosine"),
+            (SimilarityMetric::Dot, "Dot"),
+            (SimilarityMetric::Euclidean, "Euclid"),
+            (SimilarityMetric::Manhattan, "Manhattan"),
+        ] {
+            assert_eq!(
+                collection_requests(metric).await?,
+                [Value::Null, json!({ "size": 2, "distance": distance })],
+                "{metric:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn chebyshev_is_rejected_before_connecting() {
+        let mut options = QdrantBackendOptions::new("http://127.0.0.1:1", 2);
+        options.distance = SimilarityMetric::Chebyshev;
+        let error = QdrantHttpBackend::with_options(options)
+            .await
+            .err()
+            .map(|error| error.to_string());
+        assert_eq!(
+            error.as_deref(),
+            Some("backend misconfiguration: qdrant does not support Chebyshev distance")
+        );
+    }
+}
+
+#[cfg(test)]
 mod read_back_tests {
     use super::{QdrantBackendOptions, QdrantHttpBackend};
     use crate::backend::fake_http;

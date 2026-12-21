@@ -191,7 +191,7 @@ This is a breaking change for Euclidean and Manhattan search on memory, mmap, sq
 
 The service backends follow the same contract. Each maps the value its service reports, and a query metric must match the index metric:
 
-- Qdrant: the `Euclid` distance maps to `1 / (1 + d)` on the HTTP backend, as the gRPC backend already did. The HTTP backend rejects a query metric that differs from the collection's distance, as before.
+- Qdrant: the `Euclid` distance maps to `1 / (1 + d)` on the HTTP backend, as the gRPC backend already did. The HTTP backend rejects a query metric that differs from the collection's distance, as before. Collections are created with the configured distance, including `Manhattan`; `SimilarityMetric::Chebyshev` is rejected when the backend is built, because Qdrant has no such distance. Collections created for Manhattan by earlier versions use `Euclid`: delete and re-ingest them.
 - Milvus: `L2` reports the squared distance, so the score is `1 / (1 + sqrt(d))`, the same as the local backends. `COSINE` and `IP` are the similarity.
 - Chroma: new collections are created with `hnsw:space` `cosine`. The backend reads each collection's space (Chroma's default is `l2`) and rejects a query whose metric does not match it: `l2` takes `Metric::Euclidean`, `cosine` takes `Metric::Cosine`, `ip` takes `Metric::DotProduct`. `l2` reports the squared distance, scored `1 / (1 + sqrt(d))`; `cosine` and `ip` report `1 - similarity`, scored `1 - d`.
 - Weaviate: classes are created with cosine distance, so only `Metric::Cosine` searches are accepted. The score is `1 - distance`, or `2 * certainty - 1` when only the certainty is returned.
