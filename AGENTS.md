@@ -294,6 +294,8 @@ cd "$(git rev-parse --show-toplevel)"
 
 The stages are `lint`, `check`, `test`, and `build`.
 
+A change to documentation only, such as a README, a file in `docs/`, or this file, does not need the full gate, unless a stage, script, or test reads the changed file. Run `git diff --check` and try every command that the change adds or edits. Comments in source files, compose files, and scripts count as code.
+
 `scripts/caliche/gate-env.sh` sets `CARGO_INCREMENTAL=0` and `line-tables-only` debuginfo for the dev and test profiles. A gate run reuses no incremental cache and needs no full DWARF, and these settings cut a full gate's peak target from 96.4 GiB to 55.8 GiB. Developer builds outside the gate keep the `Cargo.toml` profiles.
 
 `.ci.yml` maps `build` to `./caliche build-dev`; use `./caliche build` only for release artifacts. `./caliche test` runs the Rust tests (the root crate, the CLI, the server, the sandbox, the embedded UI smoke test, and Dripstone), followed by the Python and JavaScript tests. `./caliche rust clippy` lints:

@@ -340,34 +340,212 @@ so a plain `up` on this file leaves the old `minio` container in place as an
 orphan, with its objects. Until the move, that `up` cannot start `objects`,
 because the old container still holds port 9000 (`port is already allocated`),
 and the old container keeps serving its objects.
-Do not pass `--remove-orphans` before the move. The move saves the old objects
-to a tar file (which is also the backup), stops if that fails or the tar holds
-no files, restores them into the new volume while its MinIO is stopped, and
-starts MinIO:
+
+**Before the move, do not run any of these: each deletes the old container and
+its objects.**
+
+- `up --remove-orphans`, or `down --remove-orphans`. Compose suggests
+  `--remove-orphans` when it sees the old container; ignore that until the move
+  is done.
+- `up` or `down` with `COMPOSE_REMOVE_ORPHANS=1` in the environment or in `.env`.
+- `down` with the earlier version of this file.
+- `docker container prune` or `docker system prune` while the old container is
+  stopped. The move stops it.
+
+A plain `up` or `down` with this file keeps the old container.
+
+**If you already moved with an earlier version of these steps, do not run this
+move. Remove the old container with `docker rm` instead.**
+
+The move saves the old objects to a tar file, which is also the backup, and
+restores them into the new volume while its MinIO is stopped. If the new volume
+already holds objects, it stops and changes nothing. The old container keeps
+the old objects in every case. If the move fails, run it again before any `up`.
+`docker start` with the old container brings the old service back.
 
 ```bash
 (
   set -e
-  compose() { docker compose -f docker-compose.example.yml "$@"; }
+  compose() { COMPOSE_REMOVE_ORPHANS=0 docker compose -f docker-compose.example.yml "$@"; }
   compose up --no-start objects
   new=$(compose ps -aq objects)
   project=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$new")
   old=$(docker ps -aq --filter "label=com.docker.compose.project=$project" \
     --filter label=com.docker.compose.service=minio)
-  [ -n "$old" ]
+  [ -n "$old" ] || { echo "no old minio container in project $project" >&2; exit 1; }
+  volume=$(docker inspect -f '{{range .Mounts}}{{.Name}}{{end}}' "$new")
+  check='
+    ! ls -A /data | grep -qvxE "[.]minio[.]sys|[.]restore" || {
+      echo "the new volume already holds objects, so this run moved nothing" >&2
+      [ ! -e /data/.restore ] || echo "an earlier move stopped halfway: some old objects may be missing" >&2
+      exit 1; }
+  '
+  docker run --rm -v "$volume":/data alpine sh -c "$check"
   compose stop objects
   docker stop "$old"
   docker cp "$old":/tmp/data - > minio-data.tar
   tar -tf minio-data.tar | grep -qv '/$'
-  volume=$(docker inspect -f '{{range .Mounts}}{{.Name}}{{end}}' "$new")
-  docker run --rm -i -v "$volume":/data alpine \
-    sh -c 'tar -x -C /data --strip-components=1 && chown -R 65532:65532 /data' < minio-data.tar
-  compose up -d --wait objects
+  docker run --rm -i -v "$volume":/data alpine sh -c "$check"'
+    set -e
+    cd /data
+    rm -rf .restore
+    mkdir .restore
+    tar -x -C .restore --strip-components=1
+    chown -R 65532:65532 .restore
+    rm -rf .minio.sys
+    mv .restore/.minio.sys .
+    find .restore -mindepth 1 -maxdepth 1 -exec mv {} . \;
+    rmdir .restore' < minio-data.tar
+  compose up -d --wait --force-recreate objects
+  echo "When MinIO serves the old objects, remove the old container: docker rm $old"
 )
 ```
 
-Once MinIO serves the old objects again, remove the old container with
-`docker compose -f docker-compose.example.yml up -d --remove-orphans`.
+Once MinIO serves the old objects again, remove the old container with the
+`docker rm` command that the move prints. `--remove-orphans` would also delete
+the old container of any other service that is not moved yet.
+
+**If the move says that the new volume already holds objects**, the old
+container still has all the old ones. Stop it with `docker stop`, start the new
+service with the first command below, and look at its buckets. If an earlier run
+was interrupted at its very end, everything may be there already. If the move
+also says that an earlier one stopped halfway, or if objects are missing, serve
+the old objects on another port from a copy of the old container
+(`docker ps -a` shows its ID), and copy what is missing with an S3 client.
+Do not copy over objects that are newer in the new volume. **Do not remove the
+old container until every missing object is copied and checked.**
+
+```bash
+COMPOSE_REMOVE_ORPHANS=0 docker compose -f docker-compose.example.yml up -d --wait --force-recreate objects
+docker commit OLD_CONTAINER old-minio
+docker run -d --name old-minio --label com.docker.compose.project=old-copy \
+  -p 127.0.0.1:9100:9000 old-minio
+
+# copy from http://127.0.0.1:9100 to http://127.0.0.1:9000, check the copies, then:
+docker rm -f old-minio
+docker rmi old-minio
+```
+
+Qdrant keeps its collections on the `qdrant-data` named volume. Earlier versions
+of this file ran it as `qdrant`, with its collections in `/qdrant/storage`
+inside the container and no volume. The service is now `qdrant-db`, so a plain
+`up` on this file leaves the old `qdrant` container in place as an orphan, with
+its collections. Until the move, that `up` cannot start `qdrant-db`, because
+the old container still holds port 6333 (`port is already allocated`), and the
+old container keeps serving its collections.
+
+**You must move existing collections once.**
+
+**Before the move, do not run any of these: each deletes the old container and
+its collections.**
+
+- `up --remove-orphans`, or `down --remove-orphans`. Compose suggests
+  `--remove-orphans` when it sees the old container; ignore that until the move
+  is done.
+- `up` or `down` with `COMPOSE_REMOVE_ORPHANS=1` in the environment or in `.env`.
+- `down` with the earlier version of this file.
+- `docker container prune` or `docker system prune` while the old container is
+  stopped. The move stops it.
+
+A plain `up` or `down` with this file keeps the old container.
+
+The move saves the old collections to a tar file, which is also the backup, and
+restores them into the new volume while Qdrant is stopped. If the new volume
+already holds collections, it stops and changes nothing. The old container
+keeps the old collections in every case. If the move fails, run it again before
+any `up`. `docker start` with the old container brings the old service back.
+
+```bash
+(
+  set -e
+  compose() { COMPOSE_REMOVE_ORPHANS=0 docker compose -f docker-compose.example.yml "$@"; }
+  compose up --no-start qdrant-db
+  new=$(compose ps -aq qdrant-db)
+  project=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$new")
+  old=$(docker ps -aq --filter "label=com.docker.compose.project=$project" \
+    --filter label=com.docker.compose.service=qdrant)
+  [ -n "$old" ] || { echo "no old qdrant container in project $project" >&2; exit 1; }
+  volume=$(docker inspect -f '{{range .Mounts}}{{.Name}}{{end}}' "$new")
+  image=$(docker inspect -f '{{.Config.Image}}' "$new")
+  check='
+    [ -z "$(ls -A /data/collections 2>/dev/null)" ] || {
+      echo "the new volume already holds collections, so this run moved nothing" >&2; exit 1; }
+  '
+  docker run --rm -v "$volume":/data --entrypoint sh "$image" -c "$check"
+  compose stop qdrant-db
+  docker stop "$old"
+  docker cp "$old":/qdrant/storage - > qdrant-data.tar
+  tar -tf qdrant-data.tar | grep -qv '/$'
+  docker run --rm -i -v "$volume":/data --entrypoint sh "$image" -c "$check"'
+    set -e
+    cd /data
+    rm -rf .restore
+    mkdir .restore
+    tar -x -C .restore --strip-components=1
+    find . -mindepth 1 -maxdepth 1 ! -name .restore -exec rm -rf {} +
+    find .restore -mindepth 1 -maxdepth 1 ! -name collections -exec mv {} . \;
+    mv .restore/collections .
+    rmdir .restore' < qdrant-data.tar
+  compose up -d --wait --force-recreate qdrant-db
+  echo "When Qdrant serves the old collections, remove the old container: docker rm $old"
+)
+```
+
+Once Qdrant serves the old collections again, remove the old container with the
+`docker rm` command that the move prints. `--remove-orphans` would also delete
+the old container of any other service that is not moved yet.
+
+Snapshots that you made yourself are not moved. The old container keeps them in
+`/qdrant/snapshots`, and `docker rm` deletes them; copy them out first with
+`docker cp` if you need them. Caliche makes none.
+
+**If the move says that the new volume already holds collections**, the old
+container still has all the old ones. Stop it with `docker stop`, start the new
+service with the first command below, and list its collections. The move puts
+all collections in place in one step, so if an earlier run was interrupted after
+that step, they are all there and the move is done. Otherwise the volume was
+already in use: serve the old collections on another port from a copy of the old
+container (`docker ps -a` shows its ID), and copy each one as a snapshot. `KEY`
+is the API key from the compose file, and the first `curl` prints the snapshot's
+name.
+
+**The upload replaces a collection with the same name.** If the new service does
+not have the collection, use its old name as `NEW_NAME`. If both have it, for
+example because Caliche created it again, use a name that is not taken, and then
+decide which points to keep. **Do not remove the old container until every
+collection is copied and checked, and you have decided about each name that both
+have.**
+
+```bash
+COMPOSE_REMOVE_ORPHANS=0 docker compose -f docker-compose.example.yml up -d --wait --force-recreate qdrant-db
+docker commit OLD_CONTAINER old-qdrant
+docker run -d --name old-qdrant --label com.docker.compose.project=old-copy \
+  -p 127.0.0.1:6343:6333 old-qdrant
+
+# for each collection:
+curl --fail-with-body -H "api-key: $KEY" -X POST \
+  http://127.0.0.1:6343/collections/NAME/snapshots
+curl --fail-with-body -H "api-key: $KEY" -o NAME.snapshot \
+  http://127.0.0.1:6343/collections/NAME/snapshots/SNAPSHOT
+curl --fail-with-body -H "api-key: $KEY" -F snapshot=@NAME.snapshot \
+  "http://127.0.0.1:6333/collections/NEW_NAME/snapshots/upload?priority=snapshot"
+
+# both counts must be the same:
+curl --fail-with-body -H "api-key: $KEY" --json '{"exact": true}' \
+  http://127.0.0.1:6343/collections/NAME/points/count
+curl --fail-with-body -H "api-key: $KEY" --json '{"exact": true}' \
+  http://127.0.0.1:6333/collections/NEW_NAME/points/count
+
+# when every copy is checked:
+docker rm -f old-qdrant
+docker rmi old-qdrant
+```
+
+Qdrant 1.21 opens collections that 1.20.4 wrote and does not rebuild their
+indexes when it starts. 1.20.4 also opens collections that 1.21 created or
+changed. An index that 1.21 builds later uses its new default method for
+segments of 30,000 points or more. To keep the earlier method for a collection,
+set `hnsw_config.indexing_algorithm` to `hnsw` on it.
 
 Milvus keeps its data on three named volumes: `milvus-etcd` (metadata),
 `milvus-objects` (segment objects), and `milvus-data`. Back up all three
@@ -378,38 +556,76 @@ objects in `/tmp/data` inside the container and no volume. The service is now
 `milvus-objects`, so a plain `up` on this file leaves the old `milvus-minio`
 container in place as an orphan, with its objects, and starts Milvus against
 the new, empty `milvus-objects` volume. Milvus cannot load its collections until
-the objects are moved. Do not pass `--remove-orphans` before the move. The move
-saves the old objects to a tar file (which is also the backup), stops if that
-fails or the tar holds no files, restores them into the new volume while its
-MinIO is stopped, and restarts Milvus:
+the objects are moved.
+
+**Before the move, do not run any of these: each deletes the old container and
+its objects.**
+
+- `up --remove-orphans`, or `down --remove-orphans`. Compose suggests
+  `--remove-orphans` when it sees the old container; ignore that until the move
+  is done.
+- `up` or `down` with `COMPOSE_REMOVE_ORPHANS=1` in the environment or in `.env`.
+- `down` with the earlier version of this file.
+- `docker container prune` or `docker system prune` while the old container is
+  stopped. The move stops it.
+
+A plain `up` or `down` with this file keeps the old container.
+
+**If you already moved with an earlier version of these steps, do not run this
+move. Remove the old container with `docker rm` instead.**
+
+The move saves the old objects to a tar file, which is also the backup, and
+restores them into the new volume while its MinIO is stopped. A plain `up` may
+already have used that volume, so the move adds only files that are missing and
+replaces none. If the move fails, run it again before any `up`. `docker start`
+with the old container brings the old service back.
 
 ```bash
 (
   set -e
-  compose() { docker compose -f docker-compose.example.yml --profile milvus "$@"; }
+  compose() { COMPOSE_REMOVE_ORPHANS=0 docker compose -f docker-compose.example.yml --profile milvus "$@"; }
   compose up --no-start milvus-objects
   new=$(compose ps -aq milvus-objects)
   project=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$new")
   old=$(docker ps -aq --filter "label=com.docker.compose.project=$project" \
     --filter label=com.docker.compose.service=milvus-minio)
-  [ -n "$old" ]
+  [ -n "$old" ] || { echo "no old milvus-minio container in project $project" >&2; exit 1; }
+  volume=$(docker inspect -f '{{range .Mounts}}{{.Name}}{{end}}' "$new")
+  check='
+    [ ! -e /data/.moved ] || {
+      echo "the new volume already has the old objects" >&2; exit 1; }
+  '
+  docker run --rm -v "$volume":/data alpine sh -c "$check"
   compose stop milvus milvus-objects
   docker stop "$old"
   docker cp "$old":/tmp/data - > milvus-minio-data.tar
   tar -tf milvus-minio-data.tar | grep -qv '/$'
-  volume=$(docker inspect -f '{{range .Mounts}}{{.Name}}{{end}}' "$new")
-  docker run --rm -i -v "$volume":/data alpine \
-    sh -c 'tar -x -C /data --strip-components=1 && chown -R 65532:65532 /data' < milvus-minio-data.tar
+  docker run --rm -i -v "$volume":/data alpine sh -c "$check"'
+    set -e
+    cd /data
+    rm -rf .restore
+    mkdir .restore
+    tar -x -C .restore --strip-components=1
+    cd .restore
+    find . -type d -exec mkdir -p /data/{} \;
+    find . -type f | while IFS= read -r file; do
+      [ -e "/data/$file" ] || mv "$file" "/data/$file" || exit 1
+    done
+    cd /data
+    rm -rf .restore
+    chown -R 65532:65532 .
+    touch .moved' < milvus-minio-data.tar
   compose up -d --wait milvus
+  echo "When Milvus reads its collections, remove the old container: docker rm $old"
 )
 ```
 
-Once Milvus reads its collections again, remove the old container with
-`docker compose -f docker-compose.example.yml --profile milvus up -d --remove-orphans`.
+Once Milvus reads its collections again, remove the old container with the
+`docker rm` command that the move prints, not with `--remove-orphans`.
 
 If the old stack's Milvus data was written by an older 2.5 release (the earlier
 pin was `v2.5.10`), the 2.6 step below applies as well. Run the move before any
-plain `up`, with its last line, `compose up -d --wait milvus`, replaced by this
+plain `up`, with its `compose up -d --wait milvus` line replaced by this
 `v2.5.27` start, and then start the pinned image:
 
 ```bash
