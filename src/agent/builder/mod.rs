@@ -142,6 +142,8 @@ pub struct AgentBuilder {
     workspace_config: Option<crate::workspace::WorkspaceIndexerConfig>,
     #[cfg(feature = "tools-rag")]
     workspace_manifest: Option<Arc<tokio::sync::Mutex<crate::workspace::manifest::IndexManifest>>>,
+    #[cfg(feature = "tools-rag")]
+    workspace_index_notice: Option<String>,
     memory_type: Option<MemoryType>,
     memory_persistence: Option<MemoryPersistenceConfig>,
     // Authentication
@@ -373,6 +375,8 @@ impl AgentBuilder {
             workspace_config: None,
             #[cfg(feature = "tools-rag")]
             workspace_manifest: None,
+            #[cfg(feature = "tools-rag")]
+            workspace_index_notice: None,
             sql_tools: None,
             tool_execution_driver: None,
             #[cfg(feature = "plugins")]

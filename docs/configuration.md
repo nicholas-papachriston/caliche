@@ -167,6 +167,16 @@ Workspace search is off for this session: <the provider's error>. Load or downlo
 
 Nothing more is sent to the embedding provider in that session, unless you run `/reindex` or choose a provider with `/embedding`. The same happens when such an error comes later, while the workspace is being indexed. Errors that a retry can fix (timeouts, `408`, `429` and `5xx`) do not turn off workspace search.
 
+The index is saved under `~/.caliche/workspaces` and is used again at the next start. Only files that are new or changed, or whose text is missing from the index, are sent to the embedding provider. `/reindex` clears the index and embeds every file again. The app never does that by itself, because it can cost money.
+
+A saved index works only with the provider, model and dimension that built it. When they differ, the index is kept, workspace search stays off, and one line says so:
+
+```text
+Workspace search is off: the saved index was built with <saved provider and model>, not <current provider and model>. Run /reindex in the REPL to build it again.
+```
+
+Choose the earlier model again to use the index as it is, or run `/reindex`. An index that an earlier version of Caliche saved is still used, and one line per start asks for `/reindex` until the index is built again. When that index does not record its embedding model, the line also says that Caliche cannot tell whether the model has changed since.
+
 ## Runtime identity and caching
 
 `AgentClient` reads `server.lock` to find a running local API process.

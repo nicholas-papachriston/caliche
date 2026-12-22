@@ -466,21 +466,23 @@ async fn attach_code_workspace_embedding(
     };
     match handle.await {
         Ok(Some(discovery)) => {
-            let provider = executor
-                .harness()
-                .service()
-                .embedding_provider()
-                .unwrap_or_else(|| Arc::clone(&discovery.provider));
+            let (provider, model) = match executor.harness().service().embedding_provider() {
+                Some(provider) => (provider, None),
+                None => (discovery.provider, Some(discovery.embedding_model)),
+            };
             if let Err(error) = bootstrap::attach_workspace_embedding(
                 executor.harness_mut().service_mut(),
                 workspace,
                 workspace_options,
                 provider,
+                model,
             )
             .await
+                && !error.is::<caliche::workspace::SavedIndexMismatch>()
             {
                 tracing::warn!(error = %error, "failed to attach workspace RAG for code");
             }
+            bootstrap::print_workspace_index_notice(executor.harness().service());
         }
         Ok(None) => {
             tracing::debug!("code embedding discovery found no provider");

@@ -9,6 +9,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
+use super::saved_index::{SavedIndex, SavedIndexMismatch, compare};
+
 const INDEX_DB_FILENAME: &str = "indexing.sqlite";
 
 /// In-memory view of persisted file mtimes.
@@ -59,10 +61,15 @@ impl IndexManifest {
         Self::load_with_fingerprint(dir, None).await
     }
 
-    /// Load metadata and validate the current index fingerprint.
+    /// Load metadata for a session whose embeddings are named by `fingerprint`.
     ///
-    /// If the persisted fingerprint differs, the vector DB and file manifest are
-    /// cleared so embeddings from incompatible providers/models are not mixed.
+    /// A store with nothing in it takes `fingerprint`. A store that an earlier
+    /// version saved keeps the fingerprint it has.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SavedIndexMismatch`] when other embeddings built the store.
+    /// The store is not changed: building it again waits for `/reindex`.
     pub async fn load_with_fingerprint(
         dir: &Path,
         fingerprint: Option<&str>,
@@ -72,21 +79,22 @@ impl IndexManifest {
         let pool = Self::open_pool(&db_path).await?;
         Self::ensure_schema(&pool).await?;
 
-        let persisted_fingerprint = Self::load_fingerprint(&pool).await?;
+        let mut persisted_fingerprint = Self::load_fingerprint(&pool).await?;
         if let Some(expected) = fingerprint {
-            if persisted_fingerprint
-                .as_deref()
-                .is_some_and(|got| got != expected)
-            {
-                Self::clear_vector_artifacts(dir).await?;
-                sqlx::query("DELETE FROM indexed_files")
-                    .execute(&pool)
-                    .await?;
-                Self::save_fingerprint(&pool, expected).await?;
-                return Ok(Self::with_fingerprint(Some(expected.to_string())));
-            }
-            if persisted_fingerprint.is_none() {
-                Self::save_fingerprint(&pool, expected).await?;
+            let has_files = Self::has_files(&pool).await?;
+            match compare(persisted_fingerprint.as_deref(), expected, has_files) {
+                SavedIndex::Empty => {
+                    Self::save_fingerprint(&pool, expected).await?;
+                    persisted_fingerprint = Some(expected.to_string());
+                }
+                SavedIndex::Current | SavedIndex::Older => {}
+                SavedIndex::Different => {
+                    return Err(SavedIndexMismatch {
+                        saved: persisted_fingerprint.unwrap_or_default(),
+                        current: expected.to_string(),
+                    }
+                    .into());
+                }
             }
         }
 
@@ -110,8 +118,30 @@ impl IndexManifest {
 
         Ok(Self {
             indexed,
-            fingerprint: fingerprint.map(str::to_string).or(persisted_fingerprint),
+            fingerprint: persisted_fingerprint,
         })
+    }
+
+    /// The fingerprint saved in `dir`, and whether any file is recorded there.
+    /// Creates nothing when `dir` holds no index.
+    pub(crate) async fn saved_identity(dir: &Path) -> anyhow::Result<(Option<String>, bool)> {
+        let db_path = Self::db_path(dir);
+        if !tokio::fs::try_exists(&db_path).await? {
+            return Ok((None, false));
+        }
+        let pool = Self::open_pool(&db_path).await?;
+        Self::ensure_schema(&pool).await?;
+        Ok((
+            Self::load_fingerprint(&pool).await?,
+            Self::has_files(&pool).await?,
+        ))
+    }
+
+    async fn has_files(pool: &sqlx::SqlitePool) -> anyhow::Result<bool> {
+        let row: Option<(i64,)> = sqlx::query_as("SELECT 1 FROM indexed_files LIMIT 1")
+            .fetch_optional(pool)
+            .await?;
+        Ok(row.is_some())
     }
 
     /// True when stored mtime and size both match, so the file can skip a content read.
@@ -316,16 +346,6 @@ impl IndexManifest {
         .await?;
         Ok(())
     }
-
-    async fn clear_vector_artifacts(dir: &Path) -> anyhow::Result<()> {
-        for file in ["vectors.db", "vectors.db-wal", "vectors.db-shm"] {
-            let path = dir.join(file);
-            if path.exists() {
-                tokio::fs::remove_file(path).await?;
-            }
-        }
-        Ok(())
-    }
 }
 
 /// Stat a file as `(mtime_secs, size_bytes)` without reading content. A
@@ -388,13 +408,13 @@ mod tests {
         );
     }
 
+    /// A store that other embeddings built is refused and left as it was.
     #[tokio::test]
-    async fn load_with_fingerprint_clears_stale_vector_artifacts_on_mismatch() {
+    async fn load_with_fingerprint_refuses_other_embeddings_and_keeps_the_store() {
         let dir = TempDir::new().expect("temp dir");
         tokio::fs::write(dir.path().join("vectors.db"), b"old vectors")
             .await
             .expect("write vectors");
-
         let mut manifest = IndexManifest::with_fingerprint(Some("old".to_string()));
         manifest.merge_from_indexed([(
             "src/lib.rs".to_string(),
@@ -406,13 +426,24 @@ mod tests {
         )]);
         manifest.save(dir.path()).await.expect("save manifest");
 
-        let loaded = IndexManifest::load_with_fingerprint(dir.path(), Some("new"))
+        let error = IndexManifest::load_with_fingerprint(dir.path(), Some("new"))
             .await
-            .expect("load with new fingerprint");
+            .expect_err("other embeddings");
 
-        assert!(loaded.indexed.is_empty());
-        assert_eq!(loaded.fingerprint.as_deref(), Some("new"));
-        assert!(!dir.path().join("vectors.db").exists());
+        assert_eq!(
+            error.downcast_ref::<SavedIndexMismatch>(),
+            Some(&SavedIndexMismatch {
+                saved: "old".to_string(),
+                current: "new".to_string(),
+            })
+        );
+        let kept = IndexManifest::load(dir.path()).await.expect("load");
+        assert_eq!(kept.fingerprint.as_deref(), Some("old"));
+        assert_eq!(kept.indexed.len(), 1);
+        assert_eq!(
+            std::fs::read(dir.path().join("vectors.db")).expect("vectors"),
+            b"old vectors"
+        );
     }
 
     #[tokio::test]
