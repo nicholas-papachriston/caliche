@@ -72,10 +72,15 @@ services:
       - "127.0.0.1:9000:9000"
       - "127.0.0.1:9001:9001"
 
-  qdrant:
-    image: qdrant/qdrant:v1.20.4
+  # Earlier versions of this file named this service qdrant and kept its
+  # collections inside the container. The new name makes Compose leave that old
+  # container in place as an orphan, so a plain `up` does not delete them.
+  qdrant-db:
+    image: qdrant/qdrant:v1.21.0
     environment:
       QDRANT__SERVICE__API_KEY: dripstone_dev_qdrant
+    volumes:
+      - qdrant-data:/qdrant/storage
     ports:
       - "127.0.0.1:6333:6333"
       - "127.0.0.1:6334:6334"
@@ -199,6 +204,7 @@ services:
 
 volumes:
   objects:
+  qdrant-data:
   milvus-etcd:
   milvus-objects:
   milvus-data:

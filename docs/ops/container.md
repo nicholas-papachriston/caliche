@@ -23,6 +23,61 @@ Setting `CALICHE_ALLOW_INSECURE_PRODUCTION=1` starts the image without these aut
 
 `docker-compose.yml` publishes the ports of its development services on `127.0.0.1` only. The development passwords for those services are in `.env.example`, under the `STACK_*` variables. Prometheus reads its basic auth user from `deploy/prometheus-web.yml`, which is not committed: write it with `./caliche stack prometheus-web` before `docker compose up prometheus`. That command needs `htpasswd`.
 
+Qdrant keeps its collections on the `qdrant-data` named volume. Earlier versions of this file ran it as `qdrant`, with its collections in `/qdrant/storage` inside the container and no volume. The service is now `qdrant-db`, so a plain `up` on this file leaves the old `qdrant` container in place as an orphan, with its collections. Until the move, that `up` cannot start `qdrant-db`, because the old container still holds port 6333 (`port is already allocated`), and the old container keeps serving its collections.
+
+**You must move existing collections once.**
+
+**Before the move, do not run any of these: each deletes the old container and its collections.**
+
+- `up --remove-orphans`, or `down --remove-orphans`. Compose suggests `--remove-orphans` when it sees the old container; ignore that until the move is done.
+- `up` or `down` with `COMPOSE_REMOVE_ORPHANS=1` in the environment or in `.env`.
+- `down` with the earlier version of this file.
+- `docker container prune` or `docker system prune` while the old container is stopped. The move stops it.
+
+A plain `up` or `down` with this file keeps the old container.
+
+The move saves the old collections to a tar file, which is also the backup, and restores them into the new volume while Qdrant is stopped. If the new volume already holds collections, it stops and changes nothing. The old container keeps the old collections in every case. If the move fails, run it again before any `up`. `docker start` with the old container brings the old service back.
+
+```bash
+(
+  set -e
+  compose() { COMPOSE_REMOVE_ORPHANS=0 docker compose "$@"; }
+  compose up --no-start qdrant-db
+  new=$(compose ps -aq qdrant-db)
+  project=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$new")
+  old=$(docker ps -aq --filter "label=com.docker.compose.project=$project" \
+    --filter label=com.docker.compose.service=qdrant)
+  [ -n "$old" ] || { echo "no old qdrant container in project $project" >&2; exit 1; }
+  volume=$(docker inspect -f '{{range .Mounts}}{{.Name}}{{end}}' "$new")
+  image=$(docker inspect -f '{{.Config.Image}}' "$new")
+  check='
+    [ -z "$(ls -A /data/collections 2>/dev/null)" ] || {
+      echo "the new volume already holds collections, so nothing was moved" >&2; exit 1; }
+  '
+  docker run --rm -v "$volume":/data --entrypoint sh "$image" -c "$check"
+  compose stop qdrant-db
+  docker stop "$old"
+  docker cp "$old":/qdrant/storage - > qdrant-data.tar
+  tar -tf qdrant-data.tar | grep -qv '/$'
+  docker run --rm -i -v "$volume":/data --entrypoint sh "$image" -c "$check"'
+    set -e
+    cd /data
+    rm -rf .restore
+    mkdir .restore
+    tar -x -C .restore --strip-components=1
+    find . -mindepth 1 -maxdepth 1 ! -name .restore -exec rm -rf {} +
+    find .restore -mindepth 1 -maxdepth 1 ! -name collections -exec mv {} . \;
+    mv .restore/collections .
+    rmdir .restore' < qdrant-data.tar
+  compose up -d --wait --force-recreate qdrant-db
+  echo "When Qdrant serves the old collections, remove the old container: docker rm $old"
+)
+```
+
+Once Qdrant serves the old collections again, remove the old container with the `docker rm` command that the move prints. `--remove-orphans` would also delete the old container of any other service that is not moved yet.
+
+Qdrant 1.21 opens collections that 1.20.4 wrote and does not rebuild their indexes when it starts. 1.20.4 also opens collections that 1.21 created or changed. An index that 1.21 builds later uses its new default method for segments of 30,000 points or more. To keep the earlier method for a collection, set `hnsw_config.indexing_algorithm` to `hnsw` on it.
+
 The `milvus-minio` and `minio` services run as the MinIO image's non-root user, 65532. Earlier versions of this file ran MinIO as root, so the files on existing `milvus-minio-data` and `minio-data` volumes belong to root, and the non-root user cannot write them. Before the first `up` on this file, or after an `up` that left either service unhealthy, give those volumes to that user once. The step finds both volumes by their compose labels, so it also works after `docker compose down`. It changes only file ownership, and it stops on the first error, including when either volume is missing:
 
 ```bash
