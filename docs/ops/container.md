@@ -52,7 +52,7 @@ The move saves the old collections to a tar file, which is also the backup, and 
   image=$(docker inspect -f '{{.Config.Image}}' "$new")
   check='
     [ -z "$(ls -A /data/collections 2>/dev/null)" ] || {
-      echo "the new volume already holds collections, so nothing was moved" >&2; exit 1; }
+      echo "the new volume already holds collections, so this run moved nothing" >&2; exit 1; }
   '
   docker run --rm -v "$volume":/data --entrypoint sh "$image" -c "$check"
   compose stop qdrant-db
@@ -75,6 +75,23 @@ The move saves the old collections to a tar file, which is also the backup, and 
 ```
 
 Once Qdrant serves the old collections again, remove the old container with the `docker rm` command that the move prints. `--remove-orphans` would also delete the old container of any other service that is not moved yet.
+
+**If the move says that the new volume already holds collections**, the old container still has all the old ones. Stop it with `docker stop`, start the new service with the first command below, and list its collections. The move puts all collections in place in one step, so if an earlier run was interrupted after that step, they are all there and the move is done. Otherwise the volume was already in use: serve the old collections on another port from a copy of the old container (`docker ps -a` shows its ID), and copy each missing one as a snapshot. `KEY` is the API key from the compose file, and the first `curl` prints the snapshot's name. **The upload replaces a collection with the same name**, so copy only names that the new service does not have.
+
+```bash
+docker compose up -d --wait --force-recreate qdrant-db
+docker commit OLD_CONTAINER old-qdrant
+docker run -d --name old-qdrant -p 127.0.0.1:6343:6333 old-qdrant
+
+curl -H "api-key: $KEY" -X POST http://127.0.0.1:6343/collections/NAME/snapshots
+curl -H "api-key: $KEY" -o NAME.snapshot \
+  http://127.0.0.1:6343/collections/NAME/snapshots/SNAPSHOT
+curl -H "api-key: $KEY" -F snapshot=@NAME.snapshot \
+  "http://127.0.0.1:6333/collections/NAME/snapshots/upload?priority=snapshot"
+
+docker rm -f old-qdrant
+docker rmi old-qdrant
+```
 
 Qdrant 1.21 opens collections that 1.20.4 wrote and does not rebuild their indexes when it starts. 1.20.4 also opens collections that 1.21 created or changed. An index that 1.21 builds later uses its new default method for segments of 30,000 points or more. To keep the earlier method for a collection, set `hnsw_config.indexing_algorithm` to `hnsw` on it.
 

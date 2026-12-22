@@ -376,7 +376,9 @@ the old objects in every case. If the move fails, run it again before any `up`.
   volume=$(docker inspect -f '{{range .Mounts}}{{.Name}}{{end}}' "$new")
   check='
     ! ls -A /data | grep -qvxE "[.]minio[.]sys|[.]restore" || {
-      echo "the new volume already holds objects, so nothing was moved" >&2; exit 1; }
+      echo "the new volume already holds objects, so this run moved nothing" >&2
+      [ ! -e /data/.restore ] || echo "an earlier move stopped halfway: some old objects may be missing" >&2
+      exit 1; }
   '
   docker run --rm -v "$volume":/data alpine sh -c "$check"
   compose stop objects
@@ -402,6 +404,25 @@ the old objects in every case. If the move fails, run it again before any `up`.
 Once MinIO serves the old objects again, remove the old container with the
 `docker rm` command that the move prints. `--remove-orphans` would also delete
 the old container of any other service that is not moved yet.
+
+**If the move says that the new volume already holds objects**, the old
+container still has all the old ones. Stop it with `docker stop`, start the new
+service with the first command below, and look at its buckets. If an earlier run
+was interrupted at its very end, everything may be there already. If the move
+also says that an earlier one stopped halfway, or if objects are missing, serve
+the old objects on another port from a copy of the old container
+(`docker ps -a` shows its ID), and copy what is missing with an S3 client.
+Do not copy over objects that are newer in the new volume.
+
+```bash
+docker compose -f docker-compose.example.yml up -d --wait --force-recreate objects
+docker commit OLD_CONTAINER old-minio
+docker run -d --name old-minio -p 127.0.0.1:9100:9000 old-minio
+
+# copy from http://127.0.0.1:9100 to http://127.0.0.1:9000, then:
+docker rm -f old-minio
+docker rmi old-minio
+```
 
 Qdrant keeps its collections on the `qdrant-data` named volume. Earlier versions
 of this file ran it as `qdrant`, with its collections in `/qdrant/storage`
@@ -446,7 +467,7 @@ any `up`. `docker start` with the old container brings the old service back.
   image=$(docker inspect -f '{{.Config.Image}}' "$new")
   check='
     [ -z "$(ls -A /data/collections 2>/dev/null)" ] || {
-      echo "the new volume already holds collections, so nothing was moved" >&2; exit 1; }
+      echo "the new volume already holds collections, so this run moved nothing" >&2; exit 1; }
   '
   docker run --rm -v "$volume":/data --entrypoint sh "$image" -c "$check"
   compose stop qdrant-db
@@ -471,6 +492,32 @@ any `up`. `docker start` with the old container brings the old service back.
 Once Qdrant serves the old collections again, remove the old container with the
 `docker rm` command that the move prints. `--remove-orphans` would also delete
 the old container of any other service that is not moved yet.
+
+**If the move says that the new volume already holds collections**, the old
+container still has all the old ones. Stop it with `docker stop`, start the new
+service with the first command below, and list its collections. The move puts
+all collections in place in one step, so if an earlier run was interrupted
+after that step, they are all there and the move is done. Otherwise the volume
+was already in use: serve the old collections on another port from a copy of the
+old container (`docker ps -a` shows its ID), and copy each missing one as a
+snapshot. `KEY` is the API key from the compose file, and the first `curl`
+prints the snapshot's name. **The upload replaces a collection with the same
+name**, so copy only names that the new service does not have.
+
+```bash
+docker compose -f docker-compose.example.yml up -d --wait --force-recreate qdrant-db
+docker commit OLD_CONTAINER old-qdrant
+docker run -d --name old-qdrant -p 127.0.0.1:6343:6333 old-qdrant
+
+curl -H "api-key: $KEY" -X POST http://127.0.0.1:6343/collections/NAME/snapshots
+curl -H "api-key: $KEY" -o NAME.snapshot \
+  http://127.0.0.1:6343/collections/NAME/snapshots/SNAPSHOT
+curl -H "api-key: $KEY" -F snapshot=@NAME.snapshot \
+  "http://127.0.0.1:6333/collections/NAME/snapshots/upload?priority=snapshot"
+
+docker rm -f old-qdrant
+docker rmi old-qdrant
+```
 
 Qdrant 1.21 opens collections that 1.20.4 wrote and does not rebuild their
 indexes when it starts. 1.20.4 also opens collections that 1.21 created or
