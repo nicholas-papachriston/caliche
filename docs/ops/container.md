@@ -76,19 +76,33 @@ The move saves the old collections to a tar file, which is also the backup, and 
 
 Once Qdrant serves the old collections again, remove the old container with the `docker rm` command that the move prints. `--remove-orphans` would also delete the old container of any other service that is not moved yet.
 
-**If the move says that the new volume already holds collections**, the old container still has all the old ones. Stop it with `docker stop`, start the new service with the first command below, and list its collections. The move puts all collections in place in one step, so if an earlier run was interrupted after that step, they are all there and the move is done. Otherwise the volume was already in use: serve the old collections on another port from a copy of the old container (`docker ps -a` shows its ID), and copy each missing one as a snapshot. `KEY` is the API key from the compose file, and the first `curl` prints the snapshot's name. **The upload replaces a collection with the same name**, so copy only names that the new service does not have.
+Snapshots that you made yourself are not moved. The old container keeps them in `/qdrant/snapshots`, and `docker rm` deletes them; copy them out first with `docker cp` if you need them. Caliche makes none.
+
+**If the move says that the new volume already holds collections**, the old container still has all the old ones. Stop it with `docker stop`, start the new service with the first command below, and list its collections. The move puts all collections in place in one step, so if an earlier run was interrupted after that step, they are all there and the move is done. Otherwise the volume was already in use: serve the old collections on another port from a copy of the old container (`docker ps -a` shows its ID), and copy each one as a snapshot. `KEY` is the API key from the compose file, and the first `curl` prints the snapshot's name.
+
+**The upload replaces a collection with the same name.** If the new service does not have the collection, use its old name as `NEW_NAME`. If both have it, for example because Caliche created it again, use a name that is not taken, and then decide which points to keep. **Do not remove the old container until every collection is copied and checked, and you have decided about each name that both have.**
 
 ```bash
-docker compose up -d --wait --force-recreate qdrant-db
+COMPOSE_REMOVE_ORPHANS=0 docker compose up -d --wait --force-recreate qdrant-db
 docker commit OLD_CONTAINER old-qdrant
-docker run -d --name old-qdrant -p 127.0.0.1:6343:6333 old-qdrant
+docker run -d --name old-qdrant --label com.docker.compose.project=old-copy \
+  -p 127.0.0.1:6343:6333 old-qdrant
 
-curl -H "api-key: $KEY" -X POST http://127.0.0.1:6343/collections/NAME/snapshots
-curl -H "api-key: $KEY" -o NAME.snapshot \
+# for each collection:
+curl --fail-with-body -H "api-key: $KEY" -X POST \
+  http://127.0.0.1:6343/collections/NAME/snapshots
+curl --fail-with-body -H "api-key: $KEY" -o NAME.snapshot \
   http://127.0.0.1:6343/collections/NAME/snapshots/SNAPSHOT
-curl -H "api-key: $KEY" -F snapshot=@NAME.snapshot \
-  "http://127.0.0.1:6333/collections/NAME/snapshots/upload?priority=snapshot"
+curl --fail-with-body -H "api-key: $KEY" -F snapshot=@NAME.snapshot \
+  "http://127.0.0.1:6333/collections/NEW_NAME/snapshots/upload?priority=snapshot"
 
+# both counts must be the same:
+curl --fail-with-body -H "api-key: $KEY" --json '{"exact": true}' \
+  http://127.0.0.1:6343/collections/NAME/points/count
+curl --fail-with-body -H "api-key: $KEY" --json '{"exact": true}' \
+  http://127.0.0.1:6333/collections/NEW_NAME/points/count
+
+# when every copy is checked:
 docker rm -f old-qdrant
 docker rmi old-qdrant
 ```
