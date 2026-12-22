@@ -340,34 +340,49 @@ so a plain `up` on this file leaves the old `minio` container in place as an
 orphan, with its objects. Until the move, that `up` cannot start `objects`,
 because the old container still holds port 9000 (`port is already allocated`),
 and the old container keeps serving its objects.
-Do not pass `--remove-orphans` before the move. The move saves the old objects
-to a tar file (which is also the backup), stops if that fails or the tar holds
-no files, restores them into the new volume while its MinIO is stopped, and
-starts MinIO:
+
+**Before the move, do not run any of these: each deletes the old container and
+its objects.** `up --remove-orphans`, `down --remove-orphans`, and `down` with
+the earlier version of this file. A plain `up` or `down` with this file keeps
+the old container.
+
+The move saves the old objects to a tar file (which is also the backup), stops
+if that fails or the tar holds no files, restores them into the new volume
+while its MinIO is stopped, and starts MinIO. It runs only once, because a
+second run would replace newer objects with the old ones:
 
 ```bash
 (
   set -e
   compose() { docker compose -f docker-compose.example.yml "$@"; }
+  [ ! -e minio-data.tar ] || {
+    echo "minio-data.tar exists: the move has run. Delete it only if that run failed." >&2
+    exit 1
+  }
   compose up --no-start objects
   new=$(compose ps -aq objects)
   project=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$new")
   old=$(docker ps -aq --filter "label=com.docker.compose.project=$project" \
     --filter label=com.docker.compose.service=minio)
   [ -n "$old" ]
+  volume=$(docker inspect -f '{{range .Mounts}}{{.Name}}{{end}}' "$new")
+  docker run --rm -v "$volume":/data alpine sh -c '
+    [ ! -e /data/.moved ] || { echo "the volume already has the old objects" >&2; exit 1; }'
   compose stop objects
   docker stop "$old"
   docker cp "$old":/tmp/data - > minio-data.tar
   tar -tf minio-data.tar | grep -qv '/$'
-  volume=$(docker inspect -f '{{range .Mounts}}{{.Name}}{{end}}' "$new")
-  docker run --rm -i -v "$volume":/data alpine \
-    sh -c 'tar -x -C /data --strip-components=1 && chown -R 65532:65532 /data' < minio-data.tar
-  compose up -d --wait objects
+  docker run --rm -i -v "$volume":/data alpine sh -c '
+    tar -x -C /data --strip-components=1 && chown -R 65532:65532 /data &&
+      touch /data/.moved' < minio-data.tar
+  compose up -d --wait --force-recreate objects
+  echo "When MinIO serves the old objects, remove the old container: docker rm $old"
 )
 ```
 
-Once MinIO serves the old objects again, remove the old container with
-`docker compose -f docker-compose.example.yml up -d --remove-orphans`.
+Once MinIO serves the old objects again, remove the old container with the
+`docker rm` command that the move prints. `--remove-orphans` would also delete
+the old container of any other service that is not moved yet.
 
 Milvus keeps its data on three named volumes: `milvus-etcd` (metadata),
 `milvus-objects` (segment objects), and `milvus-data`. Back up all three
@@ -378,38 +393,53 @@ objects in `/tmp/data` inside the container and no volume. The service is now
 `milvus-objects`, so a plain `up` on this file leaves the old `milvus-minio`
 container in place as an orphan, with its objects, and starts Milvus against
 the new, empty `milvus-objects` volume. Milvus cannot load its collections until
-the objects are moved. Do not pass `--remove-orphans` before the move. The move
-saves the old objects to a tar file (which is also the backup), stops if that
-fails or the tar holds no files, restores them into the new volume while its
-MinIO is stopped, and restarts Milvus:
+the objects are moved.
+
+**Before the move, do not run any of these: each deletes the old container and
+its objects.** `up --remove-orphans`, `down --remove-orphans`, and `down` with
+the earlier version of this file. A plain `up` or `down` with this file keeps
+the old container.
+
+The move saves the old objects to a tar file (which is also the backup), stops
+if that fails or the tar holds no files, restores them into the new volume
+while its MinIO is stopped, and restarts Milvus. It runs only once, so
+that it cannot replace newer objects with old ones:
 
 ```bash
 (
   set -e
   compose() { docker compose -f docker-compose.example.yml --profile milvus "$@"; }
+  [ ! -e milvus-minio-data.tar ] || {
+    echo "milvus-minio-data.tar exists: the move has run. Delete it only if that run failed." >&2
+    exit 1
+  }
   compose up --no-start milvus-objects
   new=$(compose ps -aq milvus-objects)
   project=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$new")
   old=$(docker ps -aq --filter "label=com.docker.compose.project=$project" \
     --filter label=com.docker.compose.service=milvus-minio)
   [ -n "$old" ]
+  volume=$(docker inspect -f '{{range .Mounts}}{{.Name}}{{end}}' "$new")
+  docker run --rm -v "$volume":/data alpine sh -c '
+    [ ! -e /data/.moved ] || { echo "the volume already has the old objects" >&2; exit 1; }'
   compose stop milvus milvus-objects
   docker stop "$old"
   docker cp "$old":/tmp/data - > milvus-minio-data.tar
   tar -tf milvus-minio-data.tar | grep -qv '/$'
-  volume=$(docker inspect -f '{{range .Mounts}}{{.Name}}{{end}}' "$new")
-  docker run --rm -i -v "$volume":/data alpine \
-    sh -c 'tar -x -C /data --strip-components=1 && chown -R 65532:65532 /data' < milvus-minio-data.tar
+  docker run --rm -i -v "$volume":/data alpine sh -c '
+    tar -x -C /data --strip-components=1 && chown -R 65532:65532 /data &&
+      touch /data/.moved' < milvus-minio-data.tar
   compose up -d --wait milvus
+  echo "When Milvus reads its collections, remove the old container: docker rm $old"
 )
 ```
 
-Once Milvus reads its collections again, remove the old container with
-`docker compose -f docker-compose.example.yml --profile milvus up -d --remove-orphans`.
+Once Milvus reads its collections again, remove the old container with the
+`docker rm` command that the move prints, not with `--remove-orphans`.
 
 If the old stack's Milvus data was written by an older 2.5 release (the earlier
 pin was `v2.5.10`), the 2.6 step below applies as well. Run the move before any
-plain `up`, with its last line, `compose up -d --wait milvus`, replaced by this
+plain `up`, with its `compose up -d --wait milvus` line replaced by this
 `v2.5.27` start, and then start the pinned image:
 
 ```bash
