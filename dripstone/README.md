@@ -331,6 +331,93 @@ volume that holds a type or index only Redis 8 has, such as a vector set, a
 JSON document or a search index, stops Redis 7.4 at startup. Back up the volume
 before the first start on 8.2 if you may need to return.
 
+Redis keeps its keys on the `redis-data` named volume, so they outlive `down`.
+Earlier versions of this file ran it as `redis`, with its keys on an unnamed
+volume that `down` leaves behind. The service is now `redis-db`, so a plain `up`
+on this file leaves the old `redis` container in place as an orphan, with its
+keys. Until the move, that `up` cannot start `redis-db`, because the old
+container still holds port 6379 (`port is already allocated`), and the old
+container keeps serving its keys.
+
+**If you need the existing keys, you must move them once.** If not, remove the
+old container with `docker rm -fv` and its ID.
+
+**Before the move, do not run any of these: each deletes the old container, and
+its keys then stay only on an unnamed volume that `docker volume prune`
+deletes.**
+
+- `up --remove-orphans`, or `down --remove-orphans`. Compose suggests
+  `--remove-orphans` when it sees the old container; ignore that until the move
+  is done.
+- `up` or `down` with `COMPOSE_REMOVE_ORPHANS=1` in the environment or in
+  `.env`.
+- `down` with the earlier version of this file.
+- `docker container prune` or `docker system prune` while the old container is
+  stopped. The move stops it.
+
+A plain `up` or `down` with this file keeps the old container.
+
+The move stops the old Redis, which saves its keys, copies the saved file to
+`redis-dump.rdb`, which is also the backup, and puts it on the new volume while
+the new Redis is stopped. If the new volume already holds keys, it copies
+nothing and leaves the new Redis stopped. The old container keeps the old keys
+in every case. If the move fails, run it again before any `up`. `docker start`
+with the old container brings the old service back.
+
+```bash
+(
+  set -e
+  compose() { COMPOSE_REMOVE_ORPHANS=0 docker compose -f docker-compose.example.yml "$@"; }
+  compose up --no-start redis-db
+  new=$(compose ps -aq redis-db)
+  project=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$new")
+  old=$(docker ps -aq --filter "label=com.docker.compose.project=$project" \
+    --filter label=com.docker.compose.service=redis)
+  [ -n "$old" ] || { echo "no old redis container in project $project" >&2; exit 1; }
+  volume=$(docker inspect -f '{{range .Mounts}}{{.Name}}{{end}}' "$new")
+  image=$(docker inspect -f '{{.Config.Image}}' "$new")
+  compose stop redis-db
+  docker run --rm -v "$volume":/data --entrypoint sh "$image" -c '
+    [ ! -e /data/dump.rdb ] ||
+      redis-check-rdb /data/dump.rdb | grep -qxF "[info] 0 keys read"' || {
+    echo "the new volume holds keys or cannot be read, so this run moved nothing" >&2; exit 1; }
+  docker stop -t 120 "$old"
+  [ "$(docker inspect -f '{{.State.ExitCode}}' "$old")" = 0 ] || {
+    echo "the old Redis did not save at its last stop: docker start $old, then run this again" >&2
+    exit 1; }
+  docker cp "$old":/data/dump.rdb redis-dump.rdb
+  docker run --rm -i -v "$volume":/data --entrypoint sh "$image" -c '
+    set -e
+    cat > /data/restore.rdb
+    redis-check-rdb /data/restore.rdb
+    mv /data/restore.rdb /data/dump.rdb' < redis-dump.rdb
+  compose up -d --wait --force-recreate redis-db
+  echo "When Redis serves the old keys, remove the old container: docker rm -v $old"
+)
+```
+
+Once Redis serves the old keys again, remove the old container with the
+`docker rm` command that the move prints. `--remove-orphans` would also delete
+the old container of any other service that is not moved yet.
+
+**If the move says that the new volume holds keys**, an earlier run may have
+finished, or the new Redis was already in use. The old container still has all
+the old keys. Start the new Redis and look (`docker ps -a` shows the ID of the
+old container):
+
+```bash
+docker stop OLD_CONTAINER
+COMPOSE_REMOVE_ORPHANS=0 docker compose -f docker-compose.example.yml up -d --wait --force-recreate redis-db
+```
+
+If the old keys are there, the move is done. Otherwise decide which keys to
+keep. To go on with the new ones, leave it as it is. To read the old ones, run
+`docker compose -f docker-compose.example.yml stop redis-db` and `docker start`
+with the old container: it serves them on the same port. **Do not remove the old
+container until you have copied what you need.**
+
+Valkey has no named volume, so it starts empty after `down`.
+
 The default `objects` service is MinIO. It keeps its objects on the `objects`
 named volume.
 
