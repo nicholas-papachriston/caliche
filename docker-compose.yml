@@ -13,6 +13,8 @@ services:
     volumes:
       - redis-data:/data
     command: ["sh", "-c", "exec redis-server --requirepass \"$$REDIS_PASSWORD\""]
+    # Redis saves its keys when it stops. The default is 10 seconds, then it is killed.
+    stop_grace_period: 2m
     healthcheck:
       test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" ping | grep -q PONG"]
       interval: 5s
