@@ -7,6 +7,7 @@ use async_trait::async_trait;
 
 use super::config::{DeferredIndexState, IndexUpdateMode, IndexedBackendConfig};
 use super::namespaced::{NamespacedIndex, index_key};
+use crate::backend::shared::belongs_to_document;
 use crate::core::{Capabilities, Chunk, SearchQuery, SearchResult};
 use crate::embedding::{EmbeddingRecord, SimilarityMetric};
 use crate::errors::DripstoneError;
@@ -445,13 +446,12 @@ impl<B: Backend> Backend for IndexedBackend<B> {
         namespace: Option<&str>,
     ) -> Result<usize, DripstoneError> {
         let chunks = self.inner.list(namespace, None).await?;
-        let prefix = format!("{doc_id}#");
         // Without a namespace, `list` covers all of them and the delete only
         // the default one.
         let keys: Vec<String> = chunks
             .iter()
             .filter(|c| {
-                c.id.starts_with(&prefix)
+                belongs_to_document(c, doc_id)
                     && c.namespace.as_deref().unwrap_or("default") == namespace.unwrap_or("default")
             })
             .map(|c| index_key(&c.id, namespace))

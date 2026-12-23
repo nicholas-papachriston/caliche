@@ -9,6 +9,7 @@
 
 pub mod cache;
 
+use crate::core::Chunk;
 use crate::embedding::EmbeddingRecord;
 use parking_lot::RwLock;
 use std::collections::HashMap;
@@ -178,6 +179,13 @@ impl ChunkKey {
             id: id.to_string(),
         }
     }
+}
+
+/// Whether deleting the document `doc_id` deletes `chunk`. The chunk ID alone
+/// does not say it: a document ID can contain `#`.
+#[must_use]
+pub fn belongs_to_document(chunk: &Chunk, doc_id: &str) -> bool {
+    chunk.doc_id == doc_id || chunk.id == doc_id
 }
 
 /// Build a composite key from namespace and ID

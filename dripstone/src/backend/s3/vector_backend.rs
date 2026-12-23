@@ -360,13 +360,7 @@ impl S3VectorBackend {
     ) -> Chunk {
         let (namespace, id) = Self::parse_key(&result.key);
 
-        // Parse doc_id and chunk_index from id (format: "doc-id#chunk-index")
-        let (doc_id, chunk_index) = if let Some((doc_id, idx_str)) = id.split_once('#') {
-            let idx = idx_str.parse::<usize>().unwrap_or(0);
-            (doc_id.to_string(), idx)
-        } else {
-            (id, 0)
-        };
+        let (doc_id, chunk_index) = document_and_index(&id);
 
         let metadata = Self::metadata_from_s3(result.metadata.as_ref());
         let vector = if include_vector {
@@ -474,13 +468,7 @@ impl S3VectorBackend {
     fn retrieved_vector_to_chunk(retrieved: &super::vectors::RetrievedVector) -> Chunk {
         let (namespace, id) = Self::parse_key(&retrieved.key);
 
-        // Parse doc_id and chunk_index from id
-        let (doc_id, chunk_index) = if let Some((doc_id, idx_str)) = id.split_once('#') {
-            let idx = idx_str.parse::<usize>().unwrap_or(0);
-            (doc_id.to_string(), idx)
-        } else {
-            (id, 0)
-        };
+        let (doc_id, chunk_index) = document_and_index(&id);
 
         let metadata = Self::metadata_from_s3(retrieved.metadata.as_ref());
 
@@ -625,7 +613,7 @@ impl Backend for S3VectorBackend {
             .into_iter()
             .filter(|k| {
                 let (_, id) = Self::parse_key(k);
-                id.starts_with(&format!("{doc_id}#")) || id == doc_id
+                id == doc_id || document_and_index(&id).0 == doc_id
             })
             .collect();
 
@@ -780,6 +768,14 @@ impl Backend for S3VectorBackend {
     }
 }
 
+/// The document ID and index in a chunk ID (`<doc_id>#<index>`). S3 Vectors
+/// stores nothing else to tell them apart. The document ID can contain `#`.
+fn document_and_index(id: &str) -> (&str, usize) {
+    id.rsplit_once('#').map_or((id, 0), |(doc_id, index)| {
+        (doc_id, index.parse().unwrap_or(0))
+    })
+}
+
 /// A missing vector key is `Ok(None)`. A missing index or bucket stays an error.
 fn absent_vector_key(err: &DripstoneError) -> bool {
     if !err.is_not_found() {
@@ -794,8 +790,15 @@ fn absent_vector_key(err: &DripstoneError) -> bool {
 
 #[cfg(test)]
 mod absent_key_tests {
-    use super::absent_vector_key;
+    use super::{absent_vector_key, document_and_index};
     use crate::errors::DripstoneError;
+
+    #[test]
+    fn a_document_id_can_contain_a_hash_sign() {
+        assert_eq!(document_and_index("a#3"), ("a", 3));
+        assert_eq!(document_and_index("a#b#3"), ("a#b", 3));
+        assert_eq!(document_and_index("a"), ("a", 0));
+    }
 
     #[test]
     fn missing_vector_key_is_absent_and_missing_index_is_not() {

@@ -44,7 +44,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use tracing::{debug, info};
 
-use crate::backend::shared::ChunkKey;
+use crate::backend::shared::{ChunkKey, belongs_to_document};
 use crate::core::{Capabilities, Chunk, SearchQuery, SearchResult};
 use crate::errors::DripstoneError;
 use crate::traits::Backend;
@@ -767,11 +767,6 @@ impl Backend for SqliteBackend {
 
         Ok(chunks)
     }
-}
-
-/// Whether deleting the document `doc_id` deletes `chunk`.
-fn belongs_to_document(chunk: &Chunk, doc_id: &str) -> bool {
-    chunk.doc_id == doc_id || chunk.id == doc_id
 }
 
 /// Whether `chunk` satisfies `query.filter` (if any).

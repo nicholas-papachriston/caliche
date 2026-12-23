@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 
+use crate::backend::shared::belongs_to_document;
 use crate::core::{Capabilities, Chunk, FullTextQuery, SearchQuery, SearchResult};
 use crate::errors::DripstoneError;
 use crate::fts::{FullTextIndex, InMemoryFullTextIndex};
@@ -218,7 +219,7 @@ impl<B: Backend> Backend for FullTextIndexedBackend<B> {
         let chunks = self.inner.list(namespace, None).await?;
         let matching: Vec<(String, Option<String>)> = chunks
             .iter()
-            .filter(|chunk| chunk.doc_id == doc_id || chunk.id == doc_id)
+            .filter(|chunk| belongs_to_document(chunk, doc_id))
             .map(|chunk| (chunk.id.clone(), chunk.namespace.clone()))
             .collect();
         let deleted = self.inner.delete_document(doc_id, namespace).await?;
