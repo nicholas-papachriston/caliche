@@ -1,6 +1,8 @@
 #![cfg(feature = "qdrant-grpc-backend")]
 
 mod common;
+#[path = "common/incremental.rs"]
+mod incremental;
 
 use dripstone::backend::qdrant::{QdrantBackend, QdrantGrpcBackendOptions};
 use dripstone::core::{Chunk, Metric, SearchQuery};
@@ -222,4 +224,39 @@ async fn test_qdrant_grpc_rejects_a_stored_distance_that_differs() {
         after_delete.to_string().starts_with(REFUSED),
         "{after_delete}"
     );
+}
+
+/// Another client deletes the collection. A running store with incremental
+/// indexing puts back the whole document, not only the chunk that changed.
+#[tokio::test]
+async fn test_qdrant_grpc_restores_a_deleted_collection() -> Result<(), dripstone::DripstoneError> {
+    const NAMESPACE: &str = "test_grpc_restore";
+    let grpc_url =
+        std::env::var("QDRANT_GRPC_URL").unwrap_or_else(|_| "http://localhost:6334".to_string());
+    let mut options = QdrantGrpcBackendOptions::new(grpc_url.clone(), 3);
+    options.api_key = common::qdrant_api_key();
+    let (store, embedder) = incremental::incremental(QdrantBackend::with_options(options).await?);
+    let _ = store.delete_namespace(NAMESPACE).await;
+
+    incremental::ingest(&store, NAMESPACE, incremental::TEXTS).await?;
+    embedder.take();
+    incremental::ingest(&store, NAMESPACE, incremental::TEXTS).await?;
+    assert_eq!(embedder.take(), Vec::<String>::new());
+
+    let deleted = qdrant_client::Qdrant::from_url(&grpc_url)
+        .api_key(common::qdrant_api_key())
+        .build()
+        .expect("failed to create the other client")
+        .delete_collection("embeddings_test_grpc_restore")
+        .await
+        .expect("delete failed");
+    assert!(deleted.result);
+
+    incremental::ingest(&store, NAMESPACE, incremental::TEXTS).await?;
+    assert_eq!(
+        incremental::stored(&store, NAMESPACE).await?,
+        incremental::all_stored()
+    );
+    assert_eq!(embedder.take(), incremental::TEXTS);
+    store.delete_namespace(NAMESPACE).await
 }

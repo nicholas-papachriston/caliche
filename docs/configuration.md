@@ -177,6 +177,8 @@ Workspace search is off: the saved index was built with <saved provider and mode
 
 Choose the earlier model again to use the index as it is, or run `/reindex`. An index that an earlier version of Caliche saved is still used, and one line per start asks for `/reindex` until the index is built again. When that index does not record its embedding model, the line also says that Caliche cannot tell whether the model has changed since.
 
+Earlier versions could also leave the old text of an edited chunk in a saved index (about 1 edit in 256). `/reindex` repairs that too.
+
 ## Runtime identity and caching
 
 `AgentClient` reads `server.lock` to find a running local API process.

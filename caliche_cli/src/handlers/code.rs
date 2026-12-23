@@ -18,7 +18,6 @@ use caliche::harness::{
 };
 use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
-use std::sync::Arc;
 
 impl CodeArgs {
     /// Build handler args from the `code` subcommand fields and top-level provider/model flags.
