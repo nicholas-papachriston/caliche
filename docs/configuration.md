@@ -159,6 +159,8 @@ Compaction and the context meter (`/context`, `/context-window`) use the same wi
 
 ## Workspace search and embeddings
 
+In earlier versions, removing a file could also drop files with a similar name from the saved index, for example `my-notes.md` with `my_notes.md`. Search then did not find them. To repair the index, run `/reindex` once in the REPL in that workspace. The files themselves were not touched.
+
 At startup, the REPL sends one embedding request to check the embedding provider before it indexes the workspace. When the provider answers with an error that a retry cannot fix, such as `400` or `404` for an embedding model that is not on disk, the REPL prints one line and goes on without workspace search:
 
 ```text
@@ -167,7 +169,17 @@ Workspace search is off for this session: <the provider's error>. Load or downlo
 
 Nothing more is sent to the embedding provider in that session, unless you run `/reindex` or choose a provider with `/embedding`. The same happens when such an error comes later, while the workspace is being indexed. Errors that a retry can fix (timeouts, `408`, `429` and `5xx`) do not turn off workspace search.
 
-A `--workspace-embed` run can keep the index that an earlier run saved, and reads only the files that changed. Earlier versions could leave the old text of an edited chunk in that index (about 1 edit in 256). To repair it, run `/reindex` once in the REPL in that workspace.
+The index is saved under `~/.caliche/workspaces` and is used again at the next start. Only files that are new or changed, or whose text is missing from the index, are sent to the embedding provider. `/reindex` clears the index and embeds every file again. The app never does that by itself, because it can cost money.
+
+A saved index works only with the provider, model and dimension that built it. When they differ, the index is kept, workspace search stays off, and one line says so:
+
+```text
+Workspace search is off: the saved index was built with <saved provider and model>, not <current provider and model>. Run /reindex in the REPL to build it again.
+```
+
+Choose the earlier model again to use the index as it is, or run `/reindex`. An index that an earlier version of Caliche saved is still used, and one line per start asks for `/reindex` until the index is built again. When that index does not record its embedding model, the line also says that Caliche cannot tell whether the model has changed since.
+
+Earlier versions could also leave the old text of an edited chunk in a saved index (about 1 edit in 256). `/reindex` repairs that too.
 
 ## Runtime identity and caching
 

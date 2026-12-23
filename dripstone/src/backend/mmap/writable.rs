@@ -1,6 +1,6 @@
 //! Writable in-memory store for [`super::MmapBackend`] with periodic mmap snapshots.
 //!
-//! Authoritative data lives in a hash map keyed by composite `(namespace,id)` keys.
+//! Authoritative data lives in a hash map keyed by namespace and ID.
 //! On flush, vectors are sorted and written via the selected mmap writer.
 
 use std::collections::HashMap;
@@ -8,13 +8,13 @@ use std::path::Path;
 
 use crate::backend::mmap::codec::{write_dripstone_mmap_with_encoding, write_empty_snapshot};
 use crate::backend::mmap::format::VectorEncoding;
-use crate::backend::shared::build_composite_key;
+use crate::backend::shared::ChunkKey;
 use crate::core::{Chunk, SearchQuery, SearchResult};
 use crate::errors::DripstoneError;
 
 /// In-memory authoritative store for read-write mmap backends.
 pub struct WritableStore {
-    chunks: HashMap<String, Chunk>,
+    chunks: HashMap<ChunkKey, Chunk>,
     ops_since_flush: usize,
     flush_every: usize,
     file_path: String,
@@ -43,7 +43,7 @@ impl WritableStore {
     /// Add chunks read from an existing snapshot. They count as already flushed.
     pub fn load(&mut self, chunks: Vec<Chunk>) {
         for c in chunks {
-            let k = build_composite_key(c.namespace.as_deref(), &c.id);
+            let k = ChunkKey::new(&c.id, c.namespace.as_deref());
             self.chunks.insert(k, c);
         }
     }
@@ -75,7 +75,7 @@ impl WritableStore {
         }
         self.validate_dimension(new_chunks)?;
         for c in new_chunks {
-            let k = build_composite_key(c.namespace.as_deref(), &c.id);
+            let k = ChunkKey::new(&c.id, c.namespace.as_deref());
             self.chunks.insert(k, c.clone());
         }
         self.add_ops_and_maybe_flush(new_chunks.len())
@@ -105,8 +105,8 @@ impl WritableStore {
         }
         let mut list: Vec<Chunk> = self.chunks.values().cloned().collect();
         list.sort_by(|a, b| {
-            let ka = build_composite_key(a.namespace.as_deref(), &a.id);
-            let kb = build_composite_key(b.namespace.as_deref(), &b.id);
+            let ka = ChunkKey::new(&a.id, a.namespace.as_deref());
+            let kb = ChunkKey::new(&b.id, b.namespace.as_deref());
             ka.cmp(&kb)
         });
         let path = Path::new(&self.file_path);
@@ -128,7 +128,7 @@ impl WritableStore {
         id: &str,
         namespace: Option<&str>,
     ) -> Result<Option<u64>, DripstoneError> {
-        let k = build_composite_key(namespace, id);
+        let k = ChunkKey::new(id, namespace);
         let removed = self.chunks.remove(&k).is_some();
         if removed {
             self.add_ops_and_maybe_flush(1)
@@ -142,7 +142,7 @@ impl WritableStore {
         doc_id: &str,
         namespace: Option<&str>,
     ) -> Result<(usize, Option<u64>), DripstoneError> {
-        let keys: Vec<String> = self
+        let keys: Vec<ChunkKey> = self
             .chunks
             .iter()
             .filter(|(_, c)| {
@@ -170,13 +170,10 @@ impl WritableStore {
     }
 
     pub fn delete_namespace(&mut self, namespace: &str) -> Result<Option<u64>, DripstoneError> {
-        let keys: Vec<String> = self
+        let keys: Vec<ChunkKey> = self
             .chunks
             .keys()
-            .filter(|key| {
-                let (ns, _) = crate::backend::shared::parse_composite_key(key);
-                ns.map_or_else(|| namespace == "default", |ns_val| ns_val == namespace)
-            })
+            .filter(|key| key.namespace == namespace)
             .cloned()
             .collect();
         if keys.is_empty() {
@@ -190,7 +187,7 @@ impl WritableStore {
     }
 
     pub fn get(&self, id: &str, namespace: Option<&str>) -> Option<Chunk> {
-        let k = build_composite_key(namespace, id);
+        let k = ChunkKey::new(id, namespace);
         self.chunks.get(&k).cloned()
     }
 
@@ -214,8 +211,8 @@ impl WritableStore {
             .cloned()
             .collect();
         out.sort_by(|a, b| {
-            let ka = build_composite_key(a.namespace.as_deref(), &a.id);
-            let kb = build_composite_key(b.namespace.as_deref(), &b.id);
+            let ka = ChunkKey::new(&a.id, a.namespace.as_deref());
+            let kb = ChunkKey::new(&b.id, b.namespace.as_deref());
             ka.cmp(&kb)
         });
         if let Some(lim) = limit {

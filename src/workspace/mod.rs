@@ -10,7 +10,8 @@ mod git_repos;
 mod gitignore;
 mod indexer;
 mod memory_markdown;
-mod store;
+pub(crate) mod saved_index;
+pub(crate) mod store;
 
 #[cfg(feature = "tools-rag")]
 pub mod manifest;
@@ -19,6 +20,10 @@ mod manifest;
 
 #[cfg(feature = "tools-rag")]
 pub mod watcher;
+
+#[cfg(test)]
+#[cfg(all(feature = "tools-rag", feature = "vector-store-sqlite"))]
+mod stopped_run_tests;
 
 pub use crate::workspace_declaration::{
     ApplyOptions, DEFAULT_WORKSPACE_TOML, WarmStartMcpServer, WarmStartMcpTransport, WarmStartPlan,
@@ -35,6 +40,7 @@ pub use memory_markdown::{
     ensure_workspace_memory_dir, list_workspace_memory_markdown_files,
     write_workspace_memory_markdown,
 };
+pub use saved_index::SavedIndexMismatch;
 pub use store::build_workspace_backend;
 
 #[cfg(feature = "tools-rag")]

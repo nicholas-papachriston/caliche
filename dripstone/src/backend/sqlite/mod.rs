@@ -42,6 +42,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use tracing::{debug, info};
 
+use crate::backend::shared::ChunkKey;
 use crate::core::{Capabilities, Chunk, SearchQuery, SearchResult};
 use crate::errors::DripstoneError;
 use crate::traits::Backend;
@@ -164,8 +165,8 @@ impl CachedChunk {
 pub struct SqliteBackend {
     /// `SQLite` connection pool
     pool: SqlitePool,
-    /// In-memory cache (composite key: "namespace:id")
-    cache: Arc<DashMap<String, CachedChunk>>,
+    /// In-memory cache
+    cache: Arc<DashMap<ChunkKey, CachedChunk>>,
     /// Configuration
     config: SqliteBackendConfig,
 }
@@ -319,7 +320,7 @@ impl SqliteBackend {
 
             let chunk = Chunk::decode_from_sqlite_blob(&chunk_blob)?;
 
-            let key = Self::composite_key(&chunk.id, chunk.namespace.as_deref());
+            let key = ChunkKey::new(&chunk.id, chunk.namespace.as_deref());
             self.cache
                 .insert(key, CachedChunk::new(chunk, self.get_ttl_secs()));
         }
@@ -329,17 +330,6 @@ impl SqliteBackend {
             self.cache.len()
         );
         Ok(())
-    }
-
-    /// Get composite key for cache storage.
-    fn composite_key(id: &str, namespace: Option<&str>) -> String {
-        let ns = namespace.unwrap_or("default");
-        format!("{ns}:{id}")
-    }
-
-    /// Extract namespace from composite key.
-    fn extract_namespace(key: &str) -> &str {
-        key.split(':').next().unwrap_or("default")
     }
 
     /// Start background task to clean up expired cache entries.
@@ -369,13 +359,13 @@ impl SqliteBackend {
 
             if let Some(key) = lru_key {
                 self.cache.remove(&key);
-                debug!("Evicted LRU cache entry: {}", key);
+                debug!("Evicted LRU cache entry: {key:?}");
             }
         }
     }
 
     /// Touch a cache entry to update LRU tracking.
-    fn touch_cache_entry(&self, key: &str) {
+    fn touch_cache_entry(&self, key: &ChunkKey) {
         if let Some(mut entry) = self.cache.get_mut(key) {
             entry.value_mut().touch();
             entry.value_mut().last_accessed = Instant::now();
@@ -392,7 +382,7 @@ impl SqliteBackend {
             | MemoryStrategy::LazyLRU { .. }
             | MemoryStrategy::WriteThrough { .. } => {
                 self.evict_lru_if_needed();
-                let key = Self::composite_key(&chunk.id, chunk.namespace.as_deref());
+                let key = ChunkKey::new(&chunk.id, chunk.namespace.as_deref());
                 self.cache
                     .insert(key, CachedChunk::new(chunk, self.get_ttl_secs()));
             }
@@ -401,7 +391,7 @@ impl SqliteBackend {
 
     /// Get chunk from cache.
     fn get_from_cache(&self, id: &str, namespace: Option<&str>) -> Option<Chunk> {
-        let key = Self::composite_key(id, namespace);
+        let key = ChunkKey::new(id, namespace);
         // Release the DashMap read guard before `touch_cache_entry` takes the
         // write guard on the same shard; holding both deadlocks.
         let cached = match self.cache.get(&key) {
@@ -550,7 +540,7 @@ impl Backend for SqliteBackend {
 
     async fn delete(&self, id: &str, namespace: Option<&str>) -> Result<(), DripstoneError> {
         // Remove from cache
-        let key = Self::composite_key(id, namespace);
+        let key = ChunkKey::new(id, namespace);
         self.cache.remove(&key);
 
         // Delete from SQLite
@@ -574,38 +564,49 @@ impl Backend for SqliteBackend {
         namespace: Option<&str>,
     ) -> Result<usize, DripstoneError> {
         let ns = namespace.unwrap_or("default");
-        let prefix = format!("{doc_id}#");
 
-        // Remove from cache
-        let keys_to_remove: Vec<String> = self
-            .cache
-            .iter()
-            .filter(|entry| {
-                let entry_ns = Self::extract_namespace(entry.key());
-                entry_ns == ns && (entry.chunk.id.starts_with(&prefix) || entry.chunk.id == doc_id)
-            })
-            .map(|entry| entry.key().clone())
-            .collect();
+        self.cache.retain(|key, cached| {
+            key.namespace != ns || !belongs_to_document(&cached.chunk, doc_id)
+        });
 
-        for key in &keys_to_remove {
-            self.cache.remove(key);
-        }
-
-        // Delete from SQLite
+        // The prefix finds the candidates. The stored document ID decides:
+        // `a#0` can be a chunk of `a`, and `a#b#0` is one of `a#b`.
+        // Not LIKE: it ignores case, and `_` and `%` in the ID are wildcards.
         let table_name = &self.config.table_name;
-        let query =
-            format!("DELETE FROM {table_name} WHERE namespace = ? AND (id LIKE ? OR id = ?)");
-
-        let prefix_pattern = format!("{prefix}%");
-        let result = sqlx::query(&query)
+        let query = format!(
+            "SELECT chunk_data FROM {table_name} WHERE namespace = ? \
+             AND (substr(id, 1, length(?)) = ? OR id = ?)"
+        );
+        let prefix = format!("{doc_id}#");
+        let candidates: Vec<Vec<u8>> = sqlx::query_scalar(&query)
             .bind(ns)
-            .bind(&prefix_pattern)
+            .bind(&prefix)
+            .bind(&prefix)
             .bind(doc_id)
-            .execute(&self.pool)
+            .fetch_all(&self.pool)
             .await
-            .map_err(|e| DripstoneError::storage(format!("Failed to delete document: {e}")))?;
+            .map_err(|e| DripstoneError::storage(format!("Failed to find document: {e}")))?;
 
-        usize::try_from(result.rows_affected())
+        let failed =
+            |e: sqlx::Error| DripstoneError::storage(format!("Failed to delete document: {e}"));
+        let delete = format!("DELETE FROM {table_name} WHERE id = ? AND namespace = ?");
+        let mut deleted = 0;
+        let mut transaction = self.pool.begin().await.map_err(failed)?;
+        for blob in candidates {
+            let chunk = Chunk::decode_from_sqlite_blob(&blob)?;
+            if belongs_to_document(&chunk, doc_id) {
+                let result = sqlx::query(&delete)
+                    .bind(&chunk.id)
+                    .bind(ns)
+                    .execute(&mut *transaction)
+                    .await
+                    .map_err(failed)?;
+                deleted += result.rows_affected();
+            }
+        }
+        transaction.commit().await.map_err(failed)?;
+
+        usize::try_from(deleted)
             .map_err(|_| DripstoneError::storage("deleted row count exceeds addressable size"))
     }
 
@@ -616,7 +617,6 @@ impl Backend for SqliteBackend {
                 self.search_in_cache(query)
             }
             MemoryStrategy::LazyLRU { .. } | MemoryStrategy::WriteThrough { .. } => {
-                // Hybrid: search in cache, then load missing from DB if needed
                 self.hybrid_search(query).await
             }
             MemoryStrategy::QueryOnly => {
@@ -658,8 +658,7 @@ impl Backend for SqliteBackend {
 
     async fn delete_namespace(&self, namespace: &str) -> Result<(), DripstoneError> {
         // Remove from cache
-        let prefix = format!("{namespace}:");
-        self.cache.retain(|key, _| !key.starts_with(&prefix));
+        self.cache.retain(|key, _| key.namespace != namespace);
 
         // Delete from SQLite
         let table_name = &self.config.table_name;
@@ -746,6 +745,11 @@ impl Backend for SqliteBackend {
     }
 }
 
+/// Whether deleting the document `doc_id` deletes `chunk`.
+fn belongs_to_document(chunk: &Chunk, doc_id: &str) -> bool {
+    chunk.doc_id == doc_id || chunk.id == doc_id
+}
+
 /// Whether `chunk` satisfies `query.filter` (if any).
 fn chunk_matches_query_filter(query: &SearchQuery, chunk: &Chunk) -> bool {
     query
@@ -769,8 +773,7 @@ impl SqliteBackend {
 
                 // Namespace filter
                 if let Some(ref ns) = query.namespace {
-                    let entry_ns = Self::extract_namespace(entry.key());
-                    if entry_ns != ns {
+                    if entry.key().namespace != *ns {
                         return false;
                     }
                 }
@@ -807,20 +810,26 @@ impl SqliteBackend {
         Ok(results)
     }
 
-    /// Hybrid search: check cache, load from DB on miss (for LazyLRU/WriteThrough).
+    /// Search the cache when it holds every chunk that `query` covers, and the
+    /// database otherwise. A partial cache would hide the chunks it lacks.
     async fn hybrid_search(
         &self,
         query: &SearchQuery,
     ) -> Result<Vec<SearchResult>, DripstoneError> {
-        // First, try searching in cache
-        let cache_results = self.search_in_cache(query)?;
-
-        // If we have enough results from cache, return them
-        if cache_results.len() >= query.limit {
-            return Ok(cache_results);
+        let cached = self
+            .cache
+            .iter()
+            .filter(|entry| {
+                !entry.is_expired()
+                    && query
+                        .namespace
+                        .as_deref()
+                        .is_none_or(|ns| entry.key().namespace == ns)
+            })
+            .count();
+        if cached == self.count(query.namespace.as_deref()).await? {
+            return self.search_in_cache(query);
         }
-
-        // Otherwise, fall back to full DB search
         self.search_in_db(query).await
     }
 

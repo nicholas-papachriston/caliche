@@ -474,7 +474,9 @@ impl AgentBuilder {
         service: &mut AgentService,
         used_workspace_embedding: bool,
     ) {
+        service.set_workspace_index_notice(self.workspace_index_notice.take());
         if used_workspace_embedding {
+            service.own_workspace_index_run(self.workspace_indexing_ready.clone());
             service.set_workspace_rag_for_context(
                 self.workspace_indexing_ready.take(),
                 self.workspace_config.take(),
