@@ -27,6 +27,21 @@ pub struct IndexedFileRecord {
     pub checksum: String,
 }
 
+impl IndexedFileRecord {
+    /// The record of a file whose chunks are being stored. It matches no
+    /// file, so a run that stops in between is made up for at the next start.
+    /// The file is listed all the same: only a listed file has its chunks
+    /// removed when it is deleted.
+    pub(crate) const fn unfinished() -> Self {
+        Self {
+            mtime: 0,
+            // The largest size the table can hold.
+            size: i64::MAX.unsigned_abs(),
+            checksum: String::new(),
+        }
+    }
+}
+
 impl IndexManifest {
     pub fn new() -> Self {
         Self::default()

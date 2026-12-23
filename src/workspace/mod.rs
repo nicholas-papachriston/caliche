@@ -21,6 +21,10 @@ mod manifest;
 #[cfg(feature = "tools-rag")]
 pub mod watcher;
 
+#[cfg(test)]
+#[cfg(all(feature = "tools-rag", feature = "vector-store-sqlite"))]
+mod stopped_run_tests;
+
 pub use crate::workspace_declaration::{
     ApplyOptions, DEFAULT_WORKSPACE_TOML, WarmStartMcpServer, WarmStartMcpTransport, WarmStartPlan,
     WarmStartSkill, WorkspaceDeclaration, WorkspaceMcpSpec, WorkspaceRepoSpec, WorkspaceSkillSpec,
