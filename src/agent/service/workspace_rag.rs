@@ -31,57 +31,87 @@ impl AgentService {
     /// Returns the workspace root that is being indexed.
     #[cfg(feature = "tools-rag")]
     pub async fn reindex_current_workspace_background(&mut self) -> anyhow::Result<PathBuf> {
-        let config = match self.workspace_config.clone() {
+        let mut config = match self.workspace_config.clone() {
             Some(config) => config,
             None => Self::default_workspace_config_for_reindex()?,
         };
-        let rag = if let Some(rag) = self.rag_service() {
-            rag
+        let rag_tool = if let Some(rag_tool) = self.rag_tool.as_ref() {
+            Arc::clone(rag_tool)
         } else {
             let rag_tool = self.create_workspace_rag_tool(&config).await?;
-            let rag = rag_tool.service();
-            self.rag_tool = Some(rag_tool);
-            rag
+            self.rag_tool = Some(Arc::clone(&rag_tool));
+            rag_tool
         };
+        let rag = rag_tool.service();
+        let identity = self.workspace_identity(&config, &rag_tool);
+        config.index_fingerprint = Some(identity.clone());
 
         tracing::info!(
             "Workspace re-index requested for {}",
             config.root_path.display()
         );
 
-        rag.clear().await?;
-
-        let fresh_manifest = crate::workspace::manifest::IndexManifest::with_fingerprint(
-            config.index_fingerprint.clone(),
-        );
-        if let crate::workspace::PersistenceConfig::Disk { path } = &config.persistence {
-            fresh_manifest.save(path).await?;
+        // An indexing run or a watcher from before must not write into the
+        // store that is cleared here.
+        self.file_watcher = None;
+        if let Some(earlier) = self.workspace_index_run.take() {
+            earlier.stop().await;
         }
-        let manifest = Arc::new(tokio::sync::Mutex::new(fresh_manifest));
+
+        let fresh_manifest =
+            crate::workspace::manifest::IndexManifest::with_fingerprint(Some(identity));
+        if matches!(
+            config.persistence,
+            crate::workspace::PersistenceConfig::Disk { .. }
+        ) {
+            rag.clear_store().await?;
+            // Each repository keeps its own list of indexed files. One that
+            // is left would make the next run skip files it just cleared.
+            for dir in Self::workspace_store_dirs(&config, &rag_tool).await? {
+                fresh_manifest.save(&dir).await?;
+            }
+        } else {
+            rag.clear().await?;
+        }
+        self.workspace_index_notice = None;
+        Ok(self.start_workspace_indexing(&rag, config, fresh_manifest))
+    }
+
+    /// Index in the background what `manifest` does not list, and watch for
+    /// changes from then on.
+    #[cfg(feature = "tools-rag")]
+    fn start_workspace_indexing(
+        &mut self,
+        rag: &Arc<crate::rag::RagService>,
+        config: crate::workspace::WorkspaceIndexerConfig,
+        manifest: crate::workspace::manifest::IndexManifest,
+    ) -> PathBuf {
         let indexing_ready =
             Arc::new(crate::agent::workspace_indexing::WorkspaceIndexingReady::new());
         let ready = Arc::clone(&indexing_ready);
-        let indexer = crate::workspace::WorkspaceIndexer::new(Arc::clone(&rag), config.clone());
+        let indexer = crate::workspace::WorkspaceIndexer::new(Arc::clone(rag), config.clone());
         let root = config.root_path.clone();
 
-        self.workspace_manifest = Some(manifest);
+        self.workspace_manifest = Some(Arc::new(tokio::sync::Mutex::new(manifest)));
         self.workspace_indexing_ready = Some(Arc::clone(&indexing_ready));
+        self.workspace_index_run = Some(Arc::clone(&indexing_ready));
         self.agent_mut()
-            .set_workspace_rag(Some(Arc::clone(&rag)), Some(indexing_ready));
+            .set_workspace_rag(Some(Arc::clone(rag)), Some(Arc::clone(&indexing_ready)));
         self.agent_mut()
             .set_workspace_rag_retrieval(config.line_level_bm25, config.rag_search_options.clone());
+        self.workspace_config = Some(config);
 
-        // Restart the watcher so subsequent live updates use the fresh manifest.
+        // Restart the watcher so subsequent live updates use this manifest.
         self.file_watcher = None;
         if let Err(e) = self.start_file_watching() {
-            tracing::warn!("File watcher restart after /reindex failed: {}", e);
+            tracing::warn!("File watcher start for the workspace index failed: {}", e);
         }
 
-        tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             match indexer.index().await {
                 Ok(res) => {
                     tracing::info!(
-                        "Workspace re-index completed: {} files, {} chunks, {} failures",
+                        "Workspace indexing completed: {} files, {} chunks, {} failures",
                         res.files_indexed,
                         res.total_chunks,
                         res.failures.len()
@@ -89,15 +119,116 @@ impl AgentService {
                 }
                 Err(e) => {
                     tracing::warn!(
-                        "Workspace re-index failed: {}. Continuing without fresh index.",
+                        "Workspace indexing failed: {}. Continuing with what is indexed.",
                         e
                     );
                 }
             }
             ready.notify_done();
         });
+        indexing_ready.set_task(task.abort_handle());
+        root
+    }
 
-        Ok(root)
+    /// The embeddings `rag_tool` indexes with, as saved with the index.
+    #[cfg(feature = "tools-rag")]
+    fn workspace_identity(
+        &self,
+        config: &crate::workspace::WorkspaceIndexerConfig,
+        rag_tool: &RagTool,
+    ) -> String {
+        if let Some(fingerprint) = &config.index_fingerprint {
+            return fingerprint.clone();
+        }
+        let rag = rag_tool.service();
+        let stores = rag_tool.workspace_stores();
+        crate::workspace::saved_index::embedding_identity(
+            rag.embedding_provider().name(),
+            config
+                .embedding_model
+                .as_deref()
+                .or_else(|| self.embedding_model_id())
+                .or_else(|| stores.and_then(|stores| stores.model.as_deref())),
+            stores.and_then(|stores| stores.dimension),
+            rag.late_interaction_enabled(),
+        )
+    }
+
+    /// The directories of the stores `rag_tool` writes to.
+    #[cfg(feature = "tools-rag")]
+    async fn workspace_store_dirs(
+        config: &crate::workspace::WorkspaceIndexerConfig,
+        rag_tool: &RagTool,
+    ) -> anyhow::Result<Vec<PathBuf>> {
+        if let Some(stores) = rag_tool.workspace_stores() {
+            return Ok(stores.dirs.clone());
+        }
+        let config = config.clone();
+        // Finding the repositories walks the file tree.
+        Ok(tokio::task::spawn_blocking(move || {
+            crate::workspace::store::workspace_store_roots(&config)
+                .iter()
+                .map(|root| crate::workspace::store_dir_for_repo(&config, root))
+                .collect()
+        })
+        .await?)
+    }
+
+    /// One line about the saved workspace index that the user should see:
+    /// search is off because other embeddings built it, or an earlier version
+    /// saved it. `None` when there is nothing to tell.
+    #[cfg(feature = "tools-rag")]
+    #[must_use]
+    pub fn workspace_index_notice(&self) -> Option<&str> {
+        self.workspace_index_notice.as_deref()
+    }
+
+    #[cfg(feature = "tools-rag")]
+    pub(crate) fn set_workspace_index_notice(&mut self, notice: Option<String>) {
+        self.workspace_index_notice = notice;
+    }
+
+    /// Take over an indexing run that started before this service was built.
+    #[cfg(feature = "tools-rag")]
+    pub(crate) fn own_workspace_index_run(
+        &mut self,
+        run: Option<Arc<crate::agent::workspace_indexing::WorkspaceIndexingReady>>,
+    ) {
+        self.workspace_index_run = run;
+    }
+
+    /// Search the workspace index of `source` from this service too.
+    ///
+    /// Only `source` indexes and watches the workspace. Two services that
+    /// each index it would write the same store at once.
+    #[cfg(feature = "tools-rag")]
+    pub fn share_workspace_rag(&mut self, source: &Self) {
+        let Some(rag_tool) = source.rag_tool.as_ref() else {
+            return;
+        };
+        if self
+            .rag_tool
+            .as_ref()
+            .is_some_and(|own| Arc::ptr_eq(own, rag_tool))
+            && self
+                .workspace_indexing_ready
+                .as_ref()
+                .zip(source.workspace_indexing_ready.as_ref())
+                .is_some_and(|(own, other)| Arc::ptr_eq(own, other))
+        {
+            return;
+        }
+        self.set_embedding_selection(
+            source.embedding_provider(),
+            source.embedding_provider_id().map(str::to_owned),
+            source.embedding_model_id().map(str::to_owned),
+        );
+        self.rag_tool = Some(Arc::clone(rag_tool));
+        self.set_workspace_rag_for_context(
+            source.workspace_indexing_ready.clone(),
+            source.workspace_config.clone(),
+            source.workspace_manifest.clone(),
+        );
     }
 
     #[cfg(feature = "tools-rag")]
@@ -145,19 +276,24 @@ impl AgentService {
     ) -> anyhow::Result<Arc<RagTool>> {
         let embedding_provider: Arc<dyn crate::llm::EmbeddingProvider> =
             Arc::new(crate::llm::StopOnPermanentError::new(embedding_provider));
-        let dimension =
-            crate::discovery::embedding::probe_embedding_dimension_or_stop(&embedding_provider)
-                .await
-                .map_err(|error| crate::llm::EmbeddingStopped {
-                    reason: error.to_string(),
-                })?;
+        let probe = crate::discovery::embedding::probe_embedding_or_stop(&embedding_provider)
+            .await
+            .map_err(|error| crate::llm::EmbeddingStopped {
+                reason: error.to_string(),
+            })?;
+        let (dimension, model) = probe.map_or((None, None), |probe| {
+            (Some(probe.dimension), Some(probe.model))
+        });
+        let mut dirs = Vec::new();
         let mut hashline_options = RagHashlineOptions::for_workspace(true, config.line_level_bm25);
         if std::env::var("CALICHE_RAG_LATE_INTERACTION").as_deref() == Ok("true") {
             hashline_options = hashline_options.late_interaction(true);
         }
         let tool = match &config.persistence {
             crate::workspace::PersistenceConfig::Disk { .. } => {
-                let backend = crate::workspace::build_workspace_backend(config, dimension).await?;
+                let (backend, store_dirs) =
+                    crate::workspace::store::open_workspace_stores(config, dimension).await?;
+                dirs = store_dirs;
                 RagTool::with_backend_and_hashline_options(
                     embedding_provider,
                     backend,
@@ -173,6 +309,11 @@ impl AgentService {
             ),
         };
 
+        let tool = tool.with_workspace_stores(crate::agent::tools::WorkspaceStores {
+            dirs,
+            model,
+            dimension,
+        });
         let tool = if let Some(options) = config.rag_search_options.clone() {
             tool.with_default_search_options(options)
         } else {
@@ -193,32 +334,22 @@ impl AgentService {
         config: crate::workspace::WorkspaceIndexerConfig,
         embedding: Arc<dyn crate::llm::EmbeddingProvider>,
     ) -> anyhow::Result<PathBuf> {
-        let config = Self::workspace_embedding_config(config, embedding.as_ref());
         let rag_tool = Self::build_workspace_rag_tool(&config, Arc::clone(&embedding)).await?;
         self.attach_workspace_rag(config, embedding, rag_tool).await
     }
 
-    /// `config` with the index fingerprint workspace embedding uses when the
-    /// caller set none. Pass the result to both
-    /// [`Self::build_workspace_rag_tool`] and [`Self::attach_workspace_rag`].
-    #[cfg(feature = "tools-rag")]
-    #[must_use]
-    pub fn workspace_embedding_config(
-        mut config: crate::workspace::WorkspaceIndexerConfig,
-        embedding: &dyn crate::llm::EmbeddingProvider,
-    ) -> crate::workspace::WorkspaceIndexerConfig {
-        if config.index_fingerprint.is_none() {
-            config.index_fingerprint = Some(format!(
-                "provider={};model=deferred;line_bm25={}",
-                embedding.name(),
-                config.line_level_bm25
-            ));
-        }
-        config
-    }
-
-    /// Install a tool from [`Self::build_workspace_rag_tool`] and start
-    /// indexing in the background. Does not call the embedding provider.
+    /// Install a tool from [`Self::build_workspace_rag_tool`] and index in the
+    /// background the files that are new or changed since the index was
+    /// saved. Does not call the embedding provider before it returns.
+    ///
+    /// When an earlier version saved the index, it is used, and
+    /// [`Self::workspace_index_notice`] names `/reindex`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::workspace::SavedIndexMismatch`] when other embeddings
+    /// built the saved index. The index is kept, workspace search stays off,
+    /// and [`Self::reindex_current_workspace_background`] builds it again.
     #[cfg(feature = "tools-rag")]
     pub async fn attach_workspace_rag(
         &mut self,
@@ -231,10 +362,42 @@ impl AgentService {
             .map(str::to_owned)
             .or_else(|| Some(embedding.name().to_string()));
         let model_id = self.embedding_model_id().map(str::to_owned);
+        self.file_watcher = None;
+        if let Some(earlier) = self.workspace_index_run.take() {
+            earlier.stop().await;
+        }
         self.set_embedding_selection(Some(embedding), provider_id, model_id);
-        self.workspace_config = Some(config);
+        let mut config = config;
+        let identity = self.workspace_identity(&config, &rag_tool);
+        config.index_fingerprint = Some(identity.clone());
+        self.workspace_config = Some(config.clone());
+        self.workspace_index_notice = None;
+
+        let manifest = match &config.persistence {
+            crate::workspace::PersistenceConfig::Disk { path } => {
+                let dirs = Self::workspace_store_dirs(&config, &rag_tool).await?;
+                match crate::workspace::saved_index::check_saved_index(&dirs, &identity).await {
+                    Ok(line) => self.workspace_index_notice = line.map(str::to_string),
+                    Err(error) => {
+                        self.workspace_index_notice = error
+                            .downcast_ref::<crate::workspace::SavedIndexMismatch>()
+                            .map(ToString::to_string);
+                        return Err(error);
+                    }
+                }
+                crate::workspace::manifest::IndexManifest::load_with_fingerprint(
+                    path,
+                    Some(&identity),
+                )
+                .await?
+            }
+            crate::workspace::PersistenceConfig::InMemory => {
+                crate::workspace::manifest::IndexManifest::with_fingerprint(Some(identity))
+            }
+        };
+        let rag = rag_tool.service();
         self.rag_tool = Some(rag_tool);
-        self.reindex_current_workspace_background().await
+        Ok(self.start_workspace_indexing(&rag, config, manifest))
     }
 
     /// Set workspace RAG on the agent for context enhancement (query before each turn).

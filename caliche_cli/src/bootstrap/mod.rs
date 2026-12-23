@@ -126,15 +126,28 @@ pub fn effective_workspace_embed_with_tty(args: &Args, tty: bool) -> bool {
     args.wants_repl(tty) || matches!(args.command, Some(Commands::Code { .. }))
 }
 
+/// Print the one line about the saved workspace index, if there is one, to
+/// stderr, so the answer on stdout stays clean.
+pub fn print_workspace_index_notice(service: &AgentService) {
+    if let Some(notice) = service.workspace_index_notice() {
+        eprintln!("{notice}");
+    }
+}
+
 /// Attach workspace RAG to an already-built service. Indexing continues in the background.
+/// `model` names the embedding model when the service has none selected.
 pub async fn attach_workspace_embedding(
     service: &mut AgentService,
     workspace_root: PathBuf,
     options: &WorkspaceEmbedOptions,
     embedding: Arc<dyn caliche::llm::EmbeddingProvider>,
+    model: Option<String>,
 ) -> Result<PathBuf> {
     service
-        .enable_workspace_embedding(workspace_indexer_config(workspace_root, options), embedding)
+        .enable_workspace_embedding(
+            workspace_indexer_config(workspace_root, options).embedding_model(model),
+            embedding,
+        )
         .await
 }
 

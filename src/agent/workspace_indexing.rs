@@ -33,6 +33,8 @@ pub struct WorkspaceIndexingReady {
     notify: Notify,
     done: AtomicBool,
     waited: AtomicBool,
+    /// The background task, so that a rebuild can stop it first.
+    task: std::sync::Mutex<Option<tokio::task::AbortHandle>>,
 }
 
 #[cfg(feature = "tools-rag")]
@@ -49,7 +51,33 @@ impl WorkspaceIndexingReady {
             notify: Notify::new(),
             done: AtomicBool::new(false),
             waited: AtomicBool::new(false),
+            task: std::sync::Mutex::new(None),
         }
+    }
+
+    /// Remember the background indexing task for [`Self::stop`].
+    pub(crate) fn set_task(&self, task: tokio::task::AbortHandle) {
+        *self
+            .task
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(task);
+    }
+
+    /// Stop the background indexing task and wait until it is gone, so that
+    /// two runs never write the same store at once.
+    pub(crate) async fn stop(&self) {
+        let task = self
+            .task
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(task) = task {
+            task.abort();
+            while !task.is_finished() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
+        self.notify_done();
     }
 
     /// Signal that indexing has completed. Call from the background indexing task.

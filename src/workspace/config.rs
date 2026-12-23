@@ -222,9 +222,13 @@ pub struct WorkspaceIndexerConfig {
     /// Default RAG search options (MMR, temporal decay) applied when the RAG tool is used for workspace queries.
     #[cfg(feature = "tools-rag")]
     pub rag_search_options: Option<crate::rag::RagSearchOptions>,
-    /// Provider/model/chunking fingerprint for persisted workspace embeddings.
-    /// A mismatch clears the persisted vector index before re-indexing.
+    /// The embeddings a persisted index is for. Set from the provider, model
+    /// and dimension when it is `None`. An index saved with another value is
+    /// not used until it is built again.
     pub index_fingerprint: Option<String>,
+    /// The embedding model, when the caller knows it and the service has no
+    /// embedding model selected.
+    pub embedding_model: Option<String>,
     /// The canonical top workspace root, set on a nested repository's
     /// config. Its files are then opened beneath it, one component at a
     /// time with no link followed, instead of beneath `root_path`; the
@@ -256,6 +260,7 @@ impl WorkspaceIndexerConfig {
             #[cfg(feature = "tools-rag")]
             rag_search_options: None,
             index_fingerprint: None,
+            embedding_model: None,
             read_root: None,
         }
     }
@@ -318,6 +323,12 @@ impl WorkspaceIndexerConfig {
     /// Set the persisted index compatibility fingerprint.
     pub fn index_fingerprint(mut self, fingerprint: Option<String>) -> Self {
         self.index_fingerprint = fingerprint;
+        self
+    }
+
+    /// Name the embedding model, so that a saved index of another model is noticed.
+    pub fn embedding_model(mut self, model: Option<String>) -> Self {
+        self.embedding_model = model;
         self
     }
 

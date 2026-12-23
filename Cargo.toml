@@ -1022,5 +1022,9 @@ name = "tools"
 required-features = ["testing"]
 
 [[test]]
+name = "workspace_index_restart"
+required-features = ["testing"]
+
+[[test]]
 name = "workspace_rag_wiring"
 required-features = ["testing"]

@@ -8,7 +8,7 @@
 use caliche::AgentService;
 use caliche::RagTool;
 use caliche::llm::{EmbeddingProvider, EmbeddingStopped};
-use caliche::workspace::WorkspaceIndexerConfig;
+use caliche::workspace::{SavedIndexMismatch, WorkspaceIndexerConfig};
 use std::sync::Arc;
 use tokio::sync::RwLock;
 use tokio::task::JoinHandle;
@@ -23,12 +23,11 @@ fn embedding_stopped_line(stopped: &EmbeddingStopped) -> String {
     )
 }
 
-/// Workspace RAG tools built off the input path, ready to install.
+/// The workspace RAG tool built off the input path, ready to install.
 struct Prepared {
     provider: Arc<dyn EmbeddingProvider>,
     config: WorkspaceIndexerConfig,
-    local: Arc<RagTool>,
-    server: Option<Arc<RagTool>>,
+    tool: Arc<RagTool>,
 }
 
 /// Background workspace-RAG attachment for the interactive REPL.
@@ -70,7 +69,7 @@ impl DeferredWorkspaceRag {
         }
     }
 
-    /// Also attach RAG to the thin-client server snapshot when discovery finishes.
+    /// Let the thin-client server snapshot search the same index once it is attached.
     pub fn set_server_service(&mut self, service: Arc<RwLock<AgentService>>) {
         self.server_service = Some(service);
     }
@@ -81,6 +80,7 @@ impl DeferredWorkspaceRag {
     ///
     /// Returns a short status line when work completed on this poll.
     pub async fn poll_apply(&mut self, service: &mut AgentService) -> Option<String> {
+        self.share_with_server(service);
         if self.build.is_some() {
             return self.poll_build(service).await;
         }
@@ -134,7 +134,10 @@ impl DeferredWorkspaceRag {
                     .to_string(),
             );
         };
-        self.start_build(config, Arc::clone(&discovery.provider));
+        self.start_build(
+            config.embedding_model(Some(discovery.embedding_model)),
+            discovery.provider,
+        );
         None
     }
 
@@ -143,32 +146,28 @@ impl DeferredWorkspaceRag {
         config: WorkspaceIndexerConfig,
         provider: Arc<dyn EmbeddingProvider>,
     ) {
-        let with_server = self.server_service.is_some();
         self.build = Some(tokio::spawn(async move {
-            let indexed =
-                AgentService::workspace_embedding_config(config.clone(), provider.as_ref());
-            let local =
-                AgentService::build_workspace_rag_tool(&indexed, Arc::clone(&provider)).await?;
-            let server = if with_server {
-                AgentService::build_workspace_rag_tool(&indexed, Arc::clone(&provider))
-                    .await
-                    .inspect_err(|error| {
-                        tracing::warn!(
-                            error = %error,
-                            "failed to build deferred workspace RAG for the embedded server"
-                        );
-                    })
-                    .ok()
-            } else {
-                None
-            };
+            let tool =
+                AgentService::build_workspace_rag_tool(&config, Arc::clone(&provider)).await?;
             Ok(Prepared {
                 provider,
                 config,
-                local,
-                server,
+                tool,
             })
         }));
+    }
+
+    /// Let the embedded server search the index of `service`.
+    ///
+    /// Runs on every poll, so the server also follows an index that
+    /// `/reindex` builds later. A server that is busy is tried again on the
+    /// next poll.
+    fn share_with_server(&self, service: &AgentService) {
+        if let Some(server) = &self.server_service
+            && let Ok(mut server) = server.try_write()
+        {
+            server.share_workspace_rag(service);
+        }
     }
 
     async fn poll_build(&mut self, service: &mut AgentService) -> Option<String> {
@@ -193,41 +192,30 @@ impl DeferredWorkspaceRag {
         if let Some(current) = service.embedding_provider()
             && !Arc::ptr_eq(&current, &prepared.provider)
         {
-            self.start_build(prepared.config, current);
+            // The model was the discovered provider's.
+            self.start_build(prepared.config.embedding_model(None), current);
             return None;
         }
         Some(self.install(service, prepared).await)
     }
 
-    async fn install(&mut self, service: &mut AgentService, prepared: Prepared) -> String {
-        let config =
-            AgentService::workspace_embedding_config(prepared.config, prepared.provider.as_ref());
+    async fn install(&self, service: &mut AgentService, prepared: Prepared) -> String {
         if let Err(error) = service
-            .attach_workspace_rag(
-                config.clone(),
-                Arc::clone(&prepared.provider),
-                prepared.local,
-            )
+            .attach_workspace_rag(prepared.config, prepared.provider, prepared.tool)
             .await
         {
+            if let Some(mismatch) = error.downcast_ref::<SavedIndexMismatch>() {
+                return mismatch.to_string();
+            }
             tracing::warn!(error = %error, "failed to attach deferred workspace RAG");
             return format!("Workspace search failed to start: {error}");
         }
+        self.share_with_server(service);
 
-        if let (Some(shared), Some(tool)) = (self.server_service.take(), prepared.server) {
-            let mut server = shared.write().await;
-            if let Err(error) = server
-                .attach_workspace_rag(config, prepared.provider, tool)
-                .await
-            {
-                tracing::warn!(
-                    error = %error,
-                    "failed to attach deferred workspace RAG on the embedded server"
-                );
-            }
-        }
-
-        "Indexing workspace in background.".to_string()
+        service.workspace_index_notice().map_or_else(
+            || "Indexing workspace in background.".to_string(),
+            str::to_string,
+        )
     }
 }
 

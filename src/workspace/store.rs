@@ -69,12 +69,12 @@ pub async fn open_sqlite_workspace_backend(store_dir: &Path) -> anyhow::Result<A
     Ok(Arc::new(backend))
 }
 
-fn wrap_store_backend(
+async fn wrap_store_backend(
     backend: Arc<dyn Backend>,
     embed_dimension: Option<usize>,
 ) -> anyhow::Result<Arc<dyn Backend>> {
     let backend = backend as Arc<dyn Backend + Send + Sync>;
-    let wrapped = wrap_workspace_backend_with_ann_index(backend, embed_dimension)?;
+    let wrapped = wrap_workspace_backend_with_ann_index(backend, embed_dimension).await?;
     Ok(wrapped as Arc<dyn Backend>)
 }
 
@@ -94,16 +94,26 @@ pub async fn build_workspace_backend(
     config: &WorkspaceIndexerConfig,
     embed_dimension: Option<usize>,
 ) -> anyhow::Result<Arc<dyn Backend>> {
+    Ok(open_workspace_stores(config, embed_dimension).await?.0)
+}
+
+/// [`build_workspace_backend`], with the directory of every store it opened.
+pub(crate) async fn open_workspace_stores(
+    config: &WorkspaceIndexerConfig,
+    embed_dimension: Option<usize>,
+) -> anyhow::Result<(Arc<dyn Backend>, Vec<PathBuf>)> {
     match &config.persistence {
-        PersistenceConfig::InMemory => Ok(Arc::new(MemoryBackend::new())),
+        PersistenceConfig::InMemory => Ok((Arc::new(MemoryBackend::new()), Vec::new())),
         PersistenceConfig::Disk { .. } => {
             let roots = workspace_store_roots(config);
+            let mut dirs = Vec::with_capacity(roots.len());
             let mut members = Vec::with_capacity(roots.len());
             for repo in roots {
                 let store_dir = store_dir_for_repo(config, &repo);
                 write_workspace_root_marker(&store_dir, &repo)?;
                 let backend = open_sqlite_workspace_backend(&store_dir).await?;
-                let backend = wrap_store_backend(backend, embed_dimension)?;
+                let backend = wrap_store_backend(backend, embed_dimension).await?;
+                dirs.push(store_dir);
                 members.push(WorkspaceStoreMember {
                     root: repo,
                     backend,
@@ -111,8 +121,8 @@ pub async fn build_workspace_backend(
             }
             match members.len() {
                 0 => anyhow::bail!("workspace store list is empty"),
-                1 => Ok(members.remove(0).backend),
-                _ => Ok(Arc::new(FederatedWorkspaceBackend::new(members)?)),
+                1 => Ok((members.remove(0).backend, dirs)),
+                _ => Ok((Arc::new(FederatedWorkspaceBackend::new(members)?), dirs)),
             }
         }
     }

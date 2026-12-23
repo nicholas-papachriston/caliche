@@ -87,6 +87,10 @@ fn new_agent_service(params: NewAgentServiceParams) -> AgentService {
         workspace_manifest: None,
         #[cfg(feature = "tools-rag")]
         file_watcher: None,
+        #[cfg(feature = "tools-rag")]
+        workspace_index_run: None,
+        #[cfg(feature = "tools-rag")]
+        workspace_index_notice: None,
         retry_attempts: 1,
         session_store: params.session_store,
         #[cfg(feature = "session-tools")]
@@ -496,6 +500,10 @@ impl AgentService {
             workspace_manifest: self.workspace_manifest.as_ref().map(Arc::clone),
             #[cfg(feature = "tools-rag")]
             file_watcher: self.file_watcher.as_ref().map(Arc::clone),
+            #[cfg(feature = "tools-rag")]
+            workspace_index_run: None,
+            #[cfg(feature = "tools-rag")]
+            workspace_index_notice: self.workspace_index_notice.clone(),
             retry_attempts: self.retry_attempts,
             session_store: self.session_store.as_ref().map(Arc::clone),
             #[cfg(feature = "session-tools")]
