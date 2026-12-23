@@ -52,3 +52,7 @@ prod.env
 
 # Written by ./caliche stack prometheus-web (development only)
 deploy/prometheus-web.yml
+
+# Backups that the documented volume moves write
+redis-dump.rdb
+qdrant-data.tar
