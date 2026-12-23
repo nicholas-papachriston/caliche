@@ -574,38 +574,49 @@ impl Backend for SqliteBackend {
         namespace: Option<&str>,
     ) -> Result<usize, DripstoneError> {
         let ns = namespace.unwrap_or("default");
-        let prefix = format!("{doc_id}#");
 
-        // Remove from cache
-        let keys_to_remove: Vec<String> = self
-            .cache
-            .iter()
-            .filter(|entry| {
-                let entry_ns = Self::extract_namespace(entry.key());
-                entry_ns == ns && (entry.chunk.id.starts_with(&prefix) || entry.chunk.id == doc_id)
-            })
-            .map(|entry| entry.key().clone())
-            .collect();
+        self.cache.retain(|key, cached| {
+            Self::extract_namespace(key) != ns || !belongs_to_document(&cached.chunk, doc_id)
+        });
 
-        for key in &keys_to_remove {
-            self.cache.remove(key);
-        }
-
-        // Delete from SQLite
+        // The prefix finds the candidates. The stored document ID decides:
+        // `a#0` can be a chunk of `a`, and `a#b#0` is one of `a#b`.
+        // Not LIKE: it ignores case, and `_` and `%` in the ID are wildcards.
         let table_name = &self.config.table_name;
-        let query =
-            format!("DELETE FROM {table_name} WHERE namespace = ? AND (id LIKE ? OR id = ?)");
-
-        let prefix_pattern = format!("{prefix}%");
-        let result = sqlx::query(&query)
+        let query = format!(
+            "SELECT chunk_data FROM {table_name} WHERE namespace = ? \
+             AND (substr(id, 1, length(?)) = ? OR id = ?)"
+        );
+        let prefix = format!("{doc_id}#");
+        let candidates: Vec<Vec<u8>> = sqlx::query_scalar(&query)
             .bind(ns)
-            .bind(&prefix_pattern)
+            .bind(&prefix)
+            .bind(&prefix)
             .bind(doc_id)
-            .execute(&self.pool)
+            .fetch_all(&self.pool)
             .await
-            .map_err(|e| DripstoneError::storage(format!("Failed to delete document: {e}")))?;
+            .map_err(|e| DripstoneError::storage(format!("Failed to find document: {e}")))?;
 
-        usize::try_from(result.rows_affected())
+        let failed =
+            |e: sqlx::Error| DripstoneError::storage(format!("Failed to delete document: {e}"));
+        let delete = format!("DELETE FROM {table_name} WHERE id = ? AND namespace = ?");
+        let mut deleted = 0;
+        let mut transaction = self.pool.begin().await.map_err(failed)?;
+        for blob in candidates {
+            let chunk = Chunk::decode_from_sqlite_blob(&blob)?;
+            if belongs_to_document(&chunk, doc_id) {
+                let result = sqlx::query(&delete)
+                    .bind(&chunk.id)
+                    .bind(ns)
+                    .execute(&mut *transaction)
+                    .await
+                    .map_err(failed)?;
+                deleted += result.rows_affected();
+            }
+        }
+        transaction.commit().await.map_err(failed)?;
+
+        usize::try_from(deleted)
             .map_err(|_| DripstoneError::storage("deleted row count exceeds addressable size"))
     }
 
@@ -744,6 +755,11 @@ impl Backend for SqliteBackend {
 
         Ok(chunks)
     }
+}
+
+/// Whether deleting the document `doc_id` deletes `chunk`.
+fn belongs_to_document(chunk: &Chunk, doc_id: &str) -> bool {
+    chunk.doc_id == doc_id || chunk.id == doc_id
 }
 
 /// Whether `chunk` satisfies `query.filter` (if any).
