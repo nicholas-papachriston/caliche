@@ -24,11 +24,15 @@
 name: dripstone
 
 services:
-  redis:
+  # Named redis-db, not redis: earlier versions of this file ran it as redis,
+  # with its data on an unnamed volume. README.md has the move.
+  redis-db:
     image: redis:8.2.13-alpine
     command: ["redis-server", "--requirepass", "dripstone_dev_redis"]
     ports:
       - "127.0.0.1:6379:6379"
+    volumes:
+      - redis-data:/data
     healthcheck:
       test: ["CMD", "redis-cli", "-a", "dripstone_dev_redis", "ping"]
       interval: 5s
@@ -203,6 +207,7 @@ services:
       start_period: 90s
 
 volumes:
+  redis-data:
   objects:
   qdrant-data:
   milvus-etcd:

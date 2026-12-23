@@ -322,12 +322,38 @@ pub async fn probe_embedding_dimension(provider: &Arc<dyn EmbeddingProvider>) ->
 pub async fn probe_embedding_dimension_or_stop(
     provider: &Arc<dyn EmbeddingProvider>,
 ) -> anyhow::Result<Option<usize>> {
+    Ok(probe_embedding_or_stop(provider)
+        .await?
+        .map(|probe| probe.dimension))
+}
+
+/// What one embedding request told about the provider.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct EmbeddingProbe {
+    pub(crate) dimension: usize,
+    /// The model the provider says it used.
+    pub(crate) model: String,
+}
+
+/// [`probe_embedding_dimension_or_stop`], with the model that answered.
+pub(crate) async fn probe_embedding_or_stop(
+    provider: &Arc<dyn EmbeddingProvider>,
+) -> anyhow::Result<Option<EmbeddingProbe>> {
     let request = EmbeddingRequest {
         texts: vec![EMBED_PROBE_TEXT.to_string()],
         model: None,
     };
     match tokio::time::timeout(PROBE_TIMEOUT, provider.embed(request)).await {
-        Ok(Ok(response)) => Ok(response.embeddings.first().map(Vec::len)),
+        Ok(Ok(response)) => {
+            Ok(response
+                .embeddings
+                .first()
+                .map(Vec::len)
+                .map(|dimension| EmbeddingProbe {
+                    dimension,
+                    model: response.model,
+                }))
+        }
         Ok(Err(error)) if crate::llm::is_permanent_embedding_error(&error) => Err(error),
         Ok(Err(_)) | Err(_) => Ok(None),
     }

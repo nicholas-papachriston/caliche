@@ -413,6 +413,9 @@ pub async fn create_service_with_recovery(
         &options_for_attach,
     )
     .await;
+    if !use_interactive {
+        bootstrap::print_workspace_index_notice(&service);
+    }
     persist_cli_subagent_overrides(args, startup_ctx).await;
     apply_live_subagent_selection(&service, args, startup_ctx, cli_config).await;
     Ok(service)
@@ -497,9 +500,15 @@ async fn attach_saved_workspace_embedding(
         return;
     };
     let workspace_root = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-    if let Err(error) =
-        bootstrap::attach_workspace_embedding(service, workspace_root, workspace_options, provider)
-            .await
+    if let Err(error) = bootstrap::attach_workspace_embedding(
+        service,
+        workspace_root,
+        workspace_options,
+        provider,
+        None,
+    )
+    .await
+        && !error.is::<caliche::workspace::SavedIndexMismatch>()
     {
         tracing::warn!(error = %error, "failed to attach workspace RAG for saved embedding provider");
     }

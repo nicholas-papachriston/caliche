@@ -184,6 +184,18 @@ pub struct RagTool {
     service: Arc<RagService>,
     /// Default search options applied when a tool call omits them.
     default_search_options: Option<RagSearchOptions>,
+    /// What is known about the workspace stores this tool searches.
+    workspace: Option<WorkspaceStores>,
+}
+
+/// The stores a workspace tool opened, and what its embedding probe told.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct WorkspaceStores {
+    /// One directory per repository. Empty when nothing is saved on disk.
+    pub(crate) dirs: Vec<std::path::PathBuf>,
+    /// The model that answered the probe.
+    pub(crate) model: Option<String>,
+    pub(crate) dimension: Option<usize>,
 }
 
 impl RagTool {
@@ -202,6 +214,7 @@ impl RagTool {
         Self {
             service: Arc::new(service),
             default_search_options: None,
+            workspace: None,
         }
     }
 
@@ -214,6 +227,7 @@ impl RagTool {
         Self {
             service: Arc::new(service),
             default_search_options: None,
+            workspace: None,
         }
     }
 
@@ -268,6 +282,7 @@ impl RagTool {
         Self {
             service: Arc::new(service),
             default_search_options: None,
+            workspace: None,
         }
     }
 
@@ -294,6 +309,7 @@ impl RagTool {
         Self {
             service: Arc::new(service),
             default_search_options: None,
+            workspace: None,
         }
     }
 
@@ -324,6 +340,15 @@ impl RagTool {
     pub const fn with_default_search_options(mut self, options: RagSearchOptions) -> Self {
         self.default_search_options = Some(options);
         self
+    }
+
+    pub(crate) fn with_workspace_stores(mut self, stores: WorkspaceStores) -> Self {
+        self.workspace = Some(stores);
+        self
+    }
+
+    pub(crate) const fn workspace_stores(&self) -> Option<&WorkspaceStores> {
+        self.workspace.as_ref()
     }
 
     /// Get a reference to the underlying RAG service.

@@ -159,6 +159,27 @@ pub fn estimate_record_size(record: &EmbeddingRecord) -> usize {
     base_size + vector_size + id_size + namespace_size + metadata_size + 100 // overhead
 }
 
+/// The namespace and the ID of a chunk, kept apart. Both can contain any
+/// character, so they cannot be told apart again once they are joined.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ChunkKey {
+    /// The namespace, `default` for a chunk without one.
+    pub namespace: String,
+    /// The chunk ID.
+    pub id: String,
+}
+
+impl ChunkKey {
+    /// The key of the chunk `id` in `namespace`.
+    #[must_use]
+    pub fn new(id: &str, namespace: Option<&str>) -> Self {
+        Self {
+            namespace: namespace.unwrap_or("default").to_string(),
+            id: id.to_string(),
+        }
+    }
+}
+
 /// Build a composite key from namespace and ID
 #[must_use]
 pub fn build_composite_key(namespace: Option<&str>, id: &str) -> String {

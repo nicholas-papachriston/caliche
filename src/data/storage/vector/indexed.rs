@@ -106,15 +106,32 @@ pub fn resolve_ann_index_dimension(probed_dimension: Option<usize>) -> Option<us
 }
 
 /// Wrap a workspace store backend when deferred ANN indexing is enabled.
-pub fn wrap_workspace_backend_with_ann_index(
+///
+/// The ANN index lives in memory, so the vectors the store already holds are
+/// loaded into it. Without that, a search would see only the vectors written
+/// since the store was opened.
+pub async fn wrap_workspace_backend_with_ann_index(
     backend: Arc<dyn Backend + Send + Sync>,
     probed_dimension: Option<usize>,
 ) -> Result<Arc<dyn Backend + Send + Sync>> {
     let Some(dimension) = resolve_ann_index_dimension(probed_dimension) else {
         return Ok(backend);
     };
-    wrap_with_deferred_ann_index(backend, dimension, None)
-        .context("failed to wrap workspace backend with deferred ANN index")
+    if !deferred_ann_index_enabled_from_env() {
+        return Ok(backend);
+    }
+    let inner: Arc<dyn Backend> = backend;
+    let indexed = IndexedBackend::new(
+        inner,
+        Box::new(HnswIndex::new(HnswConfig::default(), dimension)),
+        indexed_backend_config_from_env(),
+    );
+    if let Err(error) = indexed.rebuild_index().await {
+        // Vectors of another dimension cannot be loaded. The caller refuses
+        // such an index, and `/reindex` clears it.
+        tracing::warn!(%error, "could not load the saved vectors into the ANN index");
+    }
+    Ok(Arc::new(indexed) as Arc<dyn Backend + Send + Sync>)
 }
 
 /// Drain deferred ANN inserts on `backend` when supported.

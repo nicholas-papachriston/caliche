@@ -411,6 +411,7 @@ impl WorkspaceIndexer {
         };
         if let Ok((mtime, size)) = manifest::file_stat(path).await
             && manifest.matches_stat(path_str, mtime, size)
+            && (size == 0 || self.is_stored(path_str).await)
         {
             debug!("Skipping unchanged (mtime+size): {}", path_str);
             return Ok(IndexPrepare::Skip);
@@ -429,7 +430,9 @@ impl WorkspaceIndexer {
                 return Ok(IndexPrepare::Failed);
             }
         };
-        if manifest.is_unchanged(path_str, &record) {
+        if manifest.is_unchanged(path_str, &record)
+            && (content.trim().is_empty() || self.is_stored(path_str).await)
+        {
             debug!("Skipping unchanged (checksum): {}", path_str);
             return Ok(IndexPrepare::Skip);
         }
@@ -438,6 +441,15 @@ impl WorkspaceIndexer {
             content,
             record,
         })
+    }
+
+    /// Whether the store still holds `path`. The manifest alone does not
+    /// prove that: a crash or a deleted `vectors.db` can leave a file listed
+    /// whose text is gone. With no durable store, the manifest lives only as
+    /// long as this run.
+    async fn is_stored(&self, path: &str) -> bool {
+        matches!(self.config.persistence, PersistenceConfig::InMemory)
+            || self.rag_service.holds_document(path).await
     }
 
     async fn flush_index_window(
@@ -451,12 +463,21 @@ impl WorkspaceIndexer {
     ) -> anyhow::Result<()> {
         let batch = std::mem::take(documents);
         let records = std::mem::take(indexed_records);
+        let paths: Vec<String> = records.iter().map(|(p, _)| p.clone()).collect();
+        manifest.merge_from_indexed(
+            paths
+                .iter()
+                .map(|p| (p.clone(), manifest::IndexedFileRecord::unfinished())),
+        );
+        self.persist_manifest(manifest, &paths, &[]).await;
         let (chunks, docs, batch_failures, _token_usage) = self
             .rag_service
             .index_batch_with_paths(batch)
             .await
             .map_err(|e| anyhow::anyhow!("RAG index_batch failed: {}", e))?;
 
+        // A file that failed stays unfinished, so the next run tries it again.
+        let records = without_failed(records, &batch_failures);
         failures.extend(batch_failures);
         *files_indexed = files_indexed.saturating_add(docs);
         *total_chunks = total_chunks.saturating_add(chunks);
@@ -502,6 +523,22 @@ impl WorkspaceIndexer {
     async fn read_file_for_indexing(&self, path: &std::path::Path) -> anyhow::Result<String> {
         read_index_file(&self.config, path).await
     }
+}
+
+/// The records of the documents that were stored. A batch failure starts with
+/// the document's id.
+pub(crate) fn without_failed(
+    mut records: Vec<(String, manifest::IndexedFileRecord)>,
+    failures: &[String],
+) -> Vec<(String, manifest::IndexedFileRecord)> {
+    records.retain(|(path, _)| {
+        !failures.iter().any(|failure| {
+            failure
+                .strip_prefix(path.as_str())
+                .is_some_and(|rest| rest.starts_with(": "))
+        })
+    });
+    records
 }
 
 /// The config for `repo`, a git worktree that discovery found under
@@ -622,17 +659,26 @@ mod tests {
         keys
     }
 
-    fn indexer(
+    async fn indexer(
         root: &std::path::Path,
         persist: PersistenceConfig,
     ) -> (WorkspaceIndexer, Arc<CountingEmbedding>) {
         let embedding = Arc::new(CountingEmbedding {
             calls: AtomicUsize::new(0),
         });
-        let rag = Arc::new(RagService::new(embedding.clone()));
         let config = WorkspaceIndexerConfig::new(root.to_path_buf())
             .file_extensions(vec!["rs".into(), "md".into()])
             .persistence(persist);
+        let backend = crate::workspace::build_workspace_backend(&config, None)
+            .await
+            .expect("workspace store");
+        let rag = Arc::new(RagService::new_with_backend(
+            embedding.clone(),
+            backend,
+            false,
+            false,
+            false,
+        ));
         (WorkspaceIndexer::new(rag, config), embedding)
     }
 
@@ -653,13 +699,13 @@ mod tests {
         let persist = PersistenceConfig::Disk {
             path: persist_dir.clone(),
         };
-        let (first, embedding) = indexer(dir.path(), persist.clone());
+        let (first, embedding) = indexer(dir.path(), persist.clone()).await;
         let first_result = first.index().await.expect("first index");
         assert_eq!(first_result.files_indexed, 2);
         let first_calls = embedding.calls.load(Ordering::SeqCst);
         assert!(first_calls > 0, "first pass should embed");
 
-        let (second, embedding) = indexer(dir.path(), persist);
+        let (second, embedding) = indexer(dir.path(), persist).await;
         let second_result = second.index().await.expect("second index");
         assert_eq!(second_result.files_indexed, 0);
         assert_eq!(
@@ -686,14 +732,14 @@ mod tests {
         let persist = PersistenceConfig::Disk {
             path: persist_dir.clone(),
         };
-        let (first, _) = indexer(dir.path(), persist.clone());
+        let (first, _) = indexer(dir.path(), persist.clone()).await;
         first.index().await.expect("first index");
 
         tokio::fs::write(dir.path().join("b.rs"), "fn b_changed() {}")
             .await
             .expect("rewrite b");
 
-        let (second, _) = indexer(dir.path(), persist);
+        let (second, _) = indexer(dir.path(), persist).await;
         let second_result = second.index().await.expect("second index");
         assert_eq!(second_result.files_indexed, 1);
     }
@@ -715,7 +761,7 @@ mod tests {
         }
 
         let persist = PersistenceConfig::Disk { path: persist_dir };
-        let (indexer, embedding) = indexer(dir.path(), persist);
+        let (indexer, embedding) = indexer(dir.path(), persist).await;
         let result = indexer.index().await.expect("windowed index");
         assert_eq!(result.files_indexed, 20);
         assert!(
@@ -748,7 +794,7 @@ mod tests {
         let persist = PersistenceConfig::Disk {
             path: persist_dir.clone(),
         };
-        let (first, _) = indexer(dir.path(), persist.clone());
+        let (first, _) = indexer(dir.path(), persist.clone()).await;
         let result = first.index().await.expect("nested index");
         assert_eq!(result.files_indexed, 2);
 
@@ -804,7 +850,7 @@ mod tests {
             std::fs::write(memory.join(note), "a note").expect("note");
         }
 
-        let (indexer, _) = indexer(&root, PersistenceConfig::InMemory);
+        let (indexer, _) = indexer(&root, PersistenceConfig::InMemory).await;
         let result = indexer.index().await.expect("index");
 
         assert_eq!((result.files_indexed, result.failures), (2, Vec::new()));
@@ -827,7 +873,7 @@ mod tests {
         let persist = PersistenceConfig::Disk {
             path: dir.path().join("catalog").join("top"),
         };
-        let (top, _) = indexer(&root, persist);
+        let (top, _) = indexer(&root, persist).await;
         let config = repo_config(&top.config, &sub);
         let PersistenceConfig::Disk { path: store } = config.persistence.clone() else {
             panic!("disk persistence");
@@ -857,7 +903,7 @@ mod tests {
     #[tokio::test]
     async fn a_purge_keeps_entries_below_an_unlisted_directory() {
         let dir = TempDir::new().expect("temp dir");
-        let (indexer, _) = indexer(dir.path(), PersistenceConfig::InMemory);
+        let (indexer, _) = indexer(dir.path(), PersistenceConfig::InMemory).await;
         let mut manifest = IndexManifest::new();
         let record = || crate::workspace::manifest::IndexedFileRecord {
             mtime: 1,
@@ -904,7 +950,8 @@ mod tests {
             PersistenceConfig::Disk {
                 path: store.clone(),
             },
-        );
+        )
+        .await;
 
         indexer.index().await.expect("index");
 
@@ -933,7 +980,8 @@ mod tests {
             PersistenceConfig::Disk {
                 path: store.clone(),
             },
-        );
+        )
+        .await;
         by_name.index().await.expect("index by name");
         std::fs::remove_file(real.join("a.rs")).expect("delete a");
 
@@ -942,7 +990,8 @@ mod tests {
             PersistenceConfig::Disk {
                 path: store.clone(),
             },
-        );
+        )
+        .await;
         by_path.index().await.expect("index by path");
         let kept = IndexManifest::load(&store).await.expect("manifest");
 
@@ -965,19 +1014,20 @@ mod tests {
         let named = dir.path().join("named");
         std::os::unix::fs::symlink(&real, &named).expect("root link");
         let store = dir.path().join("store");
-        let run = || {
+        let run = || async {
             indexer(
                 &named,
                 PersistenceConfig::Disk {
                     path: store.clone(),
                 },
             )
+            .await
             .0
         };
-        run().index().await.expect("first index");
+        run().await.index().await.expect("first index");
         std::fs::remove_file(real.join("a.rs")).expect("delete a");
 
-        run().index().await.expect("second index");
+        run().await.index().await.expect("second index");
         let kept = IndexManifest::load(&store).await.expect("manifest");
 
         assert_eq!(
@@ -1005,7 +1055,8 @@ mod tests {
             PersistenceConfig::Disk {
                 path: store.clone(),
             },
-        );
+        )
+        .await;
         top.index().await.expect("multi-repo run");
         std::fs::rename(sub.join(".git"), dir.path().join("sub-git")).expect("hide sub git");
         top.index().await.expect("single-repo run");
@@ -1073,7 +1124,8 @@ mod tests {
             PersistenceConfig::Disk {
                 path: dir.path().join("store"),
             },
-        );
+        )
+        .await;
         top.index().await.expect("first run");
         std::fs::create_dir_all(b.join(".git")).expect("b git dir");
         std::fs::write(
@@ -1111,7 +1163,8 @@ mod tests {
             PersistenceConfig::Disk {
                 path: dir.path().join("store"),
             },
-        );
+        )
+        .await;
         top.index().await.expect("multi-repo run");
         std::fs::rename(a.join(".git"), dir.path().join("a-git")).expect("hide a git");
         std::fs::rename(b.join(".git"), dir.path().join("b-git")).expect("hide b git");
@@ -1145,7 +1198,8 @@ mod tests {
             PersistenceConfig::Disk {
                 path: store.clone(),
             },
-        );
+        )
+        .await;
         std::fs::rename(sub.join(".git"), dir.path().join("sub-git")).expect("hide sub git");
         top.index().await.expect("single-repo run");
         std::fs::rename(dir.path().join("sub-git"), sub.join(".git")).expect("restore sub git");
@@ -1194,7 +1248,8 @@ mod tests {
             PersistenceConfig::Disk {
                 path: store.clone(),
             },
-        );
+        )
+        .await;
         top.index().await.expect("single-repo index");
         std::fs::create_dir_all(real.join("sub/.git")).expect("sub git dir");
 
@@ -1228,7 +1283,8 @@ mod tests {
             PersistenceConfig::Disk {
                 path: store.clone(),
             },
-        );
+        )
+        .await;
         indexer.index().await.expect("first index");
         std::fs::remove_file(memory.join("note.md")).expect("delete note");
 
@@ -1251,7 +1307,7 @@ mod tests {
         std::fs::create_dir_all(&real).expect("real");
         let named = dir.path().join("named");
         std::os::unix::fs::symlink(&real, &named).expect("root link");
-        let (indexer, _) = indexer(&named, PersistenceConfig::InMemory);
+        let (indexer, _) = indexer(&named, PersistenceConfig::InMemory).await;
         let mut manifest = IndexManifest::new();
         let record = crate::workspace::manifest::IndexedFileRecord {
             mtime: 1,
@@ -1295,14 +1351,16 @@ mod tests {
             PersistenceConfig::Disk {
                 path: store.clone(),
             },
-        );
+        )
+        .await;
         own.index().await.expect("own index");
         let (parent, _) = indexer(
             &root,
             PersistenceConfig::Disk {
                 path: crate::workspace::config::workspace_shared_storage_dir(&root),
             },
-        );
+        )
+        .await;
         assert_eq!(store_dir_for_repo(&parent.config, &sub), store);
 
         parent.index().await.expect("parent index");
@@ -1338,7 +1396,8 @@ mod tests {
             PersistenceConfig::Disk {
                 path: persist_dir.clone(),
             },
-        );
+        )
+        .await;
         indexer.index().await.expect("first index");
         std::fs::remove_dir_all(&memory).expect("remove memory dir");
         std::fs::write(&memory, "not a dir").expect("memory file");
@@ -1356,6 +1415,50 @@ mod tests {
             expected.sort();
             expected
         });
+    }
+
+    #[cfg(feature = "vector-store-sqlite")]
+    #[tokio::test]
+    #[serial_test::serial(env)]
+    async fn removing_a_file_keeps_files_with_a_similar_name() {
+        let dir = TempDir::new().expect("temp dir");
+        let root = dir.path().canonicalize().expect("canonical").join("ws");
+        std::fs::create_dir_all(&root).expect("workspace");
+        for name in ["my_notes.md", "my-notes.md", "my_notes.md#old.md"] {
+            std::fs::write(root.join(name), format!("text of {name}")).expect("file");
+        }
+        let config = WorkspaceIndexerConfig::new(root.clone())
+            .file_extensions(vec!["md".into()])
+            .persistence(PersistenceConfig::Disk {
+                path: dir.path().join("store"),
+            });
+        let mut files = Vec::new();
+        for run in 0..2 {
+            // Each run opens the store again, like a new start of the app.
+            let backend = crate::workspace::build_workspace_backend(&config, None)
+                .await
+                .expect("backend");
+            let embedding = Arc::new(CountingEmbedding {
+                calls: AtomicUsize::new(0),
+            });
+            let rag = Arc::new(RagService::new_with_backend(
+                embedding, backend, false, false, false,
+            ));
+            let indexer = WorkspaceIndexer::new(Arc::clone(&rag), config.clone());
+            indexer.index().await.expect("index");
+            let stored = rag.dripstone().backend().list(None, None).await;
+            files = stored
+                .expect("list")
+                .into_iter()
+                .map(|chunk| chunk.doc_id.replace(&format!("{}/", root.display()), ""))
+                .collect();
+            files.sort();
+            if run == 0 {
+                assert_eq!(files.len(), 3);
+                std::fs::remove_file(root.join("my_notes.md")).expect("remove");
+            }
+        }
+        assert_eq!(files, ["my-notes.md", "my_notes.md#old.md"]);
     }
 
     #[cfg(feature = "vector-store-sqlite")]

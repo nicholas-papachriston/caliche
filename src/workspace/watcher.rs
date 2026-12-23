@@ -269,7 +269,7 @@ impl WorkspaceWatcher {
         Ok(())
     }
 
-    async fn reindex_file_window(
+    pub(super) async fn reindex_file_window(
         files: &[PathBuf],
         rag_service: &Arc<RagService>,
         config: &WorkspaceIndexerConfig,
@@ -296,6 +296,10 @@ impl WorkspaceWatcher {
             };
 
             if let Ok(record) = manifest::file_record_with_content(path, &content).await {
+                // An event can also come for a file that did not change.
+                if manifest.lock().await.is_unchanged(path_str, &record) {
+                    continue;
+                }
                 indexed_records.push((path_str.to_string(), record));
             }
 
@@ -305,6 +309,12 @@ impl WorkspaceWatcher {
         if documents.is_empty() {
             return Ok(());
         }
+
+        let unfinished = indexed_records
+            .iter()
+            .map(|(path, _)| (path.clone(), manifest::IndexedFileRecord::unfinished()))
+            .collect();
+        Self::persist_records(config, &mut *manifest.lock().await, unfinished, &[]).await?;
 
         let (total_chunks, total_docs, failures, _) = rag_service
             .index_batch_with_paths(documents)
@@ -319,6 +329,7 @@ impl WorkspaceWatcher {
             "File watcher: re-indexed {} file(s), {} chunk(s)",
             total_docs, total_chunks
         );
+        let indexed_records = crate::workspace::indexer::without_failed(indexed_records, &failures);
 
         let mut manifest_guard = manifest.lock().await;
         Self::persist_records(config, &mut manifest_guard, indexed_records, &[]).await?;
