@@ -498,9 +498,13 @@ impl Backend for SqliteBackend {
                     self.add_to_cache(chunk.clone());
                 }
                 MemoryStrategy::LazyLRU { .. } => {
-                    // Opportunistically add if there's space
-                    if let Some(max_size) = self.get_max_cache_size()
-                        && self.cache.len() < max_size
+                    // Add it if there is space, and replace an earlier version
+                    // of it in any case.
+                    let key = ChunkKey::new(&chunk.id, chunk.namespace.as_deref());
+                    if self.cache.contains_key(&key)
+                        || self
+                            .get_max_cache_size()
+                            .is_some_and(|max_size| self.cache.len() < max_size)
                     {
                         self.add_to_cache(chunk.clone());
                     }
