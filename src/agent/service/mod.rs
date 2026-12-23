@@ -145,6 +145,13 @@ pub struct AgentService {
     workspace_manifest: Option<Arc<tokio::sync::Mutex<crate::workspace::manifest::IndexManifest>>>,
     #[cfg(feature = "tools-rag")]
     file_watcher: Option<Arc<tokio::sync::Mutex<crate::workspace::WorkspaceWatcher>>>,
+    /// The indexing run this service started, which it stops before another
+    /// one. A clone or a service that shares the index does not own the run.
+    #[cfg(feature = "tools-rag")]
+    workspace_index_run: Option<Arc<crate::agent::workspace_indexing::WorkspaceIndexingReady>>,
+    /// See [`Self::workspace_index_notice`].
+    #[cfg(feature = "tools-rag")]
+    workspace_index_notice: Option<String>,
     retry_attempts: usize,
     session_store: Option<Arc<dyn SessionStore>>,
     /// When session-tools is enabled, the session is registered in `LiveSessionRegistry` and unregistered on drop.
@@ -417,13 +424,9 @@ impl AgentService {
         #[cfg(feature = "tools-rag")]
         {
             if let Some(config) = self.workspace_config.as_mut() {
-                config.index_fingerprint = self.embedding_provider.as_ref().map(|provider| {
-                    format!(
-                        "provider={};model=manual;dimension=unknown;hashline=true;format=true;line_bm25={};chunking=AstAware",
-                        provider.name(),
-                        config.line_level_bm25
-                    )
-                });
+                // Both named the previous embeddings.
+                config.index_fingerprint = None;
+                config.embedding_model = None;
                 self.rag_tool = None;
                 self.workspace_indexing_ready = None;
                 self.agent_mut().set_workspace_rag(None, None);
@@ -491,6 +494,10 @@ impl Clone for AgentService {
             workspace_manifest: self.workspace_manifest.as_ref().map(Arc::clone),
             #[cfg(feature = "tools-rag")]
             file_watcher: self.file_watcher.as_ref().map(Arc::clone),
+            #[cfg(feature = "tools-rag")]
+            workspace_index_run: None,
+            #[cfg(feature = "tools-rag")]
+            workspace_index_notice: self.workspace_index_notice.clone(),
             retry_attempts: self.retry_attempts,
             session_store: self.session_store.as_ref().map(Arc::clone),
             #[cfg(feature = "session-tools")]
