@@ -463,13 +463,20 @@ impl WorkspaceIndexer {
     ) -> anyhow::Result<()> {
         let batch = std::mem::take(documents);
         let records = std::mem::take(indexed_records);
+        let paths: Vec<String> = records.iter().map(|(p, _)| p.clone()).collect();
+        manifest.merge_from_indexed(
+            paths
+                .iter()
+                .map(|p| (p.clone(), manifest::IndexedFileRecord::unfinished())),
+        );
+        self.persist_manifest(manifest, &paths, &[]).await;
         let (chunks, docs, batch_failures, _token_usage) = self
             .rag_service
             .index_batch_with_paths(batch)
             .await
             .map_err(|e| anyhow::anyhow!("RAG index_batch failed: {}", e))?;
 
-        // A file that failed is not recorded, so the next run tries it again.
+        // A file that failed stays unfinished, so the next run tries it again.
         let records = without_failed(records, &batch_failures);
         failures.extend(batch_failures);
         *files_indexed = files_indexed.saturating_add(docs);
