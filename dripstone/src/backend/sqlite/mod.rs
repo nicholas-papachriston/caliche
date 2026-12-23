@@ -126,6 +126,12 @@ impl Default for MemoryStrategy {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct CacheKey {
+    namespace: String,
+    id: String,
+}
+
 /// Cached chunk entry with LRU tracking.
 #[derive(Debug)]
 struct CachedChunk {
@@ -164,8 +170,8 @@ impl CachedChunk {
 pub struct SqliteBackend {
     /// `SQLite` connection pool
     pool: SqlitePool,
-    /// In-memory cache (composite key: "namespace:id")
-    cache: Arc<DashMap<String, CachedChunk>>,
+    /// In-memory cache
+    cache: Arc<DashMap<CacheKey, CachedChunk>>,
     /// Configuration
     config: SqliteBackendConfig,
 }
@@ -319,7 +325,7 @@ impl SqliteBackend {
 
             let chunk = Chunk::decode_from_sqlite_blob(&chunk_blob)?;
 
-            let key = Self::composite_key(&chunk.id, chunk.namespace.as_deref());
+            let key = Self::cache_key(&chunk.id, chunk.namespace.as_deref());
             self.cache
                 .insert(key, CachedChunk::new(chunk, self.get_ttl_secs()));
         }
@@ -331,15 +337,11 @@ impl SqliteBackend {
         Ok(())
     }
 
-    /// Get composite key for cache storage.
-    fn composite_key(id: &str, namespace: Option<&str>) -> String {
-        let ns = namespace.unwrap_or("default");
-        format!("{ns}:{id}")
-    }
-
-    /// Extract namespace from composite key.
-    fn extract_namespace(key: &str) -> &str {
-        key.split(':').next().unwrap_or("default")
+    fn cache_key(id: &str, namespace: Option<&str>) -> CacheKey {
+        CacheKey {
+            namespace: namespace.unwrap_or("default").to_string(),
+            id: id.to_string(),
+        }
     }
 
     /// Start background task to clean up expired cache entries.
@@ -369,13 +371,13 @@ impl SqliteBackend {
 
             if let Some(key) = lru_key {
                 self.cache.remove(&key);
-                debug!("Evicted LRU cache entry: {}", key);
+                debug!("Evicted LRU cache entry: {key:?}");
             }
         }
     }
 
     /// Touch a cache entry to update LRU tracking.
-    fn touch_cache_entry(&self, key: &str) {
+    fn touch_cache_entry(&self, key: &CacheKey) {
         if let Some(mut entry) = self.cache.get_mut(key) {
             entry.value_mut().touch();
             entry.value_mut().last_accessed = Instant::now();
@@ -392,7 +394,7 @@ impl SqliteBackend {
             | MemoryStrategy::LazyLRU { .. }
             | MemoryStrategy::WriteThrough { .. } => {
                 self.evict_lru_if_needed();
-                let key = Self::composite_key(&chunk.id, chunk.namespace.as_deref());
+                let key = Self::cache_key(&chunk.id, chunk.namespace.as_deref());
                 self.cache
                     .insert(key, CachedChunk::new(chunk, self.get_ttl_secs()));
             }
@@ -401,7 +403,7 @@ impl SqliteBackend {
 
     /// Get chunk from cache.
     fn get_from_cache(&self, id: &str, namespace: Option<&str>) -> Option<Chunk> {
-        let key = Self::composite_key(id, namespace);
+        let key = Self::cache_key(id, namespace);
         // Release the DashMap read guard before `touch_cache_entry` takes the
         // write guard on the same shard; holding both deadlocks.
         let cached = match self.cache.get(&key) {
@@ -550,7 +552,7 @@ impl Backend for SqliteBackend {
 
     async fn delete(&self, id: &str, namespace: Option<&str>) -> Result<(), DripstoneError> {
         // Remove from cache
-        let key = Self::composite_key(id, namespace);
+        let key = Self::cache_key(id, namespace);
         self.cache.remove(&key);
 
         // Delete from SQLite
@@ -576,7 +578,7 @@ impl Backend for SqliteBackend {
         let ns = namespace.unwrap_or("default");
 
         self.cache.retain(|key, cached| {
-            Self::extract_namespace(key) != ns || !belongs_to_document(&cached.chunk, doc_id)
+            key.namespace != ns || !belongs_to_document(&cached.chunk, doc_id)
         });
 
         // The prefix finds the candidates. The stored document ID decides:
@@ -668,8 +670,7 @@ impl Backend for SqliteBackend {
 
     async fn delete_namespace(&self, namespace: &str) -> Result<(), DripstoneError> {
         // Remove from cache
-        let prefix = format!("{namespace}:");
-        self.cache.retain(|key, _| !key.starts_with(&prefix));
+        self.cache.retain(|key, _| key.namespace != namespace);
 
         // Delete from SQLite
         let table_name = &self.config.table_name;
@@ -784,8 +785,7 @@ impl SqliteBackend {
 
                 // Namespace filter
                 if let Some(ref ns) = query.namespace {
-                    let entry_ns = Self::extract_namespace(entry.key());
-                    if entry_ns != ns {
+                    if entry.key().namespace != *ns {
                         return false;
                     }
                 }
@@ -836,7 +836,7 @@ impl SqliteBackend {
                     && query
                         .namespace
                         .as_deref()
-                        .is_none_or(|ns| Self::extract_namespace(entry.key()) == ns)
+                        .is_none_or(|ns| entry.key().namespace == ns)
             })
             .count();
         if cached == self.count(query.namespace.as_deref()).await? {

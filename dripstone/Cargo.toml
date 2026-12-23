@@ -361,6 +361,10 @@ name = "sqlite_delete_document"
 required-features = ["sqlite-backend"]
 
 [[test]]
+name = "sqlite_namespaces"
+required-features = ["sqlite-backend"]
+
+[[test]]
 name = "sqlite_metadata_filter_test"
 required-features = ["sqlite-backend"]
 
