@@ -167,6 +167,8 @@ Workspace search is off for this session: <the provider's error>. Load or downlo
 
 Nothing more is sent to the embedding provider in that session, unless you run `/reindex` or choose a provider with `/embedding`. The same happens when such an error comes later, while the workspace is being indexed. Errors that a retry can fix (timeouts, `408`, `429` and `5xx`) do not turn off workspace search.
 
+A `--workspace-embed` run can keep the index that an earlier run saved, and reads only the files that changed. Earlier versions could leave the old text of an edited chunk in that index (about 1 edit in 256). To repair it, run `/reindex` once in the REPL in that workspace.
+
 ## Runtime identity and caching
 
 `AgentClient` reads `server.lock` to find a running local API process.

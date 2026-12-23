@@ -49,17 +49,16 @@ pub fn check_stored_distance(
     if stored == expected {
         return Ok(());
     }
-    let metric = if stored == "Euclid" {
-        "Euclidean"
-    } else {
-        stored
+    let to_keep = match stored {
+        "Euclid" => "backend distance and query metric to Euclidean".to_string(),
+        "Dot" => "backend distance to Dot and the query metric to DotProduct".to_string(),
+        _ => format!("backend distance and query metric to {stored}"),
     };
     Err(DripstoneError::configuration(format!(
         "qdrant collection {collection} uses {stored} distance, but the backend is configured \
-         for {expected}; to keep the data, set the backend distance and query metric to \
-         {metric}; to change the distance, delete the collection itself in Qdrant and re-ingest \
-         from the source, because deleting only its points or its namespace can leave the \
-         distance in place"
+         for {expected}; to keep the data, set the {to_keep}; to change the distance, delete \
+         the collection itself in Qdrant, which deletes every point in it, and re-ingest from the \
+         source; deleting only its points or its namespace can leave the distance in place"
     )))
 }
 
@@ -175,4 +174,55 @@ pub async fn count_namespace(http: &HttpClient, collection: &str) -> Result<usiz
         .unwrap_or(0);
     usize::try_from(count)
         .map_err(|_| DripstoneError::storage("qdrant count exceeds addressable size"))
+}
+
+#[cfg(test)]
+mod advice_tests {
+    use super::check_stored_distance;
+    use crate::embedding::SimilarityMetric;
+
+    /// Each stored distance is advised under the names the options take.
+    #[test]
+    fn the_advice_names_the_settings_that_keep_the_data() {
+        for (stored, configured, expected, to_keep) in [
+            (
+                "Cosine",
+                SimilarityMetric::Dot,
+                "Dot",
+                "set the backend distance and query metric to Cosine",
+            ),
+            (
+                "Dot",
+                SimilarityMetric::Cosine,
+                "Cosine",
+                "set the backend distance to Dot and the query metric to DotProduct",
+            ),
+            (
+                "Euclid",
+                SimilarityMetric::Cosine,
+                "Cosine",
+                "set the backend distance and query metric to Euclidean",
+            ),
+            (
+                "Manhattan",
+                SimilarityMetric::Cosine,
+                "Cosine",
+                "set the backend distance and query metric to Manhattan",
+            ),
+        ] {
+            let error = check_stored_distance("docs", Some(stored), configured)
+                .err()
+                .map(|error| error.to_string());
+            assert_eq!(
+                error,
+                Some(format!(
+                    "backend misconfiguration: qdrant collection docs uses {stored} distance, but \
+                     the backend is configured for {expected}; to keep the data, {to_keep}; to \
+                     change the distance, delete the collection itself in Qdrant, which deletes \
+                     every point in it, and re-ingest from the source; deleting only its points \
+                     or its namespace can leave the distance in place"
+                ))
+            );
+        }
+    }
 }

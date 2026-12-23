@@ -98,7 +98,8 @@ pub struct HashlineConfig {
     pub line_level: bool,
     /// Format search result content with hashline tags when returning. Enables line-tagged edit tools.
     pub format_results: bool,
-    /// Enable incremental indexing: skip re-embedding chunks whose content hash is unchanged.
+    /// Enable incremental indexing: skip re-embedding chunks whose content hash is unchanged
+    /// and that the backend still holds with the same text.
     pub incremental_indexing: bool,
     /// Skip duplicate chunk texts (by content hash) when fitting BM25. Improves IDF accuracy for corpora with repeated chunks.
     pub bm25_dedup: bool,
