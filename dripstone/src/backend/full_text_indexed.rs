@@ -19,11 +19,21 @@ pub struct FullTextIndexedBackendConfig {
     pub rebuild_on_search: bool,
 }
 
+/// Nothing was written or searched yet.
+const UNCHECKED: u8 = 0;
+/// `inner` held chunks at the start that the index does not have.
+const TO_LOAD: u8 = 1;
+/// The index has every chunk of `inner`.
+const LOADED: u8 = 2;
+
 pub struct FullTextIndexedBackend<B: Backend> {
     inner: B,
     index: Arc<dyn FullTextIndex>,
     config: FullTextIndexedBackendConfig,
     dirty_count: Arc<std::sync::atomic::AtomicUsize>,
+    /// Whether the chunks `inner` held at the start are in the index: one of
+    /// [`UNCHECKED`], [`TO_LOAD`] and [`LOADED`].
+    earlier: std::sync::atomic::AtomicU8,
 }
 
 impl<B: Backend> fmt::Debug for FullTextIndexedBackend<B> {
@@ -50,6 +60,7 @@ impl<B: Backend> FullTextIndexedBackend<B> {
             index,
             config,
             dirty_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            earlier: std::sync::atomic::AtomicU8::new(UNCHECKED),
         }
     }
 
@@ -80,6 +91,41 @@ impl<B: Backend> FullTextIndexedBackend<B> {
         self.index.build(&chunks).await?;
         self.dirty_count
             .store(0, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// Note before the first write whether `inner` starts empty. If it does,
+    /// the writes themselves fill the index and nothing is left to load.
+    async fn note_earlier_chunks(&self) {
+        use std::sync::atomic::Ordering;
+        if self.earlier.load(Ordering::Acquire) != UNCHECKED {
+            return;
+        }
+        let found = match self.inner.count(None).await {
+            Ok(0) => LOADED,
+            _ => TO_LOAD,
+        };
+        // Another write may have answered first, before it stored anything.
+        let _ =
+            self.earlier
+                .compare_exchange(UNCHECKED, found, Ordering::AcqRel, Ordering::Acquire);
+    }
+
+    /// Add the chunks `inner` held before this backend was opened.
+    ///
+    /// Chunks are added, not swapped in, so a chunk that is written while
+    /// this runs stays in the index.
+    async fn load_earlier_chunks(&self) -> Result<(), DripstoneError> {
+        use std::sync::atomic::Ordering;
+        if self.earlier.load(Ordering::Acquire) == LOADED {
+            return Ok(());
+        }
+        if !(self.index.is_empty() && self.load_snapshot_if_configured().await?) {
+            for chunk in self.inner.list(None, None).await? {
+                self.index.add_chunk(chunk).await?;
+            }
+        }
+        self.earlier.store(LOADED, Ordering::Release);
         Ok(())
     }
 
@@ -123,6 +169,7 @@ impl<B: Backend> Backend for FullTextIndexedBackend<B> {
     }
 
     async fn upsert(&self, chunks: &[Chunk]) -> Result<(), DripstoneError> {
+        self.note_earlier_chunks().await;
         self.inner.upsert(chunks).await?;
         for chunk in chunks {
             self.index.add_chunk(chunk.clone()).await?;
@@ -181,6 +228,7 @@ impl<B: Backend> Backend for FullTextIndexedBackend<B> {
         &self,
         query: &FullTextQuery,
     ) -> Result<Vec<SearchResult>, DripstoneError> {
+        self.load_earlier_chunks().await?;
         if self.index.is_empty() && self.inner.count(None).await? > 0 {
             let loaded_snapshot = self.load_snapshot_if_configured().await?;
             if !loaded_snapshot && self.inner.count(None).await? > 0 {
@@ -569,6 +617,47 @@ mod tests {
 
         assert_eq!(results.len(), 2);
         assert!(results[0].score >= results[1].score);
+    }
+
+    /// A write before the first search does not hide the chunks that the
+    /// store held when it was opened.
+    #[tokio::test]
+    async fn full_text_search_finds_chunks_stored_before_the_backend_was_opened() {
+        let store = StubBackend::default();
+        store
+            .upsert(&[StubBackend::chunk(
+                "saved",
+                0,
+                "rust saved earlier",
+                vec![1.0, 0.0],
+                Some("docs"),
+                serde_json::json!({}),
+            )])
+            .await
+            .expect("saved chunk");
+        let backend = FullTextIndexedBackend::with_in_memory_index(store);
+        backend
+            .upsert(&[StubBackend::chunk(
+                "added",
+                0,
+                "rust added now",
+                vec![0.0, 1.0],
+                Some("docs"),
+                serde_json::json!({}),
+            )])
+            .await
+            .expect("added chunk");
+
+        let mut found: Vec<String> = backend
+            .search_full_text(&FullTextQuery::new("rust").limit(10).namespace("docs"))
+            .await
+            .expect("search")
+            .into_iter()
+            .map(|hit| hit.chunk.id)
+            .collect();
+        found.sort();
+
+        assert_eq!(found, ["added#0", "saved#0"]);
     }
 
     #[tokio::test]

@@ -10,7 +10,8 @@ mod git_repos;
 mod gitignore;
 mod indexer;
 mod memory_markdown;
-mod store;
+pub(crate) mod saved_index;
+pub(crate) mod store;
 
 #[cfg(feature = "tools-rag")]
 pub mod manifest;
@@ -35,6 +36,7 @@ pub use memory_markdown::{
     ensure_workspace_memory_dir, list_workspace_memory_markdown_files,
     write_workspace_memory_markdown,
 };
+pub use saved_index::SavedIndexMismatch;
 pub use store::build_workspace_backend;
 
 #[cfg(feature = "tools-rag")]

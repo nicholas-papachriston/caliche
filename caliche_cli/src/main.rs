@@ -615,6 +615,7 @@ async fn run_repl_lane(
         sandbox_message,
         project_context_loaded,
         file_watcher_warning,
+        service.workspace_index_notice().map(str::to_string),
     ]
     .into_iter()
     .flatten()
