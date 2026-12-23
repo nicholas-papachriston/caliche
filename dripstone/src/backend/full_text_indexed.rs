@@ -34,6 +34,9 @@ pub struct FullTextIndexedBackend<B: Backend> {
     /// Whether the chunks `inner` held at the start are in the index: one of
     /// [`UNCHECKED`], [`TO_LOAD`] and [`LOADED`].
     earlier: std::sync::atomic::AtomicU8,
+    /// Keeps `inner` and the index in step. Writes share it. A load that lists
+    /// `inner` and then fills the index has it alone, so no write comes between.
+    changes: tokio::sync::RwLock<()>,
 }
 
 impl<B: Backend> fmt::Debug for FullTextIndexedBackend<B> {
@@ -61,6 +64,7 @@ impl<B: Backend> FullTextIndexedBackend<B> {
             config,
             dirty_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             earlier: std::sync::atomic::AtomicU8::new(UNCHECKED),
+            changes: tokio::sync::RwLock::new(()),
         }
     }
 
@@ -87,6 +91,7 @@ impl<B: Backend> FullTextIndexedBackend<B> {
     ///
     /// Returns an error when the operation cannot be completed.
     pub async fn rebuild_index(&self) -> Result<(), DripstoneError> {
+        let _alone = self.changes.write().await;
         let chunks = self.inner.list(None, None).await?;
         self.index.build(&chunks).await?;
         self.dirty_count
@@ -112,11 +117,13 @@ impl<B: Backend> FullTextIndexedBackend<B> {
     }
 
     /// Add the chunks `inner` held before this backend was opened.
-    ///
-    /// Chunks are added, not swapped in, so a chunk that is written while
-    /// this runs stays in the index.
     async fn load_earlier_chunks(&self) -> Result<(), DripstoneError> {
         use std::sync::atomic::Ordering;
+        if self.earlier.load(Ordering::Acquire) == LOADED {
+            return Ok(());
+        }
+        let _alone = self.changes.write().await;
+        // Another search may have loaded them in the meantime.
         if self.earlier.load(Ordering::Acquire) == LOADED {
             return Ok(());
         }
@@ -170,10 +177,12 @@ impl<B: Backend> Backend for FullTextIndexedBackend<B> {
 
     async fn upsert(&self, chunks: &[Chunk]) -> Result<(), DripstoneError> {
         self.note_earlier_chunks().await;
+        let shared = self.changes.read().await;
         self.inner.upsert(chunks).await?;
         for chunk in chunks {
             self.index.add_chunk(chunk.clone()).await?;
         }
+        drop(shared);
         self.dirty_count
             .fetch_add(chunks.len(), std::sync::atomic::Ordering::Relaxed);
         self.maybe_rebuild().await?;
@@ -189,8 +198,10 @@ impl<B: Backend> Backend for FullTextIndexedBackend<B> {
     }
 
     async fn delete(&self, id: &str, namespace: Option<&str>) -> Result<(), DripstoneError> {
+        let shared = self.changes.read().await;
         self.inner.delete(id, namespace).await?;
         self.index.remove_chunk(id, namespace).await?;
+        drop(shared);
         self.dirty_count
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.maybe_rebuild().await?;
@@ -202,6 +213,7 @@ impl<B: Backend> Backend for FullTextIndexedBackend<B> {
         doc_id: &str,
         namespace: Option<&str>,
     ) -> Result<usize, DripstoneError> {
+        let shared = self.changes.read().await;
         let chunks = self.inner.list(namespace, None).await?;
         let matching: Vec<(String, Option<String>)> = chunks
             .iter()
@@ -214,6 +226,7 @@ impl<B: Backend> Backend for FullTextIndexedBackend<B> {
                 .remove_chunk(&chunk_id, chunk_namespace.as_deref())
                 .await?;
         }
+        drop(shared);
         self.dirty_count
             .fetch_add(deleted, std::sync::atomic::Ordering::Relaxed);
         self.maybe_rebuild().await?;
@@ -334,6 +347,8 @@ mod tests {
     #[derive(Debug, Default)]
     struct StubBackend {
         chunks: RwLock<Vec<Chunk>>,
+        /// Told after `list` has read the chunks and before it returns them.
+        listed: Option<Arc<tokio::sync::Notify>>,
     }
 
     impl StubBackend {
@@ -484,6 +499,13 @@ mod tests {
                 .collect::<Vec<_>>();
             if let Some(limit) = limit {
                 chunks.truncate(limit);
+            }
+            if let Some(listed) = &self.listed {
+                listed.notify_one();
+                // Time for a write that does not wait for its turn.
+                for _ in 0..100 {
+                    tokio::task::yield_now().await;
+                }
             }
             Ok(chunks)
         }
@@ -658,6 +680,80 @@ mod tests {
         found.sort();
 
         assert_eq!(found, ["added#0", "saved#0"]);
+    }
+
+    fn note(doc_id: &str, content: &str) -> Chunk {
+        StubBackend::chunk(
+            doc_id,
+            0,
+            content,
+            vec![1.0, 0.0],
+            Some("docs"),
+            serde_json::json!({}),
+        )
+    }
+
+    /// The index entries for `word`, without a look at the stored chunks.
+    async fn indexed(
+        backend: &FullTextIndexedBackend<StubBackend>,
+        word: &str,
+    ) -> Result<Vec<String>, DripstoneError> {
+        let query = FullTextQuery::new(word).limit(10);
+        let hits = backend.index().search_maxscore(&query).await?;
+        Ok(hits.into_iter().map(|hit| hit.chunk_id).collect())
+    }
+
+    /// Two stored chunks are edited and deleted at the moment when the index
+    /// load has listed them and has not yet added them.
+    async fn change_while_filling(rebuild: bool) -> Result<[Vec<String>; 3], DripstoneError> {
+        let listed = Arc::new(tokio::sync::Notify::new());
+        let store = StubBackend {
+            listed: Some(Arc::clone(&listed)),
+            ..StubBackend::default()
+        };
+        store
+            .upsert(&[note("edited", "before"), note("deleted", "gone")])
+            .await?;
+        let backend = FullTextIndexedBackend::with_in_memory_index(store);
+        let fill = async {
+            if rebuild {
+                backend.rebuild_index().await
+            } else {
+                let query = FullTextQuery::new("before").limit(10);
+                backend.search_full_text(&query).await.map(|_| ())
+            }
+        };
+        let change = async {
+            listed.notified().await;
+            backend.upsert(&[note("edited", "after")]).await?;
+            backend.delete("deleted#0", Some("docs")).await
+        };
+        let (filled, changed) = tokio::join!(fill, change);
+        filled?;
+        changed?;
+        Ok([
+            indexed(&backend, "before").await?,
+            indexed(&backend, "after").await?,
+            indexed(&backend, "gone").await?,
+        ])
+    }
+
+    #[tokio::test]
+    async fn a_change_during_the_first_search_stays_in_the_index() {
+        let [before, after, gone] = change_while_filling(false).await.expect("change");
+
+        assert_eq!(before, Vec::<String>::new());
+        assert_eq!(after, ["edited#0"]);
+        assert_eq!(gone, Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn a_change_during_a_rebuild_stays_in_the_index() {
+        let [before, after, gone] = change_while_filling(true).await.expect("change");
+
+        assert_eq!(before, Vec::<String>::new());
+        assert_eq!(after, ["edited#0"]);
+        assert_eq!(gone, Vec::<String>::new());
     }
 
     #[tokio::test]
