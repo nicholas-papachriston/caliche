@@ -637,8 +637,8 @@ mod stored_distance_tests {
     const OLD_IS_EUCLID: &str = "backend misconfiguration: qdrant collection embeddings_old uses \
          Euclid distance, but the backend is configured for Manhattan; to keep the data, set the \
          backend distance and query metric to Euclidean; to change the distance, delete the \
-         collection itself in Qdrant and re-ingest from the source, because deleting only its \
-         points or its namespace can leave the distance in place";
+         collection itself in Qdrant, which deletes every point in it, and re-ingest from the \
+         source; deleting only its points or its namespace can leave the distance in place";
 
     /// A backend for `distance` on a fake Qdrant where the `old` namespace
     /// stores Euclid and every other one stores Manhattan.

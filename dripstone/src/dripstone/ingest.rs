@@ -4,7 +4,12 @@ use super::{
     Backend, Chunk, ChunkText, Dripstone, DripstoneError, Embedder, IngestBuilder,
     IngestChunksBuilder, IngestResult, PreChunk, SentenceData, Serialize, cosine_similarity,
 };
+use crate::hashline::{HashlineOptions, compute_chunk_hash, same_content};
 use crate::search::{multi_vectors_from_owned, tokens_for_late_interaction};
+use futures::StreamExt;
+
+/// How many stored chunks an incremental ingest reads at a time.
+const HELD_CHUNK_READS: usize = 16;
 
 struct IngestHashPlan {
     skip_mask: Vec<bool>,
@@ -27,21 +32,64 @@ impl<B: Backend, E: Embedder> Dripstone<B, E> {
             if let Some(store) = self.chunk_hash_store.as_ref() {
                 let existing = store.get_doc_chunk_hashes(doc_id, namespace).await?;
                 for (idx, chunk) in chunks.iter().enumerate() {
-                    let hash = crate::hashline::compute_chunk_hash(&chunk.text, &options);
-                    plan.skip_mask[idx] =
-                        existing.get(&idx).is_some_and(|existing| existing == &hash);
-                    plan.hashes.insert(idx, hash);
+                    plan.hashes
+                        .insert(idx, compute_chunk_hash(&chunk.text, &options));
+                }
+                let known: Vec<usize> = (0..chunks.len())
+                    .filter(|idx| {
+                        existing
+                            .get(idx)
+                            .is_some_and(|hash| plan.hashes.get(idx) == Some(hash))
+                    })
+                    .collect();
+                for idx in self
+                    .held_chunks(doc_id, namespace, chunks, known, &options)
+                    .await
+                {
+                    plan.skip_mask[idx] = true;
                 }
             }
         } else if self.config.hashline.enabled {
             for (idx, chunk) in chunks.iter().enumerate() {
-                plan.hashes.insert(
-                    idx,
-                    crate::hashline::compute_chunk_hash(&chunk.text, &options),
-                );
+                plan.hashes
+                    .insert(idx, compute_chunk_hash(&chunk.text, &options));
             }
         }
         Ok(plan)
+    }
+
+    /// The chunks of `known` that the backend still holds with the same text.
+    ///
+    /// A known hash alone does not prove that. The chunk can be gone, because
+    /// its collection, namespace or id was deleted, and a short hash can match
+    /// a changed text. A chunk that cannot be read counts as not held, so it
+    /// is embedded and stored again.
+    async fn held_chunks(
+        &self,
+        doc_id: &str,
+        namespace: Option<&str>,
+        chunks: &[ChunkText],
+        known: Vec<usize>,
+        options: &HashlineOptions,
+    ) -> Vec<usize> {
+        futures::stream::iter(known)
+            .map(|idx| async move {
+                let id = format!("{doc_id}#{idx}");
+                match self.backend.get(&id, namespace).await {
+                    Ok(Some(held)) => {
+                        same_content(&held.content, &chunks[idx].text, options).then_some(idx)
+                    }
+                    Ok(None) => None,
+                    Err(error) => {
+                        tracing::debug!(%error, %id, "cannot read a known chunk; storing it again");
+                        None
+                    }
+                }
+            })
+            .buffer_unordered(HELD_CHUNK_READS)
+            .filter_map(std::future::ready)
+            .collect()
+            .await
     }
 
     pub(super) async fn execute_ingest(
