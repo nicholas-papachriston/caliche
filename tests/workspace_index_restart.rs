@@ -4,11 +4,15 @@
 #![cfg(feature = "tools-rag")]
 
 use async_trait::async_trait;
+use caliche::RagTool;
 use caliche::llm::embedding::{EmbeddingProvider, EmbeddingRequest, EmbeddingResponse};
-use caliche::rag::WorkspaceContextQuery;
+use caliche::rag::{RagHashlineOptions, WorkspaceContextQuery};
 use caliche::traits::credentials::{Credentials, StaticCredentialProvider};
 use caliche::workspace::manifest::IndexManifest;
-use caliche::workspace::{PersistenceConfig, SavedIndexMismatch, WorkspaceIndexerConfig};
+use caliche::workspace::{
+    PersistenceConfig, SavedIndexMismatch, WorkspaceIndexer, WorkspaceIndexerConfig,
+    build_workspace_backend,
+};
 use caliche::{AgentService, AgentServiceConfig, ProviderType};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -409,4 +413,35 @@ async fn a_second_service_shares_the_index_instead_of_building_it() {
     ));
     assert_eq!(embeddings.workspace_texts(), after_index);
     assert!(finds(&server, "a_marker").await);
+}
+
+/// Open the saved index of `workspace` for one RAG namespace.
+async fn tool_for(workspace: &Workspace, namespace: &str) -> anyhow::Result<RagTool> {
+    let backend = build_workspace_backend(&workspace.config("small"), None).await?;
+    Ok(RagTool::with_backend_and_hashline_options(
+        Arc::new(Recorder::default()),
+        backend,
+        Some(namespace),
+        false,
+        RagHashlineOptions::for_workspace(true, false),
+    ))
+}
+
+/// A program can index one workspace in a namespace per session.
+#[tokio::test]
+async fn two_namespaces_of_one_workspace_keep_their_chunks() {
+    let workspace = Workspace::new(&[("a.rs", "fn a_marker() {}"), ("b.rs", "fn b_marker() {}")]);
+    for namespace in ["one", "two"] {
+        let tool = tool_for(&workspace, namespace).await.expect("open");
+        WorkspaceIndexer::new(tool.service(), workspace.config("small"))
+            .index()
+            .await
+            .expect("index");
+    }
+
+    for namespace in ["one", "two"] {
+        let tool = tool_for(&workspace, namespace).await.expect("open again");
+        let (chunks, _) = tool.service().stats().await.expect("stats");
+        assert_eq!(chunks, 2, "{namespace}");
+    }
 }

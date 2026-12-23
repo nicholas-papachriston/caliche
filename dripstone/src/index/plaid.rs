@@ -53,7 +53,14 @@ struct PlaidState {
     /// `postings[centroid]` = internal doc ids that have at least one token there.
     postings: Vec<Vec<u32>>,
     docs: Vec<PlaidDoc>,
-    id_to_idx: HashMap<String, u32>,
+    id_to_idx: HashMap<DocKey, u32>,
+}
+
+/// Namespace and chunk ID.
+type DocKey = (String, String);
+
+fn doc_key(id: &str, namespace: Option<&str>) -> DocKey {
+    (namespace.unwrap_or("default").to_string(), id.to_string())
 }
 
 /// Inverted late-interaction index (PLAID-inspired).
@@ -105,7 +112,7 @@ impl PlaidIndex {
             }
             let idx = u32::try_from(docs.len())
                 .map_err(|_| DripstoneError::pipeline("PLAID document count exceeds u32::MAX"))?;
-            id_to_idx.insert(chunk.id.clone(), idx);
+            id_to_idx.insert(doc_key(&chunk.id, chunk.namespace.as_deref()), idx);
             for token in mv.iter() {
                 if token.len() == dim {
                     tokens.push(token.to_vec());
@@ -167,8 +174,9 @@ impl PlaidIndex {
             }
         }
 
+        let key = doc_key(&chunk.id, chunk.namespace.as_deref());
         let mut state = self.state.write();
-        if let Some(&idx) = state.id_to_idx.get(&chunk.id) {
+        if let Some(&idx) = state.id_to_idx.get(&key) {
             remove_doc_from_postings(&mut state, idx);
             state.docs[idx as usize] = PlaidDoc {
                 id: chunk.id.clone(),
@@ -179,7 +187,7 @@ impl PlaidIndex {
         } else {
             let idx = u32::try_from(state.docs.len())
                 .map_err(|_| DripstoneError::pipeline("PLAID document count exceeds u32::MAX"))?;
-            state.id_to_idx.insert(chunk.id.clone(), idx);
+            state.id_to_idx.insert(key, idx);
             state.docs.push(PlaidDoc {
                 id: chunk.id.clone(),
                 multi_vectors: Arc::clone(mv),
@@ -190,10 +198,10 @@ impl PlaidIndex {
         Ok(())
     }
 
-    /// Remove a chunk id from the index.
-    pub fn remove_chunk(&self, id: &str) {
+    /// Remove a chunk of `namespace` from the index.
+    pub fn remove_chunk(&self, id: &str, namespace: Option<&str>) {
         let mut state = self.state.write();
-        let Some(idx) = state.id_to_idx.remove(id) else {
+        let Some(idx) = state.id_to_idx.remove(&doc_key(id, namespace)) else {
             return;
         };
         remove_doc_from_postings(&mut state, idx);
@@ -278,9 +286,10 @@ impl PlaidIndex {
         &self,
         query_tokens: &MultiVectors,
         doc_id: &str,
+        namespace: Option<&str>,
     ) -> Result<Option<f32>, DripstoneError> {
         let state = self.state.read();
-        let Some(&idx) = state.id_to_idx.get(doc_id) else {
+        let Some(&idx) = state.id_to_idx.get(&doc_key(doc_id, namespace)) else {
             return Ok(None);
         };
         let doc = &state.docs[idx as usize];

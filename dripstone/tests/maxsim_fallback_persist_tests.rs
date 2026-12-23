@@ -429,7 +429,7 @@ fn plaid_remove_chunk_excludes_document_from_search() {
         make_multi_chunk("drop", vec![vec![1.0, 0.0], vec![0.0, 1.0]], Some("ns")),
     ];
     index.rebuild(&chunks).expect("rebuild");
-    index.remove_chunk("drop#0");
+    index.remove_chunk("drop#0", Some("ns"));
 
     let q = multi_vectors_from_owned(vec![vec![1.0, 0.0], vec![0.0, 1.0]]);
     let query = SearchQuery::new(pooled_vector_from_multi(&q))
