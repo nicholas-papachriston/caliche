@@ -1413,6 +1413,50 @@ mod tests {
     #[cfg(feature = "vector-store-sqlite")]
     #[tokio::test]
     #[serial_test::serial(env)]
+    async fn removing_a_file_keeps_files_with_a_similar_name() {
+        let dir = TempDir::new().expect("temp dir");
+        let root = dir.path().canonicalize().expect("canonical").join("ws");
+        std::fs::create_dir_all(&root).expect("workspace");
+        for name in ["my_notes.md", "my-notes.md", "my_notes.md#old.md"] {
+            std::fs::write(root.join(name), format!("text of {name}")).expect("file");
+        }
+        let config = WorkspaceIndexerConfig::new(root.clone())
+            .file_extensions(vec!["md".into()])
+            .persistence(PersistenceConfig::Disk {
+                path: dir.path().join("store"),
+            });
+        let mut files = Vec::new();
+        for run in 0..2 {
+            // Each run opens the store again, like a new start of the app.
+            let backend = crate::workspace::build_workspace_backend(&config, None)
+                .await
+                .expect("backend");
+            let embedding = Arc::new(CountingEmbedding {
+                calls: AtomicUsize::new(0),
+            });
+            let rag = Arc::new(RagService::new_with_backend(
+                embedding, backend, false, false, false,
+            ));
+            let indexer = WorkspaceIndexer::new(Arc::clone(&rag), config.clone());
+            indexer.index().await.expect("index");
+            let stored = rag.dripstone().backend().list(None, None).await;
+            files = stored
+                .expect("list")
+                .into_iter()
+                .map(|chunk| chunk.doc_id.replace(&format!("{}/", root.display()), ""))
+                .collect();
+            files.sort();
+            if run == 0 {
+                assert_eq!(files.len(), 3);
+                std::fs::remove_file(root.join("my_notes.md")).expect("remove");
+            }
+        }
+        assert_eq!(files, ["my-notes.md", "my_notes.md#old.md"]);
+    }
+
+    #[cfg(feature = "vector-store-sqlite")]
+    #[tokio::test]
+    #[serial_test::serial(env)]
     async fn window_flush_drains_deferred_ann_queue() {
         #[expect(unsafe_code, reason = "takes the process env guard; see SAFETY")]
         // SAFETY: this test is serial and starts no thread that reads the environment while the guard lives.

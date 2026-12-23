@@ -203,10 +203,9 @@ impl<B: Backend> Backend for FullTextIndexedBackend<B> {
         namespace: Option<&str>,
     ) -> Result<usize, DripstoneError> {
         let chunks = self.inner.list(namespace, None).await?;
-        let prefix = format!("{doc_id}#");
         let matching: Vec<(String, Option<String>)> = chunks
             .iter()
-            .filter(|chunk| chunk.id.starts_with(&prefix) || chunk.id == doc_id)
+            .filter(|chunk| chunk.doc_id == doc_id || chunk.id == doc_id)
             .map(|chunk| (chunk.id.clone(), chunk.namespace.clone()))
             .collect();
         let deleted = self.inner.delete_document(doc_id, namespace).await?;
