@@ -189,6 +189,10 @@ Earlier versions skipped on the hash alone. The default hash is one byte, so abo
 
 See [backends](docs/backends.md) and [indexing](docs/indexing.md) for usage details.
 
+### SQLite: restore chunks of similar documents
+
+In earlier versions, `SqliteBackend::delete_document` also deleted the chunks of documents with a similar ID in the same namespace: `_` stood for any character, `%` for any text, case was ignored, and deleting `a` also deleted `a#b`. To repair an index, ingest again the documents whose IDs are similar to one that was deleted.
+
 ## Search scores
 
 `SearchResult::score` is always higher-is-better, and results come back in descending score order. For `Metric::Cosine` the score is the cosine similarity, in [-1, 1]. For `Metric::DotProduct` it is the raw dot product. For `Metric::Euclidean` and `Metric::Manhattan` it is `1 / (1 + d)` of the plain distance `d`, so an exact match scores 1.0. `Metric::score` applies this mapping to a raw value from `Metric::compute`.

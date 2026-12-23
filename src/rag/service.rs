@@ -1136,6 +1136,28 @@ impl RagService {
             .map_err(|e| anyhow::anyhow!("Failed to delete document '{doc_id}': {e}"))
     }
 
+    /// Whether the store holds the first chunk of `doc_id`. A store that
+    /// cannot be read counts as not holding it.
+    pub(crate) async fn holds_document(&self, doc_id: &str) -> bool {
+        self.get_chunk_text(&format!("{doc_id}#0")).await.is_some()
+    }
+
+    /// Clear every namespace of the store, for a store only one workspace uses.
+    pub(crate) async fn clear_store(&self) -> anyhow::Result<()> {
+        let backend = self.dripstone.backend();
+        let namespaces = backend
+            .namespaces()
+            .await
+            .map_err(|e| anyhow::anyhow!("Failed to list namespaces: {e}"))?;
+        for namespace in namespaces {
+            backend
+                .delete_namespace(&namespace)
+                .await
+                .map_err(|e| anyhow::anyhow!("Failed to clear: {e}"))?;
+        }
+        self.clear().await
+    }
+
     /// Get a reference to the embedding provider
     pub fn embedding_provider(&self) -> &Arc<dyn EmbeddingProvider> {
         &self.embedding_provider

@@ -383,18 +383,16 @@ impl AgentBuilder {
             hashline_options.format_results = format_results;
         }
         if config.index_fingerprint.is_none() {
-            config.index_fingerprint = Some(format!(
-                "provider={:?};model={};dimension={};hashline={};format={};line_bm25={};chunking={:?}",
-                discovery.provider_type,
-                discovery.embedding_model,
-                discovery
-                    .embedding_dimension
-                    .map_or_else(|| "unknown".to_string(), |dimension| dimension.to_string()),
-                hashline_options.enabled,
-                hashline_options.format_results,
-                hashline_options.line_level_bm25,
-                hashline_options.chunking_strategy
+            config.index_fingerprint = Some(crate::workspace::saved_index::embedding_identity(
+                discovery.provider.name(),
+                Some(&discovery.embedding_model),
+                discovery.embedding_dimension,
+                hashline_options.late_interaction,
             ));
+        }
+        config.embedding_model = Some(discovery.embedding_model.clone());
+        if !self.check_saved_workspace_index(&config).await {
+            return false;
         }
 
         let manifest = match &config.persistence {
@@ -473,7 +471,7 @@ impl AgentBuilder {
         let indexing_ready = Arc::new(WorkspaceIndexingReady::new());
         let ready = Arc::clone(&indexing_ready);
         tracing::debug!("Starting workspace indexing in background...");
-        tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             match indexer.index().await {
                 Ok(res) => {
                     tracing::info!(
@@ -488,6 +486,7 @@ impl AgentBuilder {
             }
             ready.notify_done();
         });
+        indexing_ready.set_task(task.abort_handle());
         self.shared_rag_tool = Some(rag_tool);
         self.workspace_indexing_ready = Some(indexing_ready);
         self.workspace_config = Some(config);
@@ -502,6 +501,37 @@ impl AgentBuilder {
             }
         }
         true
+    }
+
+    /// Whether this session can use the saved index of `config`. Keeps the
+    /// one line to show the user when it cannot, or when an earlier version
+    /// saved the index.
+    #[cfg(feature = "tools-rag")]
+    async fn check_saved_workspace_index(&mut self, config: &WorkspaceIndexerConfig) -> bool {
+        let (PersistenceConfig::Disk { .. }, Some(identity)) =
+            (&config.persistence, config.index_fingerprint.as_deref())
+        else {
+            return true;
+        };
+        let dirs: Vec<std::path::PathBuf> = crate::workspace::store::workspace_store_roots(config)
+            .iter()
+            .map(|root| crate::workspace::store_dir_for_repo(config, root))
+            .collect();
+        match crate::workspace::saved_index::check_saved_index(&dirs, identity).await {
+            Ok(line) => {
+                self.workspace_index_notice = line.map(str::to_string);
+                true
+            }
+            Err(error) => {
+                self.workspace_index_notice = error
+                    .downcast_ref::<crate::workspace::SavedIndexMismatch>()
+                    .map(ToString::to_string);
+                if self.workspace_index_notice.is_none() {
+                    tracing::warn!("Failed to read the saved workspace index: {error}");
+                }
+                false
+            }
+        }
     }
 
     /// Add SQL generation and execution tools to the service when sql_tools config is set.

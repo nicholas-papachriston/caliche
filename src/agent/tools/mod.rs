@@ -154,6 +154,8 @@ pub use perplexity_search::PerplexitySearchTool;
 pub use process_document::ProcessDocumentTool;
 #[cfg(feature = "tools-rag")]
 pub use rag_tool::RagTool;
+#[cfg(feature = "tools-rag")]
+pub(crate) use rag_tool::WorkspaceStores;
 pub use read_file::clear_file_memory;
 pub use registry::{ToolNameError, ToolRegistry};
 pub use research::{
