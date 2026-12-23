@@ -190,3 +190,50 @@ async fn an_update_in_a_full_lazy_cache_replaces_the_chunk() {
     let texts: Vec<_> = hits.iter().map(|hit| hit.chunk.content.as_str()).collect();
     assert_eq!(texts, ["the new text"]);
 }
+
+/// A chunk that another program deleted is still read as long as it is in the
+/// cache, so this shows which chunks are in it.
+#[tokio::test]
+async fn an_update_in_a_full_cache_keeps_the_other_chunks_in_it() {
+    let (max_cache_size, ttl_secs) = (2, None);
+    for memory_strategy in [
+        MemoryStrategy::LazyLRU {
+            max_cache_size,
+            ttl_secs,
+        },
+        MemoryStrategy::WriteThrough {
+            max_cache_size,
+            ttl_secs,
+        },
+    ] {
+        let folder = tempfile::tempdir().expect("folder");
+        let config = SqliteBackendConfig {
+            db_path: folder.path().join("chunks.db"),
+            memory_strategy: memory_strategy.clone(),
+            ..SqliteBackendConfig::default()
+        };
+        let backend = SqliteBackend::new(config.clone()).await.expect("backend");
+        let mut edited = sample_chunk("edited", 1.0, "a");
+        let other = sample_chunk("other", 1.0, "b");
+        backend
+            .upsert(&[edited.clone(), other])
+            .await
+            .expect("upsert");
+        // The other chunk is now the one that was not used for longest.
+        backend.get("edited#0", None).await.expect("get");
+
+        edited.content = "the new text".to_string();
+        backend.upsert(&[edited]).await.expect("update");
+
+        let elsewhere = SqliteBackend::new(config).await.expect("second backend");
+        elsewhere.delete("other#0", None).await.expect("delete");
+        let other = backend.get("other#0", None).await.expect("get other");
+        let edited = backend.get("edited#0", None).await.expect("get edited");
+        assert!(other.is_some(), "{memory_strategy:?}");
+        assert_eq!(
+            edited.map(|chunk| chunk.content).as_deref(),
+            Some("the new text"),
+            "{memory_strategy:?}"
+        );
+    }
+}
