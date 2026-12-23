@@ -308,18 +308,21 @@ fn remove_vectors(store: &Path) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_file_that_failed_is_tried_again_at_the_next_start() {
+async fn an_edited_file_that_failed_is_tried_again_at_the_next_start() {
     let workspace = Workspace::new(&[
         ("good.rs", "fn good_marker() {}"),
-        ("bad.rs", "fn bad_marker() {}"),
+        ("bad.rs", "fn before_marker() {}"),
     ]);
+    drop(workspace.start_recorded("small").await);
+    // The store keeps the old text of an edited file that fails.
+    workspace.write("bad.rs", "fn bad_marker() {}");
     let busy = Arc::new(Recorder {
         reject: Some("bad_marker"),
         ..Recorder::default()
     });
     let (first, attached) = workspace.start("small", &busy).await;
     attached.expect("workspace search starts");
-    assert!(busy.embedded("good_marker"));
+    assert!(finds(&first, "before_marker").await);
     drop(first);
 
     let (_service, embeddings) = workspace.start_recorded("small").await;
