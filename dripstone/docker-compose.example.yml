@@ -29,6 +29,8 @@ services:
   redis-db:
     image: redis:8.2.13-alpine
     command: ["redis-server", "--requirepass", "dripstone_dev_redis"]
+    # Redis saves its keys when it stops. The default is 10 seconds, then it is killed.
+    stop_grace_period: 2m
     ports:
       - "127.0.0.1:6379:6379"
     volumes:

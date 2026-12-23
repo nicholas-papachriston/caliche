@@ -17,3 +17,7 @@ credentials
 *.parquet
 *.h5
 *.hdf5
+
+# Backups that the documented volume moves write
+redis-dump.rdb
+qdrant-data.tar
