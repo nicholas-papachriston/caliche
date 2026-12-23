@@ -357,6 +357,10 @@ name = "open_store"
 required-features = ["local"]
 
 [[test]]
+name = "sqlite_delete_document"
+required-features = ["sqlite-backend"]
+
+[[test]]
 name = "sqlite_metadata_filter_test"
 required-features = ["sqlite-backend"]
 

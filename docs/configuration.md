@@ -159,6 +159,8 @@ Compaction and the context meter (`/context`, `/context-window`) use the same wi
 
 ## Workspace search and embeddings
 
+In earlier versions, removing a file could also drop files with a similar name from the saved index, for example `my-notes.md` with `my_notes.md`. Search then did not find them. To repair the index, run `/reindex` once in the REPL in that workspace. The files themselves were not touched.
+
 At startup, the REPL sends one embedding request to check the embedding provider before it indexes the workspace. When the provider answers with an error that a retry cannot fix, such as `400` or `404` for an embedding model that is not on disk, the REPL prints one line and goes on without workspace search:
 
 ```text
