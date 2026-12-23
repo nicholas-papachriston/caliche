@@ -1,13 +1,13 @@
 use async_trait::async_trait;
 use qdrant_client::Qdrant;
 use qdrant_client::qdrant::{
-    CollectionInfo, CreateCollectionBuilder, DeletePointsBuilder, Distance, GetPointsBuilder,
-    PointStruct, ScrollPointsBuilder, SearchPointsBuilder, UpsertPointsBuilder, VectorParams,
-    VectorsConfig, vectors_config, vectors_output::VectorsOptions as OutputVectorsOptions,
+    CollectionInfo, Condition, CreateCollectionBuilder, CreateFieldIndexCollectionBuilder,
+    DeletePointsBuilder, Distance, FieldType, Filter, PointId, PointStruct, ScrollPointsBuilder,
+    SearchPointsBuilder, UpsertPointsBuilder, VectorParams, VectorsConfig, vectors_config,
+    vectors_output::VectorsOptions as OutputVectorsOptions,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, PoisonError};
-use uuid::{NoContext, Timestamp, Uuid};
 
 use crate::backend::chunk_envelope::{self, doc_id_from_envelope};
 use crate::embedding::{DEFAULT_NAMESPACE, EmbeddingRecord, SimilarityMetric, SimilarityResult};
@@ -15,7 +15,7 @@ use crate::errors::DripstoneError;
 
 use super::helpers::{
     ORIGINAL_ID_KEY, ORIGINAL_NORM_KEY, chebyshev_unsupported, check_query_metric,
-    check_stored_distance, normalize_prefix,
+    check_stored_distance, normalize_prefix, point_uuid,
 };
 
 const DEFAULT_BATCH_SIZE: usize = 500;
@@ -35,7 +35,8 @@ pub struct QdrantGrpcBackend {
     distance: SimilarityMetric,
     /// Collections whose stored distance is known to match `distance`.
     checked_collections: Mutex<HashSet<String>>,
-    #[expect(dead_code, reason = "stored from the config but not read yet")]
+    /// Collections that were asked to index the chunk IDs.
+    indexed_collections: Mutex<HashSet<String>>,
     batch_size: usize,
 }
 
@@ -82,6 +83,13 @@ fn stored_distance(info: Option<CollectionInfo>) -> Option<Distance> {
     Distance::try_from(params.distance).ok()
 }
 
+/// Matches every point of the chunks. The IDs are passed as a list, because
+/// the client turns a single string with a space into a full-text match.
+fn with_chunk_ids(ids: impl IntoIterator<Item = String>) -> Filter {
+    let ids: Vec<String> = ids.into_iter().collect();
+    Filter::must([Condition::matches(ORIGINAL_ID_KEY, ids)])
+}
+
 /// Map a raw Qdrant score to a similarity. Qdrant reports the distance for
 /// `Euclid` and `Manhattan`, and the similarity for `Cosine` and `Dot`.
 fn similarity_score(metric: SimilarityMetric, raw: f32) -> f32 {
@@ -124,6 +132,7 @@ impl QdrantGrpcBackend {
             vector_dimension: options.vector_dimension,
             distance: options.distance,
             checked_collections: Mutex::new(HashSet::new()),
+            indexed_collections: Mutex::new(HashSet::new()),
             batch_size,
         };
 
@@ -173,6 +182,10 @@ impl QdrantGrpcBackend {
                 .map_err(|e| {
                     DripstoneError::storage_with_source("failed to create collection", e)
                 })?;
+            self.indexed_collections
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&collection);
         }
 
         Ok(())
@@ -213,11 +226,8 @@ impl QdrantGrpcBackend {
     fn record_to_point(record: &EmbeddingRecord) -> Result<PointStruct, DripstoneError> {
         use qdrant_client::qdrant::Value as QdrantValue;
 
-        let seconds = u64::try_from(record.created_at.unix_timestamp()).map_err(|_| {
-            DripstoneError::storage("qdrant point timestamp predates the Unix epoch")
-        })?;
-        let subsec_nanos = record.created_at.nanosecond();
-        let id = Uuid::new_v7(Timestamp::from_unix(NoContext, seconds, subsec_nanos)).to_string();
+        let namespace = record.namespace.as_deref().unwrap_or(DEFAULT_NAMESPACE);
+        let id = point_uuid(&record.id, namespace);
         let mut payload: HashMap<String, QdrantValue> = HashMap::new();
         payload.insert(ORIGINAL_ID_KEY.to_string(), record.id.to_string().into());
         payload.insert(
@@ -369,100 +379,92 @@ impl QdrantGrpcBackend {
 
     // Helper methods used by QdrantBackend for delegation
 
-    /// Find point ID by original ID stored in payload
-    async fn find_point_id_by_original_id(
-        &self,
-        collection: &str,
-        original_id: &str,
-    ) -> Result<Option<qdrant_client::qdrant::PointId>, DripstoneError> {
-        // Scroll through points to find the one with matching original_id
-        let mut offset = None;
-        loop {
-            let mut scroll_builder = ScrollPointsBuilder::new(collection)
-                .with_payload(true)
-                .with_vectors(false)
-                .limit(100);
-
-            if let Some(off) = offset {
-                scroll_builder = scroll_builder.offset(off);
-            }
-
-            let scroll_result =
-                self.client.scroll(scroll_builder).await.map_err(|e| {
-                    DripstoneError::storage_with_source("failed to scroll points", e)
-                })?;
-
-            let points = scroll_result.result;
-            let next_offset = scroll_result.next_page_offset;
-
-            for point in points {
-                let payload = point.payload;
-                if let Some(id) = payload
-                    .get(ORIGINAL_ID_KEY)
-                    .and_then(extract_string_from_value)
-                    && id == original_id
-                {
-                    // Found it - return the point ID
-                    return Ok(point.id);
-                }
-            }
-
-            offset = next_offset;
-            if offset.is_none() {
-                break;
-            }
+    /// Ask Qdrant once to index the chunk IDs, because each upsert looks for
+    /// other copies of its chunks. The index is built in the background.
+    async fn index_chunk_ids(&self, collection: &str) -> Result<(), DripstoneError> {
+        let indexed = self
+            .indexed_collections
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(collection);
+        if indexed {
+            return Ok(());
         }
-        Ok(None)
-    }
-
-    pub(crate) async fn upsert_embedding(
-        &self,
-        record: EmbeddingRecord,
-    ) -> Result<(), DripstoneError> {
-        let namespace = record.namespace.as_deref().unwrap_or(DEFAULT_NAMESPACE);
-        self.ensure_matching_collection(namespace).await?;
-
-        let collection = self.collection_name(namespace);
-        let point = Self::record_to_point(&record)?;
-
         self.client
-            .upsert_points(UpsertPointsBuilder::new(&collection, vec![point]))
+            .create_field_index(CreateFieldIndexCollectionBuilder::new(
+                collection,
+                ORIGINAL_ID_KEY,
+                FieldType::Keyword,
+            ))
             .await
-            .map_err(|e| DripstoneError::storage_with_source("failed to upsert point", e))?;
-
+            .map_err(|e| DripstoneError::storage_with_source("failed to index chunk ids", e))?;
+        self.indexed_collections
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(collection.to_string());
         Ok(())
     }
 
+    async fn delete_matching(
+        &self,
+        collection: &str,
+        filter: Filter,
+    ) -> Result<(), DripstoneError> {
+        self.client
+            .delete_points(
+                DeletePointsBuilder::new(collection)
+                    .points(filter)
+                    .wait(true),
+            )
+            .await
+            .map_err(|e| DripstoneError::storage_with_source("failed to delete points", e))?;
+        Ok(())
+    }
+
+    /// Store the records of one namespace, each as the only copy of its chunk.
+    ///
+    /// Earlier versions gave each upsert a random point ID, so a collection
+    /// can hold older copies. They are deleted after the new points are
+    /// stored, so a failure in between loses nothing and a retry finishes it.
+    pub(crate) async fn upsert_embeddings(
+        &self,
+        namespace: &str,
+        records: &[EmbeddingRecord],
+    ) -> Result<(), DripstoneError> {
+        self.ensure_matching_collection(namespace).await?;
+        let collection = self.collection_name(namespace);
+        self.index_chunk_ids(&collection).await?;
+
+        for batch in records.chunks(self.batch_size) {
+            let points = batch
+                .iter()
+                .map(Self::record_to_point)
+                .collect::<Result<Vec<_>, _>>()?;
+            let stored: Vec<PointId> = points.iter().filter_map(|point| point.id.clone()).collect();
+            self.client
+                .upsert_points(UpsertPointsBuilder::new(&collection, points).wait(true))
+                .await
+                .map_err(|e| DripstoneError::storage_with_source("failed to upsert points", e))?;
+
+            let mut older = with_chunk_ids(batch.iter().map(|record| record.id.to_string()));
+            older.must_not.push(Condition::has_id(stored));
+            self.delete_matching(&collection, older).await?;
+        }
+        Ok(())
+    }
+
+    /// The stored record of a chunk. When earlier versions left more than one
+    /// copy, it is the one stored last.
     pub(crate) async fn get_embedding(
         &self,
         id: &str,
         namespace: Option<&str>,
     ) -> Result<Option<EmbeddingRecord>, DripstoneError> {
-        let namespace = namespace.unwrap_or(DEFAULT_NAMESPACE);
-        let collection = self.collection_name(namespace);
-
-        // Find the point ID by searching for the original_id in payload
-        let point_id = self.find_point_id_by_original_id(&collection, id).await?;
-
-        if let Some(pid) = point_id {
-            // Retrieve the point by ID
-            let points = self
-                .client
-                .get_points(
-                    GetPointsBuilder::new(&collection, vec![pid])
-                        .with_payload(true)
-                        .with_vectors(true),
-                )
-                .await
-                .map_err(|e| DripstoneError::storage_with_source("failed to get point", e))?;
-
-            if let Some(point) = points.result.first() {
-                let record = Self::retrieved_point_to_record(point.clone())?;
-                return Ok(Some(record));
-            }
-        }
-
-        Ok(None)
+        let collection = self.collection_name(namespace.unwrap_or(DEFAULT_NAMESPACE));
+        let copies = self
+            .scroll_records(&collection, Some(with_chunk_ids([id.to_string()])))
+            .await?;
+        Ok(copies.into_iter().max_by_key(|record| record.updated_at))
     }
 
     pub(crate) async fn delete_embedding(
@@ -470,25 +472,9 @@ impl QdrantGrpcBackend {
         id: &str,
         namespace: Option<&str>,
     ) -> Result<(), DripstoneError> {
-        let namespace = namespace.unwrap_or(DEFAULT_NAMESPACE);
-        let collection = self.collection_name(namespace);
-
-        // Find the point ID by searching for the original_id in payload
-        let point_id = self.find_point_id_by_original_id(&collection, id).await?;
-
-        if let Some(pid) = point_id {
-            use qdrant_client::qdrant::PointsIdsList;
-            self.client
-                .delete_points(
-                    DeletePointsBuilder::new(&collection)
-                        .points(PointsIdsList { ids: vec![pid] })
-                        .wait(true),
-                )
-                .await
-                .map_err(|e| DripstoneError::storage_with_source("failed to delete point", e))?;
-        }
-
-        Ok(())
+        let collection = self.collection_name(namespace.unwrap_or(DEFAULT_NAMESPACE));
+        self.delete_matching(&collection, with_chunk_ids([id.to_string()]))
+            .await
     }
 
     pub(crate) async fn similarity_search(
@@ -623,16 +609,28 @@ impl QdrantGrpcBackend {
         &self,
         namespace: &str,
     ) -> Result<Vec<EmbeddingRecord>, DripstoneError> {
-        let collection = self.collection_name(namespace);
+        self.scroll_records(&self.collection_name(namespace), None)
+            .await
+    }
+
+    /// Every record of the collection that matches `filter`.
+    async fn scroll_records(
+        &self,
+        collection: &str,
+        filter: Option<Filter>,
+    ) -> Result<Vec<EmbeddingRecord>, DripstoneError> {
         let mut records = Vec::new();
         let mut offset = None;
 
         loop {
-            let mut scroll_builder = ScrollPointsBuilder::new(&collection)
+            let mut scroll_builder = ScrollPointsBuilder::new(collection)
                 .with_payload(true)
                 .with_vectors(true)
                 .limit(100);
 
+            if let Some(filter) = filter.clone() {
+                scroll_builder = scroll_builder.filter(filter);
+            }
             if let Some(off) = offset {
                 scroll_builder = scroll_builder.offset(off);
             }
@@ -724,10 +722,15 @@ impl Backend for QdrantBackend {
     }
 
     async fn upsert(&self, chunks: &[Chunk]) -> Result<(), DripstoneError> {
-        // Convert chunks to EmbeddingRecords for the inner record-based API
+        let mut by_namespace: HashMap<&str, Vec<EmbeddingRecord>> = HashMap::new();
         for chunk in chunks {
-            let record = chunk_envelope::embedding_record_from_chunk(chunk);
-            self.inner.upsert_embedding(record).await?;
+            by_namespace
+                .entry(chunk.namespace.as_deref().unwrap_or(DEFAULT_NAMESPACE))
+                .or_default()
+                .push(chunk_envelope::embedding_record_from_chunk(chunk));
+        }
+        for (namespace, records) in by_namespace {
+            self.inner.upsert_embeddings(namespace, &records).await?;
         }
         Ok(())
     }
@@ -1006,6 +1009,7 @@ mod distance_tests {
                 vector_dimension: 2,
                 distance: SimilarityMetric::Manhattan,
                 checked_collections: Mutex::new(HashSet::new()),
+                indexed_collections: Mutex::new(HashSet::new()),
                 batch_size: 1,
             },
         };

@@ -8,6 +8,8 @@ use dripstone::backend::qdrant::{QdrantBackend, QdrantGrpcBackendOptions};
 use dripstone::core::{Chunk, Metric, SearchQuery};
 use dripstone::embedding::SimilarityMetric;
 use dripstone::traits::Backend;
+use qdrant_client::Qdrant;
+use qdrant_client::qdrant::{PointStruct, ScrollPointsBuilder, UpsertPointsBuilder, Value};
 use std::sync::Arc;
 
 #[tokio::test]
@@ -259,4 +261,145 @@ async fn test_qdrant_grpc_restores_a_deleted_collection() -> Result<(), dripston
     );
     assert_eq!(embedder.take(), incremental::TEXTS);
     store.delete_namespace(NAMESPACE).await
+}
+
+fn grpc_url() -> String {
+    std::env::var("QDRANT_GRPC_URL").unwrap_or_else(|_| "http://localhost:6334".to_string())
+}
+
+/// The first chunk of a document whose ID has a space.
+fn notes(namespace: &str, text: &str, vector: [f32; 3]) -> Chunk {
+    Chunk::new(
+        "my notes.md",
+        0,
+        text,
+        vector.to_vec(),
+        0,
+        text.len(),
+        1,
+        serde_json::json!({}),
+        Some(namespace.to_string()),
+    )
+}
+
+/// The stored texts, sorted.
+async fn texts(
+    backend: &QdrantBackend,
+    namespace: &str,
+) -> Result<Vec<String>, dripstone::DripstoneError> {
+    let chunks = backend.list(Some(namespace), None).await?;
+    let mut texts: Vec<String> = chunks.into_iter().map(|chunk| chunk.content).collect();
+    texts.sort();
+    Ok(texts)
+}
+
+#[tokio::test]
+async fn test_qdrant_grpc_replaces_a_stored_chunk() -> Result<(), dripstone::DripstoneError> {
+    const NAMESPACE: &str = "test_grpc_replace";
+    let mut options = QdrantGrpcBackendOptions::new(grpc_url(), 3);
+    options.api_key = common::qdrant_api_key();
+    let backend = QdrantBackend::with_options(options).await?;
+    let _ = backend.delete_namespace(NAMESPACE).await;
+
+    backend
+        .upsert(&[notes(NAMESPACE, "The limit is 10.", [1.0, 0.0, 0.0])])
+        .await?;
+    backend
+        .upsert(&[notes(NAMESPACE, "The limit is 11.", [0.0, 1.0, 0.0])])
+        .await?;
+
+    assert_eq!(texts(&backend, NAMESPACE).await?, ["The limit is 11."]);
+    let query = SearchQuery::new(vec![1.0, 1.0, 0.0])
+        .limit(5)
+        .namespace(NAMESPACE);
+    let hits = backend.search(&query).await?;
+    let found: Vec<&str> = hits.iter().map(|hit| hit.chunk.content.as_str()).collect();
+    assert_eq!(found, ["The limit is 11."]);
+    let kept = backend.get("my notes.md#0", Some(NAMESPACE)).await?;
+    let kept = kept.expect("the chunk is stored");
+    assert_eq!(kept.content, "The limit is 11.");
+    assert_eq!(kept.vector.as_ref(), [0.0, 1.0, 0.0]);
+
+    backend.delete("my notes.md#0", Some(NAMESPACE)).await?;
+    assert_eq!(texts(&backend, NAMESPACE).await?, Vec::<String>::new());
+    backend.delete_namespace(NAMESPACE).await
+}
+
+/// Store the point of the notes twice more, as earlier versions left it: under
+/// other point IDs, with an older text and an older time.
+async fn add_older_copies(
+    client: &Qdrant,
+    collection: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let points = client
+        .scroll(ScrollPointsBuilder::new(collection).with_payload(true))
+        .await?
+        .result;
+    let mut payload = points
+        .into_iter()
+        .map(|point| point.payload)
+        .find(|payload| {
+            payload["__dripstone_original_id"]
+                .as_str()
+                .is_some_and(|id| id == "my notes.md#0")
+        })
+        .ok_or("the notes are not stored")?;
+    let metadata = payload["metadata"]
+        .as_str()
+        .ok_or("the metadata is not a string")?
+        .replace("The limit is 10.", "The limit is 9.");
+    payload.insert("metadata".to_string(), Value::from(metadata));
+    payload.insert(
+        "updated_at".to_string(),
+        Value::from("2020-01-01T00:00:00Z"),
+    );
+    let copies = [1_u64, 2]
+        .map(|id| PointStruct::new(id, vec![0.0, 0.0, 1.0], payload.clone()))
+        .to_vec();
+    client
+        .upsert_points(UpsertPointsBuilder::new(collection, copies).wait(true))
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_qdrant_grpc_removes_the_copies_of_earlier_versions()
+-> Result<(), dripstone::DripstoneError> {
+    const NAMESPACE: &str = "test_grpc_copies";
+    const COLLECTION: &str = "embeddings_test_grpc_copies";
+    let mut options = QdrantGrpcBackendOptions::new(grpc_url(), 3);
+    options.api_key = common::qdrant_api_key();
+    let backend = QdrantBackend::with_options(options).await?;
+    let client = Qdrant::from_url(&grpc_url())
+        .api_key(common::qdrant_api_key())
+        .build()
+        .expect("failed to create the other client");
+    let _ = backend.delete_namespace(NAMESPACE).await;
+
+    let mut other = notes(NAMESPACE, "Another file.", [1.0, 0.0, 0.0]);
+    other.id = "my notes.md.bak#0".to_string();
+    let first = notes(NAMESPACE, "The limit is 10.", [1.0, 0.0, 0.0]);
+    backend.upsert(&[other, first]).await?;
+    add_older_copies(&client, COLLECTION)
+        .await
+        .expect("add the older copies");
+    let newest = backend.get("my notes.md#0", Some(NAMESPACE)).await?;
+    assert_eq!(
+        newest.map(|chunk| chunk.content).as_deref(),
+        Some("The limit is 10.")
+    );
+
+    let second = notes(NAMESPACE, "The limit is 11.", [0.0, 1.0, 0.0]);
+    backend.upsert(&[second]).await?;
+    assert_eq!(
+        texts(&backend, NAMESPACE).await?,
+        ["Another file.", "The limit is 11."]
+    );
+
+    add_older_copies(&client, COLLECTION)
+        .await
+        .expect("add the older copies");
+    backend.delete("my notes.md#0", Some(NAMESPACE)).await?;
+    assert_eq!(texts(&backend, NAMESPACE).await?, ["Another file."]);
+    backend.delete_namespace(NAMESPACE).await
 }
