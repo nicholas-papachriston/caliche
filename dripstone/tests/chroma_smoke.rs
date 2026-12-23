@@ -1,6 +1,8 @@
 #![cfg(feature = "chroma-backend")]
 
 mod common;
+#[path = "common/incremental.rs"]
+mod incremental;
 
 macro_rules! errorln {
     ($($arg:tt)*) => {{
@@ -123,6 +125,65 @@ async fn chroma_backend_smoke() -> Result<(), DripstoneError> {
 
     let _ = backend.delete_namespace(namespace.as_str()).await;
     Ok(())
+}
+
+/// An edited chunk replaces the stored one: its text, its vector and its
+/// metadata. An incremental ingest stores the edit too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chroma_backend_replaces_a_stored_chunk() -> Result<(), DripstoneError> {
+    let url =
+        std::env::var("EMBEDDING_CHROMA_URL").unwrap_or_else(|_| DEFAULT_CHROMA_URL.to_string());
+    let namespace = format!(
+        "chroma-replace-{}",
+        OffsetDateTime::now_utc().unix_timestamp_nanos()
+    );
+    let mut options = ChromaBackendOptions::new(url);
+    options.api_key = common::chroma_api_key();
+    options.collection_prefix = Some("test_".to_string());
+    let backend = match ChromaBackend::with_options(options).await {
+        Ok(backend) => backend,
+        Err(error) => {
+            errorln!("skipping chroma replace test: {error}");
+            return Ok(());
+        }
+    };
+    let chunk = |text: &str, vector: [f32; 3], metadata| {
+        Chunk::new(
+            "notes",
+            0,
+            text,
+            vector.to_vec(),
+            0,
+            text.len(),
+            1,
+            metadata,
+            Some(namespace.clone()),
+        )
+    };
+    let first = chunk("The limit is 10.", [1.0, 0.0, 0.0], json!({ "page": 1 }));
+    let second = chunk("The limit is 11.", [0.0, 1.0, 0.0], json!(null));
+    backend.upsert(&[first]).await?;
+    backend.upsert(&[second]).await?;
+    let kept = backend.get("notes#0", Some(namespace.as_str())).await?;
+    let kept = kept.expect("the chunk is stored");
+    assert_eq!(kept.content, "The limit is 11.");
+    assert_eq!(kept.vector.as_ref(), [0.0, 1.0, 0.0]);
+    assert_eq!(kept.metadata, json!(null));
+    assert_eq!(backend.count(Some(namespace.as_str())).await?, 1);
+
+    let (store, _) = incremental::incremental(backend);
+    incremental::ingest(&store, &namespace, incremental::TEXTS).await?;
+    let edited = [
+        incremental::TEXTS[0],
+        "The limit is 11 requests.",
+        incremental::TEXTS[2],
+    ];
+    incremental::ingest(&store, &namespace, edited).await?;
+    assert_eq!(
+        incremental::stored(&store, &namespace).await?,
+        edited.map(|text| Some(text.to_string()))
+    );
+    store.delete_namespace(&namespace).await
 }
 
 fn build_vector(seed: usize) -> Vec<f32> {

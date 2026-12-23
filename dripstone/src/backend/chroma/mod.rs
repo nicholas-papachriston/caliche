@@ -344,7 +344,8 @@ impl ChromaEmbeddingBackend {
         }
 
         let collection = self.ensure_collection(namespace).await?.key;
-        let path = chroma_records_path(self.api, &collection, "add");
+        // `add` answers 201 for a stored ID and keeps the old record.
+        let path = chroma_records_path(self.api, &collection, "upsert");
 
         let mut ids = Vec::with_capacity(records.len());
         let mut embeddings = Vec::with_capacity(records.len());
@@ -950,7 +951,8 @@ fn chroma_collection_list(body: &Value) -> Vec<&Value> {
 }
 
 /// Chroma metadata values must be bool, number, or string. Nested envelope
-/// objects (notably `original_metadata`) are stored as JSON strings.
+/// objects (notably `original_metadata`) are stored as JSON strings. So is
+/// null, because Chroma keeps the old value of a key that an upsert leaves out.
 fn coerce_chroma_metadata(value: Value) -> Value {
     let Value::Object(map) = value else {
         return value;
@@ -958,7 +960,6 @@ fn coerce_chroma_metadata(value: Value) -> Value {
     let mut out = JsonMap::new();
     for (key, item) in map {
         match item {
-            Value::Null => {}
             Value::Bool(flag) => {
                 out.insert(key, Value::Bool(flag));
             }
@@ -986,10 +987,10 @@ mod tests {
 
     #[test]
     fn v2_record_path_uses_collection_id() {
-        let path = chroma_records_path(ChromaApi::V2, "abc-id", "add");
+        let path = chroma_records_path(ChromaApi::V2, "abc-id", "upsert");
         assert_eq!(
             path,
-            "/api/v2/tenants/default_tenant/databases/default_database/collections/abc-id/add"
+            "/api/v2/tenants/default_tenant/databases/default_database/collections/abc-id/upsert"
         );
     }
 
@@ -1298,6 +1299,47 @@ mod read_back_tests {
             added
         );
         assert_eq!(read.map(|chunk| chunk.id), None);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod replace_tests {
+    use super::{ChromaBackend, ChromaBackendOptions};
+    use crate::backend::fake_http;
+    use crate::errors::DripstoneError;
+    use crate::traits::Backend;
+    use serde_json::{Value, json};
+    use std::sync::Arc;
+
+    /// Chroma's `add` ignores a stored ID, and its `upsert` keeps the old value
+    /// of a metadata key that is not sent.
+    #[tokio::test]
+    async fn a_chunk_is_sent_to_upsert_with_every_metadata_key() -> Result<(), DripstoneError> {
+        let (base_url, log) =
+            fake_http::start_logged(Arc::new(|_method: &str, path: &str, _body: &str| {
+                if path.ends_with("/dripstone_default") {
+                    json!({ "id": "abc", "configuration_json": { "hnsw": { "space": "cosine" } } })
+                } else {
+                    json!({})
+                }
+            }))?;
+        let backend = ChromaBackend::with_options(ChromaBackendOptions::new(base_url)).await?;
+        let mut chunk = fake_http::item_one();
+        chunk.metadata = Value::Null;
+        backend.upsert(&[chunk]).await?;
+        assert_eq!(
+            fake_http::sent(&log, |path| path.ends_with("/abc/upsert"), "/ids/0"),
+            [json!("item-1#0")]
+        );
+        assert_eq!(
+            fake_http::sent(
+                &log,
+                |path| path.ends_with("/abc/upsert"),
+                "/metadatas/0/original_metadata"
+            ),
+            [json!("null")]
+        );
         Ok(())
     }
 }

@@ -219,6 +219,10 @@ This is a breaking change for these backends. Callers must change:
 - Qdrant (HTTP), S3 Vectors and DynamoDB: Euclidean scores were the raw distance (lower is better) and are now `1 / (1 + d)`. S3 Vectors cosine scores were clamped to [0, 1] and DynamoDB cosine scores to [-1, 1]; neither is clamped now.
 - Any caller that filtered these backends' Euclidean scores by a distance radius `r` keeps results with `score >= Metric::Euclidean.score(r)`.
 
+### Chroma: store lost edits
+
+Earlier versions of `ChromaBackend` did not replace a chunk that was stored again. Chroma kept the old text and the old vector, and the ingest reported success. This version replaces the chunk. The lost edits do not come back by themselves. To repair an index, call `delete_document` for each document and ingest it again.
+
 ## Distributed reads and durability
 
 ColdForge search runs against an in-process SPFresh index. `upsert` is not a durability barrier: the WAL buffer reaches object storage on `flush`, on a full batch (`wal_max_batch_size`), or after `wal_batch_interval_ms` (default 1000). A failed flush keeps the buffer and returns the error. `WalCompactor::compact` deletes older segments only when a membership snapshot is a fixed point of the log and every live envelope in the dropped prefix matches a chunk-id body. `ColdForgeBackend::compact_wal` saves that snapshot first. Direct `compact` without a snapshot still refuses and deletes nothing. Split and merge move chunk ids between clusters; body keys stay `{prefix}bodies/{namespace}/{chunk_id}`.
