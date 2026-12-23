@@ -286,6 +286,36 @@ async fn an_index_of_another_model_is_kept_and_not_used() {
     assert_eq!(service.workspace_index_notice(), None);
 }
 
+/// A nested repository keeps its own list of files, with the model that built it.
+#[tokio::test(flavor = "multi_thread")]
+async fn reindex_with_another_model_embeds_a_nested_repository() {
+    let workspace = Workspace::new(&[
+        (".git/HEAD", ""),
+        ("top.rs", "fn top_marker() {}"),
+        ("child/.git/HEAD", ""),
+        ("child/inner.rs", "fn inner_marker() {}"),
+    ]);
+    drop(workspace.start_recorded("small").await);
+    let embeddings = Arc::new(Recorder::default());
+    let (mut service, attached) = workspace.start("large", &embeddings).await;
+    attached.expect_err("another model");
+
+    service
+        .reindex_current_workspace_background()
+        .await
+        .expect("reindex");
+    finished(&service).await;
+
+    assert!(embeddings.embedded("top_marker"));
+    assert!(embeddings.embedded("inner_marker"));
+    assert!(finds(&service, "inner_marker").await);
+    drop(service);
+
+    let (_again, at_restart) = workspace.start_recorded("large").await;
+
+    assert_eq!(at_restart.workspace_texts(), Vec::<String>::new());
+}
+
 /// The file list says the file is indexed, but its text is gone.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_file_missing_from_the_store_is_embedded_again() {
