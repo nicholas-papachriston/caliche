@@ -2,12 +2,16 @@
 # Override any secret in production.
 
 services:
-  redis:
+  # Named redis-db, not redis: earlier versions of this file ran it as redis,
+  # with its data on an unnamed volume. docs/ops/container.md has the move.
+  redis-db:
     image: redis:8.2.13-alpine
     environment:
       REDIS_PASSWORD: ${STACK_REDIS_PASSWORD:-caliche_dev_redis}
     ports:
       - "127.0.0.1:6379:6379"
+    volumes:
+      - redis-data:/data
     command: ["sh", "-c", "exec redis-server --requirepass \"$$REDIS_PASSWORD\""]
     healthcheck:
       test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" ping | grep -q PONG"]
@@ -81,7 +85,10 @@ services:
       - caliche-net
     restart: unless-stopped
 
+  # The three Sentinel services do not work yet: Sentinel waits for a newer Redis
+  # release. They start only with `--profile sentinel`.
   redis-sentinel-1:
+    profiles: ["sentinel"]
     image: redis:8.2.13-alpine
     environment:
       REDIS_PASSWORD: ${STACK_REDIS_PASSWORD:-caliche_dev_redis}
@@ -110,6 +117,7 @@ services:
     restart: unless-stopped
 
   redis-sentinel-2:
+    profiles: ["sentinel"]
     image: redis:8.2.13-alpine
     environment:
       REDIS_PASSWORD: ${STACK_REDIS_PASSWORD:-caliche_dev_redis}
@@ -138,6 +146,7 @@ services:
     restart: unless-stopped
 
   redis-sentinel-3:
+    profiles: ["sentinel"]
     image: redis:8.2.13-alpine
     environment:
       REDIS_PASSWORD: ${STACK_REDIS_PASSWORD:-caliche_dev_redis}
@@ -598,6 +607,7 @@ services:
     restart: unless-stopped
 
 volumes:
+  redis-data:
   postgres-data:
   prometheus-data:
   grafana-data:
