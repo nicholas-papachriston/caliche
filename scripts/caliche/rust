@@ -63,26 +63,25 @@ SANDBOX_FEATURES="all,landlock-net"
 redis_upgrade_test() {
   (
     local work compose_file url version to password="dripstone_dev_redis"
+    # One project per run, so runs at the same time do not share containers.
+    local project="caliche-redis-upgrade-$$-${RANDOM}"
     work="$(mktemp -d)"
     compose_file="${DRIPSTONE_DIR}/docker-compose.example.yml"
     to="$(sed -nE 's|^ *image: redis:([0-9.]+)-alpine$|\1|p' "$compose_file")"
     [[ -n "$to" ]] || die "No Redis image in ${compose_file}"
-    cat >"${work}/volume.yml" <<'EOF'
+    cat >"${work}/port.yml" <<'EOF'
 services:
-  redis:
+  redis-db:
     ports: !override ["127.0.0.1::6379"]
-    volumes: ["upgrade:/data"]
-volumes:
-  upgrade:
 EOF
     cat >"${work}/old.yml" <<EOF
 services:
-  redis:
+  redis-db:
     image: ${REDIS_UPGRADE_FROM_IMAGE}
 EOF
     compose() {
-      docker compose -p caliche-redis-upgrade \
-        -f "$compose_file" -f "${work}/volume.yml" "$@"
+      docker compose -p "$project" \
+        -f "$compose_file" -f "${work}/port.yml" "$@"
     }
     cleanup() {
       compose down -v --timeout 30 || true
@@ -92,8 +91,8 @@ EOF
 
     # Set `url`; the running release must be $1.
     ready() {
-      url="redis://:${password}@$(compose port redis 6379)/0"
-      version="$(compose exec -T redis redis-cli -a "$password" --no-auth-warning info server |
+      url="redis://:${password}@$(compose port redis-db 6379)/0"
+      version="$(compose exec -T redis-db redis-cli -a "$password" --no-auth-warning info server |
         sed -nE 's/^redis_version:([0-9.]+).*/\1/p')"
       [[ "$version" == "$1" ]] || die "Redis is '${version}', expected $1"
     }
@@ -104,14 +103,12 @@ EOF
       grep -q "test result: ok. 1 passed" "${work}/$1.log" || die "$1 did not run"
     }
 
-    # A volume left by an interrupted run would hold old records.
-    compose down -v
     step "Writing records on Redis ${REDIS_UPGRADE_FROM}"
-    compose -f "${work}/old.yml" up -d --wait redis
+    compose -f "${work}/old.yml" up -d --wait redis-db
     ready "$REDIS_UPGRADE_FROM"
     phase write_records
     step "Reading them back on Redis ${to}, same volume"
-    compose up -d --wait redis
+    compose up -d --wait redis-db
     ready "$to"
     phase read_records_back
     ok "Redis ${REDIS_UPGRADE_FROM} volume upgrades in place to ${to}"
