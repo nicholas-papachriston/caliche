@@ -38,6 +38,7 @@ use futures::stream::BoxStream;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::backend::shared::ChunkKey;
 use crate::core::{Capabilities, Chunk, SearchQuery, SearchResult};
 use crate::errors::DripstoneError;
 use crate::traits::Backend;
@@ -90,8 +91,7 @@ impl ChunkEntry {
 /// Implements the `Backend` trait for in-memory storage with TTL support.
 #[derive(Debug)]
 pub struct MemoryBackend {
-    /// Storage indexed by composite key: "namespace:id"
-    store: Arc<DashMap<String, ChunkEntry>>,
+    store: Arc<DashMap<ChunkKey, ChunkEntry>>,
     config: InMemoryConfig,
 }
 
@@ -142,24 +142,13 @@ impl MemoryBackend {
     }
 
     fn store_chunk(&self, chunk: &Chunk) {
-        let key = Self::composite_key(&chunk.id, chunk.namespace.as_deref());
+        let key = ChunkKey::new(&chunk.id, chunk.namespace.as_deref());
         let entry = ChunkEntry {
             chunk: Arc::new(chunk.clone()),
             created_at: Instant::now(),
             ttl: self.config.default_ttl_secs.map(Duration::from_secs),
         };
         self.store.insert(key, entry);
-    }
-
-    /// Get the composite key for an entry.
-    fn composite_key(id: &str, namespace: Option<&str>) -> String {
-        let ns = namespace.unwrap_or("default");
-        format!("{ns}:{id}")
-    }
-
-    /// Extract namespace from a composite key.
-    fn extract_namespace(composite_key: &str) -> &str {
-        composite_key.split(':').next().unwrap_or("default")
     }
 
     /// Start a background task to periodically clean up expired entries.
@@ -214,7 +203,7 @@ impl Backend for MemoryBackend {
         id: &str,
         namespace: Option<&str>,
     ) -> Result<Option<Chunk>, DripstoneError> {
-        let key = Self::composite_key(id, namespace);
+        let key = ChunkKey::new(id, namespace);
         Ok(self.store.get(&key).and_then(|entry| {
             if entry.value().is_expired() {
                 None
@@ -227,7 +216,7 @@ impl Backend for MemoryBackend {
     }
 
     async fn delete(&self, id: &str, namespace: Option<&str>) -> Result<(), DripstoneError> {
-        let key = Self::composite_key(id, namespace);
+        let key = ChunkKey::new(id, namespace);
         self.store.remove(&key);
         Ok(())
     }
@@ -239,11 +228,9 @@ impl Backend for MemoryBackend {
     ) -> Result<usize, DripstoneError> {
         let prefix = format!("{doc_id}#");
         let ns = namespace.unwrap_or("default");
-        let full_prefix = format!("{ns}:{prefix}");
-
         let mut count = 0;
         self.store.retain(|key, _| {
-            if key.starts_with(&full_prefix) || key.ends_with(&format!(":{doc_id}")) {
+            if key.namespace == ns && (key.id.starts_with(&prefix) || key.id == doc_id) {
                 count += 1;
                 false
             } else {
@@ -262,8 +249,7 @@ impl Backend for MemoryBackend {
             }
 
             if let Some(ref ns) = query.namespace {
-                let entry_ns = Self::extract_namespace(entry.key());
-                if entry_ns != ns {
+                if entry.key().namespace != *ns {
                     continue;
                 }
             }
@@ -352,7 +338,7 @@ impl Backend for MemoryBackend {
             .store
             .iter()
             .filter(|entry| !entry.value().is_expired())
-            .map(|entry| Self::extract_namespace(entry.key()).to_string())
+            .map(|entry| entry.key().namespace.clone())
             .collect();
 
         namespaces.sort();
@@ -361,8 +347,7 @@ impl Backend for MemoryBackend {
     }
 
     async fn delete_namespace(&self, namespace: &str) -> Result<(), DripstoneError> {
-        let prefix = format!("{namespace}:");
-        self.store.retain(|key, _| !key.starts_with(&prefix));
+        self.store.retain(|key, _| key.namespace != namespace);
         Ok(())
     }
 
@@ -374,7 +359,7 @@ impl Backend for MemoryBackend {
                 if entry.value().is_expired() {
                     return false;
                 }
-                namespace.is_none_or(|ns| Self::extract_namespace(entry.key()) == ns)
+                namespace.is_none_or(|ns| entry.key().namespace == ns)
             })
             .count();
         Ok(count)
@@ -392,7 +377,7 @@ impl Backend for MemoryBackend {
                 if entry.value().is_expired() {
                     return false;
                 }
-                namespace.is_none_or(|ns| Self::extract_namespace(entry.key()) == ns)
+                namespace.is_none_or(|ns| entry.key().namespace == ns)
             })
             .map(|entry| (*entry.value().chunk).clone())
             .collect();

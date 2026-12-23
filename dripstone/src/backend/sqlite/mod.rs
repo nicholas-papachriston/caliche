@@ -42,6 +42,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use tracing::{debug, info};
 
+use crate::backend::shared::ChunkKey;
 use crate::core::{Capabilities, Chunk, SearchQuery, SearchResult};
 use crate::errors::DripstoneError;
 use crate::traits::Backend;
@@ -126,12 +127,6 @@ impl Default for MemoryStrategy {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct CacheKey {
-    namespace: String,
-    id: String,
-}
-
 /// Cached chunk entry with LRU tracking.
 #[derive(Debug)]
 struct CachedChunk {
@@ -171,7 +166,7 @@ pub struct SqliteBackend {
     /// `SQLite` connection pool
     pool: SqlitePool,
     /// In-memory cache
-    cache: Arc<DashMap<CacheKey, CachedChunk>>,
+    cache: Arc<DashMap<ChunkKey, CachedChunk>>,
     /// Configuration
     config: SqliteBackendConfig,
 }
@@ -325,7 +320,7 @@ impl SqliteBackend {
 
             let chunk = Chunk::decode_from_sqlite_blob(&chunk_blob)?;
 
-            let key = Self::cache_key(&chunk.id, chunk.namespace.as_deref());
+            let key = ChunkKey::new(&chunk.id, chunk.namespace.as_deref());
             self.cache
                 .insert(key, CachedChunk::new(chunk, self.get_ttl_secs()));
         }
@@ -335,13 +330,6 @@ impl SqliteBackend {
             self.cache.len()
         );
         Ok(())
-    }
-
-    fn cache_key(id: &str, namespace: Option<&str>) -> CacheKey {
-        CacheKey {
-            namespace: namespace.unwrap_or("default").to_string(),
-            id: id.to_string(),
-        }
     }
 
     /// Start background task to clean up expired cache entries.
@@ -377,7 +365,7 @@ impl SqliteBackend {
     }
 
     /// Touch a cache entry to update LRU tracking.
-    fn touch_cache_entry(&self, key: &CacheKey) {
+    fn touch_cache_entry(&self, key: &ChunkKey) {
         if let Some(mut entry) = self.cache.get_mut(key) {
             entry.value_mut().touch();
             entry.value_mut().last_accessed = Instant::now();
@@ -394,7 +382,7 @@ impl SqliteBackend {
             | MemoryStrategy::LazyLRU { .. }
             | MemoryStrategy::WriteThrough { .. } => {
                 self.evict_lru_if_needed();
-                let key = Self::cache_key(&chunk.id, chunk.namespace.as_deref());
+                let key = ChunkKey::new(&chunk.id, chunk.namespace.as_deref());
                 self.cache
                     .insert(key, CachedChunk::new(chunk, self.get_ttl_secs()));
             }
@@ -403,7 +391,7 @@ impl SqliteBackend {
 
     /// Get chunk from cache.
     fn get_from_cache(&self, id: &str, namespace: Option<&str>) -> Option<Chunk> {
-        let key = Self::cache_key(id, namespace);
+        let key = ChunkKey::new(id, namespace);
         // Release the DashMap read guard before `touch_cache_entry` takes the
         // write guard on the same shard; holding both deadlocks.
         let cached = match self.cache.get(&key) {
@@ -552,7 +540,7 @@ impl Backend for SqliteBackend {
 
     async fn delete(&self, id: &str, namespace: Option<&str>) -> Result<(), DripstoneError> {
         // Remove from cache
-        let key = Self::cache_key(id, namespace);
+        let key = ChunkKey::new(id, namespace);
         self.cache.remove(&key);
 
         // Delete from SQLite
