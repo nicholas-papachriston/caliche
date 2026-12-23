@@ -1,6 +1,8 @@
 #![cfg(feature = "qdrant-backend")]
 
 mod common;
+#[path = "common/incremental.rs"]
+mod incremental;
 
 macro_rules! errorln {
     ($($arg:tt)*) => {{
@@ -124,6 +126,43 @@ async fn qdrant_backend_smoke() -> Result<(), DripstoneError> {
     let _ = backend.delete_namespace(&namespace).await;
 
     Ok(())
+}
+
+/// `delete_namespace` deletes the collection on this backend. A store with
+/// incremental indexing puts back the whole document after it.
+#[tokio::test]
+async fn qdrant_backend_restores_a_deleted_collection() -> Result<(), DripstoneError> {
+    let url =
+        std::env::var("EMBEDDING_QDRANT_URL").unwrap_or_else(|_| DEFAULT_QDRANT_URL.to_owned());
+    let namespace = format!(
+        "qdrant-restore-{}",
+        OffsetDateTime::now_utc().unix_timestamp_nanos()
+    );
+    let mut options = QdrantBackendOptions::new(url, 3);
+    options.collection_prefix = Some("test_".to_string());
+    options.api_key = common::qdrant_api_key();
+    let backend = match QdrantHttpBackend::with_options(options).await {
+        Ok(backend) => backend,
+        Err(error) => {
+            errorln!("skipping qdrant restore test: {error}");
+            return Ok(());
+        }
+    };
+    let (store, embedder) = incremental::incremental(backend);
+
+    incremental::ingest(&store, &namespace, incremental::TEXTS).await?;
+    embedder.take();
+    incremental::ingest(&store, &namespace, incremental::TEXTS).await?;
+    assert_eq!(embedder.take(), Vec::<String>::new());
+
+    store.delete_namespace(&namespace).await?;
+    incremental::ingest(&store, &namespace, incremental::TEXTS).await?;
+    assert_eq!(
+        incremental::stored(&store, &namespace).await?,
+        incremental::all_stored()
+    );
+    assert_eq!(embedder.take(), incremental::TEXTS);
+    store.delete_namespace(&namespace).await
 }
 
 fn build_vector(seed: usize) -> Vec<f32> {

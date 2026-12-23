@@ -97,6 +97,12 @@ pub fn compute_chunk_hash(content: &str, options: &HashlineOptions) -> String {
     compute_content_hash(content, options)
 }
 
+/// Whether two texts are the same content under `options`, compared in full.
+pub(crate) fn same_content(left: &str, right: &str, options: &HashlineOptions) -> bool {
+    normalize_content(left, options.normalize_trailing_ws)
+        == normalize_content(right, options.normalize_trailing_ws)
+}
+
 /// Format content with hashline tags for display. Used when returning RAG results.
 /// `start_line` is the 1-indexed document line number of the first line in the content.
 #[must_use]
