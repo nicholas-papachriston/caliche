@@ -21,3 +21,5 @@ credentials
 # Backups that the documented volume moves write
 redis-dump.rdb
 qdrant-data.tar
+minio-data.tar
+milvus-minio-data.tar
