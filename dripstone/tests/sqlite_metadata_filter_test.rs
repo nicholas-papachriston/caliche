@@ -161,3 +161,32 @@ async fn search_after_a_restart_finds_chunks_stored_before() {
     after.upsert(&[far]).await.expect("upsert");
     assert_eq!(nearest(&after).await.expect("search"), ["near#0"]);
 }
+
+#[tokio::test]
+async fn an_update_in_a_full_lazy_cache_replaces_the_chunk() {
+    let folder = tempfile::tempdir().expect("folder");
+    let backend = SqliteBackend::new(SqliteBackendConfig {
+        db_path: folder.path().join("chunks.db"),
+        memory_strategy: MemoryStrategy::LazyLRU {
+            max_cache_size: 1,
+            ttl_secs: None,
+        },
+        ..SqliteBackendConfig::default()
+    })
+    .await
+    .expect("backend");
+    let mut chunk = sample_chunk("x", 3.0, "before");
+    backend.upsert(&[chunk.clone()]).await.expect("upsert");
+    chunk.content = "the new text".to_string();
+    backend.upsert(&[chunk]).await.expect("update");
+
+    let stored = backend.get("x#0", None).await.expect("get");
+    let hits = backend
+        .search(&SearchQuery::new(vec![1.0; 8]).limit(10))
+        .await
+        .expect("search");
+
+    assert_eq!(stored.map(|c| c.content).as_deref(), Some("the new text"));
+    let texts: Vec<_> = hits.iter().map(|hit| hit.chunk.content.as_str()).collect();
+    assert_eq!(texts, ["the new text"]);
+}
