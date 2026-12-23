@@ -1,8 +1,10 @@
-//! `SQLite` backend: metadata filters on the in-memory search path (`LoadAll`).
+//! `SQLite` backend: metadata filters on the in-memory search path (`LoadAll`),
+//! and searches while the cache holds only a part of the store.
 //!
 //! Full DB round-trips use rkyv for `Chunk` rows (metadata as JSON text in the archived layout);
 //! filter semantics for `search_in_db` are covered by unit tests in `backend/sqlite/mod.rs`.
 
+use dripstone::DripstoneError;
 use dripstone::backend::sqlite::{MemoryStrategy, SqliteBackend, SqliteBackendConfig};
 use dripstone::core::{Chunk, Metric, SearchQuery};
 use dripstone::search::Filter;
@@ -103,4 +105,59 @@ async fn sqlite_load_all_search_without_filter_returns_all() {
 
     let results = backend.search(&query).await.expect("search");
     assert_eq!(results.len(), 2);
+}
+
+/// A store whose cache holds two chunks.
+async fn small_cache(path: &std::path::Path) -> Result<SqliteBackend, DripstoneError> {
+    SqliteBackend::new(SqliteBackendConfig {
+        db_path: path.to_path_buf(),
+        memory_strategy: MemoryStrategy::WriteThrough {
+            max_cache_size: 2,
+            ttl_secs: None,
+        },
+        ..SqliteBackendConfig::default()
+    })
+    .await
+}
+
+fn chunk_at(doc_id: &str, vector: [f32; 2]) -> Chunk {
+    let metadata = json!({});
+    Chunk::new(doc_id, 0, doc_id, vector.to_vec(), 0, 1, 1, metadata, None)
+}
+
+async fn nearest(backend: &SqliteBackend) -> Result<Vec<String>, DripstoneError> {
+    let query = SearchQuery::new(vec![1.0_f32, 0.0]).limit(1);
+    let hits = backend.search(&query).await?;
+    Ok(hits.into_iter().map(|hit| hit.chunk.id).collect())
+}
+
+#[tokio::test]
+async fn search_finds_the_nearest_chunk_outside_the_cache() {
+    let folder = tempfile::tempdir().expect("temp folder");
+    let backend = small_cache(&folder.path().join("chunks.db"))
+        .await
+        .expect("open");
+    for (doc_id, vector) in [
+        ("near", [1.0, 0.0]),
+        ("far", [0.0, 1.0]),
+        ("further", [-1.0, 0.0]),
+    ] {
+        let chunk = chunk_at(doc_id, vector);
+        backend.upsert(&[chunk]).await.expect("upsert");
+    }
+    assert_eq!(nearest(&backend).await.expect("search"), ["near#0"]);
+}
+
+#[tokio::test]
+async fn search_after_a_restart_finds_chunks_stored_before() {
+    let folder = tempfile::tempdir().expect("temp folder");
+    let path = folder.path().join("chunks.db");
+    let before = small_cache(&path).await.expect("open");
+    let near = chunk_at("near", [1.0, 0.0]);
+    before.upsert(&[near]).await.expect("upsert");
+    drop(before);
+    let after = small_cache(&path).await.expect("open");
+    let far = chunk_at("far", [0.0, 1.0]);
+    after.upsert(&[far]).await.expect("upsert");
+    assert_eq!(nearest(&after).await.expect("search"), ["near#0"]);
 }

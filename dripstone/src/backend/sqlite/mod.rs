@@ -627,7 +627,6 @@ impl Backend for SqliteBackend {
                 self.search_in_cache(query)
             }
             MemoryStrategy::LazyLRU { .. } | MemoryStrategy::WriteThrough { .. } => {
-                // Hybrid: search in cache, then load missing from DB if needed
                 self.hybrid_search(query).await
             }
             MemoryStrategy::QueryOnly => {
@@ -823,20 +822,26 @@ impl SqliteBackend {
         Ok(results)
     }
 
-    /// Hybrid search: check cache, load from DB on miss (for LazyLRU/WriteThrough).
+    /// Search the cache when it holds every chunk that `query` covers, and the
+    /// database otherwise. A partial cache would hide the chunks it lacks.
     async fn hybrid_search(
         &self,
         query: &SearchQuery,
     ) -> Result<Vec<SearchResult>, DripstoneError> {
-        // First, try searching in cache
-        let cache_results = self.search_in_cache(query)?;
-
-        // If we have enough results from cache, return them
-        if cache_results.len() >= query.limit {
-            return Ok(cache_results);
+        let cached = self
+            .cache
+            .iter()
+            .filter(|entry| {
+                !entry.is_expired()
+                    && query
+                        .namespace
+                        .as_deref()
+                        .is_none_or(|ns| Self::extract_namespace(entry.key()) == ns)
+            })
+            .count();
+        if cached == self.count(query.namespace.as_deref()).await? {
+            return self.search_in_cache(query);
         }
-
-        // Otherwise, fall back to full DB search
         self.search_in_db(query).await
     }
 
