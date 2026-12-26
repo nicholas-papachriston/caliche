@@ -375,18 +375,31 @@ services:
       start_period: 10s
     restart: unless-stopped
 
-  chroma:
-    image: chromadb/chroma:1.0.15
+  # Earlier versions of this file named this service chroma and kept its
+  # collections inside the container. The new name makes Compose leave that old
+  # container in place as an orphan, so a plain `up` does not delete them.
+  chroma-db:
+    image: chromadb/chroma:1.5.9
     environment:
       CHROMA_SERVER_HOST: 0.0.0.0
       CHROMA_SERVER_HTTP_PORT: 8000
+    volumes:
+      - chroma-data:/data
     ports:
       - "127.0.0.1:8000:8000"
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/api/v1/heartbeat"]
+      # The image has bash but no wget or curl.
+      test:
+        [
+          "CMD",
+          "bash",
+          "-c",
+          "exec 3<>/dev/tcp/127.0.0.1/8000 && printf 'GET /api/v2/heartbeat HTTP/1.0\\r\\n\\r\\n' >&3 && head -1 <&3 | grep -q ' 200'",
+        ]
       interval: 10s
       timeout: 5s
       retries: 5
+      start_period: 10s
     restart: unless-stopped
 
   weaviate:
@@ -621,6 +634,7 @@ volumes:
   rustfs-logs:
   weaviate-data:
   qdrant-data:
+  chroma-data:
   milvus-etcd-data:
   milvus-minio-data:
   milvus-data:

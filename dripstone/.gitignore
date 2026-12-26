@@ -21,3 +21,4 @@ credentials
 # Backups that the documented volume moves write
 redis-dump.rdb
 qdrant-data.tar
+chroma-data.tar
