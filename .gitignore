@@ -58,3 +58,6 @@ redis-dump.rdb
 qdrant-data.tar
 chroma-data.tar
 weaviate-data.tar
+postgres-data.tar
+age-data.tar
+neo4j-data.tar

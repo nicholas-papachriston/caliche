@@ -34,6 +34,7 @@ Usage: ./caliche rust <subcommand>
   test-redis-upgrade  Write on Redis ${REDIS_UPGRADE_FROM}, read back on the compose image on the same volume (needs Docker)
   test-chroma-upgrade  The same from Chroma ${CHROMA_UPGRADE_FROM}, with a restart after new writes (needs Docker)
   test-weaviate-restart  Write on the compose Weaviate, run down and up, and read back (needs Docker)
+  test-database-restart  Write on PostgreSQL, AGE and Neo4j of both compose files, run down and up, and read back (needs Docker)
   test-linux         Linux-only tests in the pinned Rust image (needs Docker)
   windows-check      Refuse when Windows code changed and HEAD has no green Windows run
   windows-record     Record a Windows test report: windows-record <sha> <report>
@@ -227,6 +228,71 @@ EOF
     [[ -z "$(compose ps -aq weaviate-db)" ]] || die "down kept the container"
     phase read_records_back
     ok "Weaviate keeps its records across down and up"
+  )
+}
+
+# Write to PostgreSQL, AGE and Neo4j, run `down` and `up`, and read back, for
+# each of the two compose files. It uses its own compose projects, volumes and
+# free ports, and removes them.
+database_restart_test() {
+  local file
+  for file in "${ROOT}/docker-compose.yml" "${DRIPSTONE_DIR}/docker-compose.example.yml"; do
+    database_restart_in "$file"
+  done
+}
+
+database_restart_in() {
+  (
+    local compose_file="$1" work graph
+    local project="caliche-database-restart-$$-${RANDOM}"
+    local databases=(postgres-db age-db neo4j-db)
+    work="$(mktemp -d)"
+    cat >"${work}/port.yml" <<'EOF'
+services:
+  postgres-db:
+    ports: !override ["127.0.0.1::5432"]
+  age-db:
+    ports: !override ["127.0.0.1::5432"]
+  neo4j-db:
+    ports: !override ["127.0.0.1::7687"]
+EOF
+    compose() {
+      docker compose -p "$project" \
+        -f "$compose_file" -f "${work}/port.yml" "$@"
+    }
+    cleanup() {
+      compose --profile '*' down -v --timeout 30 || true
+      rm -rf "$work"
+    }
+    trap cleanup EXIT
+
+    sql() {
+      compose exec -T "$1" psql -h 127.0.0.1 -U postgres -d "$2" -v ON_ERROR_STOP=1 -qtA -c "$3"
+    }
+    # The image keeps user and password in NEO4J_AUTH.
+    cypher() {
+      compose exec -T neo4j-db sh -c \
+        'cypher-shell -u "${NEO4J_AUTH%%/*}" -p "${NEO4J_AUTH#*/}" --format plain "$1"' sh "$1"
+    }
+    expect() {
+      [[ "$2" == "$3" ]] || die "$1 has '${2}', expected '${3}'"
+    }
+    graph="LOAD 'age'; SET search_path = ag_catalog, public;"
+
+    step "Writing to the databases of ${compose_file##*/}"
+    compose up -d --wait "${databases[@]}"
+    sql postgres-db embeddings "CREATE EXTENSION vector; CREATE TABLE kept (v vector(3)); INSERT INTO kept VALUES ('[1,2,3]')"
+    sql age-db age "${graph} SELECT create_graph('kept')" >/dev/null
+    sql age-db age "${graph} SELECT * FROM cypher('kept', \$\$ CREATE (:Note {text: 'kept'}) \$\$) AS (n agtype)"
+    cypher "CREATE (:Note {text: 'kept'})"
+    step "Reading back after down and up"
+    compose --profile '*' down --timeout 120
+    [[ -z "$(compose ps -aq "${databases[@]}")" ]] || die "down kept a container"
+    compose up -d --wait "${databases[@]}"
+    expect PostgreSQL "$(sql postgres-db embeddings 'SELECT v FROM kept')" '[1,2,3]'
+    expect AGE "$(sql age-db age "${graph} SELECT * FROM cypher('kept', \$\$ MATCH (n:Note) RETURN n.text \$\$) AS (t agtype)")" '"kept"'
+    expect Neo4j "$(cypher 'MATCH (n:Note) RETURN n.text' | tail -1)" '"kept"'
+    ok "${compose_file##*/}: PostgreSQL, AGE and Neo4j keep their data across down and up"
   )
 }
 
@@ -732,6 +798,9 @@ EOF
     ;;
   test-weaviate-restart)
     weaviate_restart_test
+    ;;
+  test-database-restart)
+    database_restart_test
     ;;
   test-features)
     step "Running root crate tests (macOS; no CUDA; no ONNX runtime download)"

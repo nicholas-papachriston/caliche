@@ -9,7 +9,7 @@
 # creates a new data directory. For a data directory that already exists, run
 # it by hand; name each existing graph to hand it to the role:
 #
-#   docker compose exec age bash /docker-entrypoint-initdb.d/10-age-app-role.sh <graph>...
+#   docker compose exec age-db bash /docker-entrypoint-initdb.d/10-age-app-role.sh <graph>...
 #
 # It is safe to run again: each step leaves the same end state.
 #
