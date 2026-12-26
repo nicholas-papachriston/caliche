@@ -22,3 +22,4 @@ credentials
 redis-dump.rdb
 qdrant-data.tar
 chroma-data.tar
+weaviate-data.tar

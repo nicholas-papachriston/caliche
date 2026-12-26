@@ -740,6 +740,92 @@ collections: keep both, and ingest the documents that are missing in the new one
 again. **Do not remove the old container until you have everything you need from
 it.**
 
+Weaviate keeps its objects on the `weaviate-data` named volume. Earlier versions
+of this file ran it as `weaviate`, with its objects in `/var/lib/weaviate`
+inside the container and no volume. The service is now `weaviate-db`, so a plain
+`up` on this file leaves the old `weaviate` container in place as an orphan,
+with its objects. Until the move, that `up` cannot start `weaviate-db`, because
+the old container still holds port 8081 (`port is already allocated`), and the
+old container keeps serving its objects.
+
+**You must move existing objects once.**
+
+**Before the move, do not run any of these: each deletes the old container and
+its objects.**
+
+- `up --remove-orphans`, or `down --remove-orphans`. Compose suggests
+  `--remove-orphans` when it sees the old container; ignore that until the move
+  is done.
+- `up` or `down` with `COMPOSE_REMOVE_ORPHANS=1` in the environment or in
+  `.env`.
+- `down` with the earlier version of this file.
+- `docker container prune` or `docker system prune` while the old container is
+  stopped. The move stops it.
+
+A plain `up` or `down` with this file keeps the old container.
+
+The move saves the old data to `weaviate-data.tar`, which is also the backup,
+and puts it on the new volume while Weaviate is stopped. If the new volume
+already holds data, it stops and changes nothing. The old container keeps the
+old objects in every case. If the move fails, run it again before any `up`.
+`docker start` with the old container brings the old service back.
+
+```bash
+(
+  set -e
+  compose() { COMPOSE_REMOVE_ORPHANS=0 docker compose -f docker-compose.example.yml "$@"; }
+  compose up --no-start weaviate-db
+  new=$(compose ps -aq weaviate-db)
+  project=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$new")
+  old=$(docker ps -aq --filter "label=com.docker.compose.project=$project" \
+    --filter label=com.docker.compose.service=weaviate)
+  [ -n "$old" ] || { echo "no old weaviate container in project $project" >&2; exit 1; }
+  volume=$(docker inspect -f '{{range .Mounts}}{{.Name}}{{end}}' "$new")
+  image=$(docker inspect -f '{{.Config.Image}}' "$new")
+  check='
+    [ -e /data/.moving ] || [ -z "$(ls -A /data)" ] || {
+      echo "the new volume already holds data, so this run moved nothing" >&2; exit 1; }
+  '
+  docker run --rm -v "$volume":/data --entrypoint sh "$image" -c "$check"
+  compose stop weaviate-db
+  docker stop "$old"
+  docker cp "$old":/var/lib/weaviate - > weaviate-data.tar
+  tar -tf weaviate-data.tar | grep -qv '/$'
+  docker run --rm -i -v "$volume":/data --entrypoint sh "$image" -c "$check"'
+    set -e
+    cd /data
+    touch .moving
+    find . -mindepth 1 -maxdepth 1 ! -name .moving -exec rm -rf {} +
+    tar -x --strip-components=1
+    rm .moving' < weaviate-data.tar
+  compose up -d --wait --force-recreate weaviate-db
+  echo "When Weaviate serves the old objects, remove the old container: docker rm $old"
+)
+```
+
+Once Weaviate serves the old objects again, remove the old container with the
+`docker rm` command that the move prints. `--remove-orphans` would also delete
+the old container of any other service that is not moved yet.
+
+**If the move says that the new volume already holds data**, an earlier run may
+have finished, or the new Weaviate was already in use. The old container still
+has all the old objects. Start the new Weaviate and list its classes (`docker ps
+-a` shows the ID of the old container):
+
+```bash
+docker stop OLD_CONTAINER
+COMPOSE_REMOVE_ORPHANS=0 docker compose -f docker-compose.example.yml up -d --wait --force-recreate weaviate-db
+curl --fail-with-body http://127.0.0.1:8081/v1/schema
+```
+
+If the old classes are there, the move is done. If the list is empty
+(`{"classes":[]}`), delete the new, empty volume and run the move again: `docker
+compose -f docker-compose.example.yml rm -sf weaviate-db`, then `docker volume
+rm` with the name of the `weaviate-data` volume from `docker volume ls`.
+Otherwise both hold objects: keep both, and ingest the documents that are
+missing in the new one again. **Do not remove the old container until you have
+everything you need from it.**
+
 Milvus keeps its data on three named volumes: `milvus-etcd` (metadata),
 `milvus-objects` (segment objects), and `milvus-data`. Back up all three
 together.

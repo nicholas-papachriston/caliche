@@ -33,6 +33,7 @@ Usage: ./caliche rust <subcommand>
   test-embedded-ui   GET / is HTML when the embedded-ui feature is on
   test-redis-upgrade  Write on Redis ${REDIS_UPGRADE_FROM}, read back on the compose image on the same volume (needs Docker)
   test-chroma-upgrade  The same from Chroma ${CHROMA_UPGRADE_FROM}, with a restart after new writes (needs Docker)
+  test-weaviate-restart  Write on the compose Weaviate, run down and up, and read back (needs Docker)
   test-linux         Linux-only tests in the pinned Rust image (needs Docker)
   windows-check      Refuse when Windows code changed and HEAD has no green Windows run
   windows-record     Record a Windows test report: windows-record <sha> <report>
@@ -183,6 +184,49 @@ EOF
     ready "chromadb/chroma:${to}"
     phase read_after_a_restart
     ok "Chroma ${CHROMA_UPGRADE_FROM} volume upgrades in place to ${to}"
+  )
+}
+
+# Write records on the Weaviate of the example compose file, run `down` and
+# `up`, and read them back. It uses its own compose project, volume and a free
+# port, and removes them.
+weaviate_restart_test() {
+  (
+    local work compose_file
+    local project="caliche-weaviate-restart-$$-${RANDOM}"
+    work="$(mktemp -d)"
+    compose_file="${DRIPSTONE_DIR}/docker-compose.example.yml"
+    cat >"${work}/port.yml" <<'EOF'
+services:
+  weaviate-db:
+    ports: !override ["127.0.0.1::8080"]
+EOF
+    compose() {
+      docker compose -p "$project" \
+        -f "$compose_file" -f "${work}/port.yml" "$@"
+    }
+    cleanup() {
+      compose --profile search down -v --timeout 30 || true
+      rm -rf "$work"
+    }
+    trap cleanup EXIT
+
+    # Start Weaviate and run one test; a run that matches no test is a failure.
+    phase() {
+      compose up -d --wait weaviate-db
+      EMBEDDING_WEAVIATE_URL="http://$(compose port weaviate-db 8080)" \
+        cargo test -p dripstone --features weaviate-backend --test weaviate_restart \
+        -- --ignored --exact "$1" | tee "${work}/$1.log"
+      grep -q "test result: ok. 1 passed" "${work}/$1.log" || die "$1 did not run"
+    }
+
+    step "Writing records on Weaviate"
+    phase write_records
+    step "Reading them back after down and up"
+    compose --profile search down --timeout 30
+    [[ -z "$(compose ps -aq weaviate-db)" ]] || die "down kept the container"
+    phase read_records_back
+    ok "Weaviate keeps its records across down and up"
   )
 }
 
@@ -686,6 +730,9 @@ EOF
   test-chroma-upgrade)
     chroma_upgrade_test
     ;;
+  test-weaviate-restart)
+    weaviate_restart_test
+    ;;
   test-features)
     step "Running root crate tests (macOS; no CUDA; no ONNX runtime download)"
     cargo test -p caliche --offline --no-fail-fast --features "$ROOT_TEST_FEATURES"
@@ -780,7 +827,7 @@ EOF
     # The lib unit tests and the smoke tests, which compile to nothing
     # without their backend's feature.
     step "Running Clippy on dripstone service backend tests"
-    cargo clippy -p dripstone --lib --test qdrant_smoke --test chroma_smoke --test chroma_upgrade \
+    cargo clippy -p dripstone --lib --test qdrant_smoke --test chroma_smoke --test chroma_upgrade --test weaviate_restart \
       --profile test --features "$DRIPSTONE_SERVICE_TEST_FEATURES" -- -D warnings
     step "Checking dripstone default dependencies"
     "$DRIPSTONE_DIR/scripts/check-default-deps.sh"
