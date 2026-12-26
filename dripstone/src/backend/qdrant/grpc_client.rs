@@ -10,6 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, PoisonError};
 
 use crate::backend::chunk_envelope::{self, doc_id_from_envelope};
+use crate::backend::filtered_search::search_matching;
 use crate::embedding::{DEFAULT_NAMESPACE, EmbeddingRecord, SimilarityMetric, SimilarityResult};
 use crate::errors::DripstoneError;
 
@@ -702,6 +703,30 @@ impl QdrantBackend {
         let inner = QdrantGrpcBackend::new(options).await?;
         Ok(Self { inner })
     }
+
+    /// The `limit` nearest chunks of the query's namespace, without its filter.
+    async fn nearest(
+        &self,
+        query: &SearchQuery,
+        limit: usize,
+    ) -> Result<Vec<SearchResult>, DripstoneError> {
+        let inner_results = self
+            .inner
+            .similarity_search(
+                &query.vector,
+                limit,
+                SimilarityMetric::from(query.metric),
+                query.namespace.as_deref(),
+            )
+            .await?;
+
+        let mut results = Vec::with_capacity(inner_results.len());
+        for (i, r) in inner_results.into_iter().enumerate() {
+            let chunk = chunk_envelope::decode_chunk(&r.record, None)?;
+            results.push(SearchResult::new(chunk, r.score, i));
+        }
+        Ok(results)
+    }
 }
 
 #[async_trait]
@@ -711,8 +736,8 @@ impl Backend for QdrantBackend {
             native_hybrid: false,
             native_full_text: false,
             native_hybrid_full_text: false,
-            native_filter: true,
-            requires_exact_filter_pass: true,
+            native_filter: false,
+            requires_exact_filter_pass: false,
             supports_namespaces: true,
             native_maxsim: false,
             max_dimension: None,
@@ -846,24 +871,9 @@ impl Backend for QdrantBackend {
     }
 
     async fn search(&self, query: &SearchQuery) -> Result<Vec<SearchResult>, DripstoneError> {
-        let metric = SimilarityMetric::from(query.metric);
-
-        let inner_results = self
-            .inner
-            .similarity_search(
-                &query.vector,
-                query.limit,
-                metric,
-                query.namespace.as_deref(),
-            )
-            .await?;
-
-        let mut results = Vec::with_capacity(inner_results.len());
-        for (i, r) in inner_results.into_iter().enumerate() {
-            let chunk = chunk_envelope::decode_chunk(&r.record, None)?;
-            results.push(SearchResult::new(chunk, r.score, i));
-        }
-        Ok(results)
+        // The metadata of a chunk is one JSON text in its payload, so a Qdrant
+        // filter cannot reach into it.
+        search_matching(query, usize::MAX, |limit| self.nearest(query, limit)).await
     }
 
     async fn namespaces(&self) -> Result<Vec<String>, DripstoneError> {

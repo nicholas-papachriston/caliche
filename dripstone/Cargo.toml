@@ -361,6 +361,10 @@ name = "sqlite_delete_document"
 required-features = ["sqlite-backend"]
 
 [[test]]
+name = "metadata_filters"
+required-features = ["memory-backend", "mmap-backend", "sqlite-backend"]
+
+[[test]]
 name = "stored_namespaces"
 required-features = ["memory-backend", "mmap-backend"]
 

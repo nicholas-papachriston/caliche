@@ -117,6 +117,8 @@ struct QueryVectorsRequest {
     query_vector: VectorData,
     top_k: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
+    next_token: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     filter: Option<HashMap<String, serde_json::Value>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     return_distance: Option<bool>,
@@ -137,8 +139,11 @@ pub struct QueryResult {
 
 /// Response from `QueryVectors` API
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct QueryVectorsResponse {
     vectors: Vec<QueryResult>,
+    #[serde(default)]
+    next_token: Option<String>,
 }
 
 /// Request to get specific vectors by key (`POST /GetVectors`).
@@ -222,6 +227,13 @@ impl S3VectorClient {
             s3_client: aws_client,
             local_namespace_keys: Arc::new(RwLock::new(HashMap::new())),
         })
+    }
+
+    /// Send requests to a test server.
+    #[cfg(test)]
+    pub(super) fn with_endpoint(mut self, endpoint: String) -> Self {
+        self.endpoint = endpoint;
+        self
     }
 
     /// Full URL for a control-plane operation (e.g. `PutVectors` -> `.../PutVectors`).
@@ -313,22 +325,30 @@ impl S3VectorClient {
     ) -> Result<Vec<QueryResult>, DripstoneError> {
         let url = self.operation_url("QueryVectors");
 
-        let request = QueryVectorsRequest {
+        let mut request = QueryVectorsRequest {
             vector_bucket_name: self.config.bucket_name.clone(),
             index_name: self.config.index_name.clone(),
             query_vector: VectorData {
                 float32: query_vector,
             },
             top_k,
+            next_token: None,
             filter,
             return_distance: Some(true),
             return_metadata: Some(true),
         };
 
-        let response: QueryVectorsResponse =
-            self.send_signed_request("POST", &url, &request).await?;
-
-        Ok(response.vectors)
+        // A `top_k` above the service's page size comes back in pages.
+        let mut vectors = Vec::new();
+        loop {
+            let page: QueryVectorsResponse =
+                self.send_signed_request("POST", &url, &request).await?;
+            vectors.extend(page.vectors);
+            request.next_token = page.next_token.filter(|token| !token.is_empty());
+            if request.next_token.is_none() {
+                return Ok(vectors);
+            }
+        }
     }
 
     /// Get specific vectors by keys

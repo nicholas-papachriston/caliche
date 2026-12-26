@@ -118,10 +118,11 @@ async fn chroma_backend_smoke() -> Result<(), DripstoneError> {
         maxsim: None,
     };
     let filtered = backend.search(&query_filtered).await?;
-    assert!(
-        filtered.iter().all(|entry| !entry.chunk.metadata.is_null()),
-        "metadata should be preserved"
-    );
+    let segments: Vec<_> = filtered
+        .iter()
+        .map(|entry| entry.chunk.metadata["segment"].clone())
+        .collect();
+    assert_eq!(segments, ["alpha", "alpha", "alpha"]);
 
     let _ = backend.delete_namespace(namespace.as_str()).await;
     Ok(())
