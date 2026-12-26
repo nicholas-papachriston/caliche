@@ -226,6 +226,10 @@ async fn read_records_back() -> Result<(), DripstoneError> {
 #[ignore = "run by ./caliche rust test-chroma-upgrade after a restart of the new image"]
 async fn read_after_a_restart() -> Result<(), DripstoneError> {
     let backend = connect().await?;
+    // "close" was written by the new release, with its `#`, `$` and empty keys.
+    let [same, ..] = small(SMALL);
+    let edited = record(SMALL, "close", vec![0.0, 1.0, 0.0, 0.0], "right");
+    assert_eq!(stored(&backend, SMALL).await?, as_json(&[same, edited])?);
     assert_eq!(
         search(&backend, SMALL, Metric::Cosine, None).await?,
         hits(&[("same#0", "1.000"), ("close#0", "0.000")])
