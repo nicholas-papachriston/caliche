@@ -61,7 +61,7 @@ impl LinuxLandlockBackend {
     fn on_kernel(handles: impl Fn(BitFlags<AccessFs>) -> bool) -> Self {
         Self {
             landlock_available: handles(required_rights()),
-            network_available: landlock_network_probe(),
+            network_available: kernel_handles_tcp(),
         }
     }
 }
@@ -91,6 +91,11 @@ fn warn_no_cgroup_once(err: &anyhow::Error) {
 /// The newest Landlock ABI whose file rights the sandbox needs: Linux 6.10.
 const LANDLOCK_ABI: ABI = ABI::V5;
 
+/// The error of every exec on a kernel that lacks a right the sandbox needs.
+const KERNEL_TOO_OLD: &str = "Landlock with the file rights the sandbox needs is not available on this kernel; \
+     it needs Linux 6.10 or newer (Landlock ABI 5). \
+     Refusing to run without filesystem isolation";
+
 /// The file rights that every exec's ruleset handles.
 fn required_rights() -> BitFlags<AccessFs> {
     AccessFs::from_read(LANDLOCK_ABI) | AccessFs::from_write(LANDLOCK_ABI)
@@ -105,12 +110,19 @@ fn kernel_handles(rights: BitFlags<AccessFs>) -> bool {
         .is_ok()
 }
 
+/// Whether a command's TCP can be confined on this kernel. False on a kernel
+/// too old for the file rights: no command runs there.
+#[cfg(feature = "landlock-net")]
+#[must_use]
+pub(crate) fn landlock_network_probe() -> bool {
+    LinuxLandlockBackend::new().capabilities().tcp_isolation
+}
+
 /// True when this kernel accepts a TCP bind and connect ruleset.
 ///
 /// The `landlock-net` feature must be on. A failed probe leaves network open
 /// and the capability flag false.
-#[must_use]
-pub(crate) fn landlock_network_probe() -> bool {
+fn kernel_handles_tcp() -> bool {
     #[cfg(feature = "landlock-net")]
     {
         Ruleset::default()
@@ -145,13 +157,6 @@ impl SandboxBackend for LinuxLandlockBackend {
         workspace: &Path,
     ) -> Result<Box<dyn SandboxInstance>> {
         crate::config::validate_sandbox_config(config)?;
-        if !self.landlock_available {
-            anyhow::bail!(
-                "Landlock with the file rights the sandbox needs is not available on this kernel; \
-                 it needs Linux 6.10 or newer (Landlock ABI 5). \
-                 Refusing to run without filesystem isolation"
-            );
-        }
         let plan = crate::landlock_net::tcp_plan(
             &config.network,
             cfg!(feature = "landlock-net"),
@@ -186,6 +191,7 @@ impl SandboxBackend for LinuxLandlockBackend {
             id: uuid::Uuid::now_v7().to_string(),
             config: config.clone(),
             workspace: workspace.to_path_buf(),
+            landlock_available: self.landlock_available,
             grants: prepared.grants,
             git_mount: git_guard.mount(),
             deny_tcp: crate::landlock_net::tcp_isolation_claimed(plan),
@@ -204,6 +210,9 @@ struct LinuxLandlockInstance {
     id: String,
     config: SandboxConfig,
     workspace: PathBuf,
+    /// When false, exec refuses. The file calls run no command: they check
+    /// each path in this process, so they work on every kernel.
+    landlock_available: bool,
     grants: Vec<Grant>,
     /// Set in `mount_namespace` mode; see `git_guard`.
     git_mount: Option<Arc<MountPlan>>,
@@ -227,6 +236,7 @@ impl SandboxInstance for LinuxLandlockInstance {
         env: Option<&HashMap<String, String>>,
         timeout: Duration,
     ) -> Result<ExecResult> {
+        anyhow::ensure!(self.landlock_available, KERNEL_TOO_OLD);
         let grants = landlock_roots::duplicate(&self.grants)?;
         let temp_env = self
             .private_temp
@@ -312,38 +322,86 @@ mod tests {
 
     /// Linux 6.1 has Landlock ABI 2: no truncate and no device ioctl right.
     #[tokio::test]
-    async fn a_kernel_older_than_6_10_is_reported_and_refused() {
-        let backend =
-            LinuxLandlockBackend::on_kernel(|rights| AccessFs::from_all(ABI::V2).contains(rights));
+    async fn a_kernel_older_than_6_10_runs_no_command_but_reads_and_writes_files() {
+        assert_files_but_no_command(LinuxLandlockBackend::on_kernel(|rights| {
+            AccessFs::from_all(ABI::V2).contains(rights)
+        }))
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_kernel_without_landlock_runs_no_command_but_reads_and_writes_files() {
+        assert_files_but_no_command(LinuxLandlockBackend {
+            network_available: false,
+            ..LinuxLandlockBackend::on_kernel(|_| false)
+        })
+        .await;
+    }
+
+    /// `backend` refuses a command under a policy without network. Files can
+    /// still be read and written, and only below the workspace.
+    #[expect(clippy::expect_used, reason = "test helper panics with context")]
+    async fn assert_files_but_no_command(backend: LinuxLandlockBackend) {
         let capabilities = backend.capabilities();
         assert_eq!(
             (
                 capabilities.filesystem_isolation,
                 capabilities.tcp_isolation
             ),
-            (false, false)
+            (false, false),
+            "neither files nor TCP are reported as isolated"
         );
-        let workspace = tempfile::tempdir().expect("workspace");
+        let top = tempfile::tempdir().expect("top");
+        let workspace = top.path().join("workspace");
+        std::fs::create_dir(&workspace).expect("workspace");
+        std::fs::write(workspace.join("in.txt"), "inside").expect("in.txt");
+        std::fs::write(top.path().join("out.txt"), "outside").expect("out.txt");
         let config = policy_to_config(
-            NamedPolicy::ReadOnly,
-            workspace.path(),
+            NamedPolicy::WorkspaceWrite,
+            &workspace,
             None,
             SandboxBackendType::LinuxLandlock {
-                policy: NamedPolicy::ReadOnly,
+                policy: NamedPolicy::WorkspaceWrite,
             },
         );
-        let refusal = backend
-            .create(&config, workspace.path())
+        assert!(
+            matches!(config.network, NetworkPolicy::None),
+            "the policy denies the network"
+        );
+        let instance = crate::DeferredInstance::new(Arc::new(backend), config, workspace.clone());
+
+        let refusal = instance
+            .exec(&["touch", "ran"], None, None, Duration::from_secs(5))
             .await
-            .err()
-            .map(|err| err.to_string());
+            .expect_err("a command is refused");
         assert_eq!(
-            refusal.as_deref(),
-            Some(
-                "Landlock with the file rights the sandbox needs is not available on this kernel; \
-                 it needs Linux 6.10 or newer (Landlock ABI 5). \
-                 Refusing to run without filesystem isolation"
-            )
+            refusal.to_string(),
+            "Landlock with the file rights the sandbox needs is not available on this kernel; \
+             it needs Linux 6.10 or newer (Landlock ABI 5). \
+             Refusing to run without filesystem isolation",
+            "the refusal names the kernel that is needed"
+        );
+        assert!(!workspace.join("ran").exists(), "the command did not run");
+
+        assert_eq!(
+            instance.read_file("in.txt").await.expect("read"),
+            b"inside",
+            "a file in the workspace is read"
+        );
+        instance.write_file("new.txt", b"new").await.expect("write");
+        assert_eq!(
+            std::fs::read(workspace.join("new.txt")).expect("new.txt"),
+            b"new",
+            "a file in the workspace is written"
+        );
+        instance
+            .write_file("../out.txt", b"changed")
+            .await
+            .expect_err("a write outside the workspace is refused");
+        assert_eq!(
+            std::fs::read(top.path().join("out.txt")).expect("out.txt"),
+            b"outside",
+            "the file outside is unchanged"
         );
     }
 
@@ -511,7 +569,7 @@ mod tests {
     async fn tcp_connect_is_denied() {
         let _guard = serialize_exec();
         assert!(
-            kernel_handles(required_rights()) && landlock_network_probe(),
+            landlock_network_probe(),
             "Landlock TCP rules are not available"
         );
         assert!(python3_available(), "python3 is not available");
