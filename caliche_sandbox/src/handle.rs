@@ -118,6 +118,20 @@ impl SandboxHandle {
         self.instance.write_file(path, content).await
     }
 
+    /// Create the missing directories above `path`, where the backend's
+    /// `write_file` does not create them itself.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when sandboxing is inactive or a directory cannot be
+    /// created.
+    pub async fn create_parent_dirs(&self, path: &str) -> Result<()> {
+        if !self.sandbox_active() {
+            bail!("sandbox mode is Off; refusing sandbox create_parent_dirs");
+        }
+        self.instance.create_parent_dirs(path).await
+    }
+
     /// Destroy the sandbox instance.
     ///
     /// # Errors
@@ -146,6 +160,10 @@ impl SandboxHandleOps for SandboxHandle {
 
     async fn write_file(&self, path: &str, content: &[u8]) -> Result<()> {
         Self::write_file(self, path, content).await
+    }
+
+    async fn create_parent_dirs(&self, path: &str) -> Result<()> {
+        Self::create_parent_dirs(self, path).await
     }
 
     fn sandbox_active(&self) -> bool {

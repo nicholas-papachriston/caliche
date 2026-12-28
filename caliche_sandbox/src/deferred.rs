@@ -93,6 +93,10 @@ impl SandboxInstance for DeferredInstance {
         self.instance().await?.write_file(path, content).await
     }
 
+    async fn create_parent_dirs(&self, path: &str) -> Result<()> {
+        self.instance().await?.create_parent_dirs(path).await
+    }
+
     async fn is_alive(&self) -> bool {
         match self.created.get() {
             None => true,
