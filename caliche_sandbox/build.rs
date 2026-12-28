@@ -23,7 +23,7 @@ mod linux {
 
         let filesystem = Ruleset::default()
             .set_compatibility(CompatLevel::HardRequirement)
-            .handle_access(AccessFs::from_read(ABI::V5))
+            .handle_access(AccessFs::from_read(ABI::V5) | AccessFs::from_write(ABI::V5))
             .and_then(|ruleset| ruleset.create())
             .is_ok();
         let network = Ruleset::default()

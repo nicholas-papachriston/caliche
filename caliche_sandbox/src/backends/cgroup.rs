@@ -132,9 +132,12 @@ impl Drop for ExecCgroup {
 /// Errno for the pre-exec hook. Zero becomes `EIO` so a failed call is not
 /// reported as success.
 pub(super) fn raw_errno() -> i32 {
-    // SAFETY: errno lives in this thread and the read is async-signal-safe.
+    // SAFETY: the call has no preconditions and is async-signal-safe.
+    #[expect(unsafe_code, reason = "async-signal-safe errno address")]
+    let location = unsafe { libc::__errno_location() };
+    // SAFETY: errno lives in this thread, so its address is valid to read.
     #[expect(unsafe_code, reason = "async-signal-safe errno read")]
-    let err = unsafe { *libc::__errno_location() };
+    let err = unsafe { *location };
     if err == 0 { libc::EIO } else { err }
 }
 
@@ -188,9 +191,12 @@ fn warn_kill_failed_once(dir: &Path, err: &std::io::Error) {
 fn wait_until_empty(dir: &Path) {
     let deadline = Instant::now() + KILL_WAIT;
     while populated(dir) && Instant::now() < deadline {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "runs on a blocking exec thread or the teardown thread"
+        #[cfg_attr(
+            not(tool_file_lint),
+            expect(
+                clippy::disallowed_methods,
+                reason = "runs on a blocking exec thread or the teardown thread"
+            )
         )]
         std::thread::sleep(KILL_POLL);
     }
@@ -221,7 +227,7 @@ mod tests {
     use std::fmt::Debug;
     use std::io::{BufRead, BufReader};
     use std::os::unix::process::{CommandExt, ExitStatusExt};
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     use std::sync::{Arc, Mutex};
     use tracing::field::{Field, Visit};
     use tracing::span::{Attributes, Id, Record};
