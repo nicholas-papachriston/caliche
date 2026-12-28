@@ -13,13 +13,17 @@
 //! reading hides it, and un-hidden only when both un-hide it. A file the
 //! crate's reading hid, such as one a brace pattern names, stays hidden
 //! though git lists it.
+//!
+//! git versions read a `**` after the plain letters that start a pattern,
+//! as in `a**/b`, in two ways. Both count: a pattern hides what either
+//! reading matches, and a negation un-hides only what both match.
 
 use std::path::{Path, PathBuf};
 
 use ignore::Match;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 
-use super::ignore_pattern::{Case, Glob, Scratch};
+use super::ignore_pattern::{Case, Glob, LeadingStars, Scratch};
 
 /// Whether ignore patterns compare letters without regard to case, from
 /// the `core.ignorecase` git reads.
@@ -163,8 +167,14 @@ fn pattern(line: &[u8]) -> Option<Pattern> {
     };
     let anchored = body.contains(&b'/');
     let body = body.strip_prefix(b"/").unwrap_or(body);
+    // The reading across directories matches all that the other one does.
+    let stars = if negated {
+        LeadingStars::OneName
+    } else {
+        LeadingStars::CrossDirs
+    };
     Some(Pattern {
-        glob: Glob::compile(body)?,
+        glob: Glob::compile(body, stars)?,
         negated,
         dir_only,
         anchored,
@@ -285,6 +295,26 @@ mod tests {
                 Some(false),
                 Some(false),
             ]
+        );
+    }
+
+    /// The git reading alone, without the crate's: a pattern hides what
+    /// either reading of a `**` after leading letters matches, and a
+    /// negation un-hides only what both match.
+    #[test]
+    fn a_negation_un_hides_only_what_both_readings_of_stars_match() {
+        let file = IgnoreFile::parse(Path::new("/r"), b"doc**/page\n*.txt\n!note**/a.txt\n");
+        let decide = |rel: &str| file.git_decision(rel.as_bytes(), false, Fold::Off);
+        assert_eq!(
+            [
+                "doc/old/page",
+                "docs/page",
+                "doc/old/other",
+                "note/x/a.txt",
+                "notes/a.txt",
+            ]
+            .map(decide),
+            [Some(true), Some(true), None, Some(true), Some(false)]
         );
     }
 

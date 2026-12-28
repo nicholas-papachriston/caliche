@@ -1020,6 +1020,66 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_timeout_ends_the_command_group_and_no_other() {
+        use crate::security::SystemBinary;
+        use std::os::unix::process::CommandExt;
+
+        // Checked before any signal is sent.
+        assert_eq!(
+            process_tracker::terminate_group_args(1_999_999),
+            Some(["-TERM".to_owned(), "--".to_owned(), "-1999999".to_owned()])
+        );
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut other = crate::policy::program_command("/bin/sleep")
+            .arg("30")
+            .process_group(0)
+            .spawn()
+            .expect("spawn the other process");
+
+        let error = execute_bash_command(
+            "sleep 30 & echo $! > child.pid; wait",
+            Some(dir.path()),
+            2,
+            "bash",
+        )
+        .await
+        .err()
+        .expect("the command must time out");
+        assert!(
+            error.to_string().contains("timed out after 2 seconds"),
+            "{error}"
+        );
+
+        let child = std::fs::read_to_string(dir.path().join("child.pid")).expect("child pid");
+        let ps = SystemBinary::Ps.path().expect("system ps");
+        let mut state = String::new();
+        // `sleep 30` outlives this loop, so an end within it is the signal.
+        for _ in 0..100 {
+            let output = crate::policy::program_command(&ps)
+                .args(["-o", "stat=", "-p", child.trim()])
+                .output()
+                .expect("run ps");
+            state = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+            // A zombie has ended; only its parent has not read the status yet.
+            if state.is_empty() || state.starts_with('Z') {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+
+        let other_exit = other.try_wait().expect("state of the other process");
+        let _ = other.kill();
+        let _ = other.wait();
+        assert!(
+            state.is_empty() || state.starts_with('Z'),
+            "the child of the command still runs: {state}"
+        );
+        assert_eq!(other_exit, None, "the other process group must live on");
+    }
+
     /// The bash tool's ledger wiring, against a real temp-dir ledger.
     #[cfg(feature = "sqlite-store")]
     mod ledger {
