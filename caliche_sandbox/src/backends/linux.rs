@@ -53,8 +53,14 @@ pub struct LinuxLandlockBackend {
 
 impl LinuxLandlockBackend {
     pub fn new() -> Self {
+        Self::on_kernel(kernel_handles)
+    }
+
+    /// The backend for a kernel whose Landlock accepts the rights that
+    /// `handles` accepts.
+    fn on_kernel(handles: impl Fn(BitFlags<AccessFs>) -> bool) -> Self {
         Self {
-            landlock_available: probe_landlock(),
+            landlock_available: handles(required_rights()),
             network_available: landlock_network_probe(),
         }
     }
@@ -82,10 +88,19 @@ fn warn_no_cgroup_once(err: &anyhow::Error) {
     });
 }
 
-fn probe_landlock() -> bool {
+/// The newest Landlock ABI whose file rights the sandbox needs: Linux 6.10.
+const LANDLOCK_ABI: ABI = ABI::V5;
+
+/// The file rights that every exec's ruleset handles.
+fn required_rights() -> BitFlags<AccessFs> {
+    AccessFs::from_read(LANDLOCK_ABI) | AccessFs::from_write(LANDLOCK_ABI)
+}
+
+/// Whether this kernel accepts a ruleset that handles all of `rights`.
+fn kernel_handles(rights: BitFlags<AccessFs>) -> bool {
     Ruleset::default()
         .set_compatibility(CompatLevel::HardRequirement)
-        .handle_access(AccessFs::from_read(ABI::V5))
+        .handle_access(rights)
         .and_then(|ruleset| ruleset.create())
         .is_ok()
 }
@@ -132,7 +147,9 @@ impl SandboxBackend for LinuxLandlockBackend {
         crate::config::validate_sandbox_config(config)?;
         if !self.landlock_available {
             anyhow::bail!(
-                "Landlock is not available on this kernel; refusing to run without filesystem isolation"
+                "Landlock with the file rights the sandbox needs is not available on this kernel; \
+                 it needs Linux 6.10 or newer (Landlock ABI 5). \
+                 Refusing to run without filesystem isolation"
             );
         }
         let plan = crate::landlock_net::tcp_plan(
@@ -283,6 +300,7 @@ mod tests {
 
     use super::*;
     use crate::config::{NamedPolicy, SandboxBackendType, policy_to_config};
+    use landlock::Access as _;
     use std::sync::{Mutex, MutexGuard};
 
     #[test]
@@ -290,6 +308,50 @@ mod tests {
         assert!(!value_is_required(None), "unset must skip");
         assert!(!value_is_required(Some("0")), "0 must skip");
         assert!(value_is_required(Some("1")), "1 requires Landlock");
+    }
+
+    /// Linux 6.1 has Landlock ABI 2: no truncate and no device ioctl right.
+    #[tokio::test]
+    async fn a_kernel_older_than_6_10_is_reported_and_refused() {
+        let backend =
+            LinuxLandlockBackend::on_kernel(|rights| AccessFs::from_all(ABI::V2).contains(rights));
+        let capabilities = backend.capabilities();
+        assert_eq!(
+            (
+                capabilities.filesystem_isolation,
+                capabilities.tcp_isolation
+            ),
+            (false, false)
+        );
+        let workspace = tempfile::tempdir().expect("workspace");
+        let config = policy_to_config(
+            NamedPolicy::ReadOnly,
+            workspace.path(),
+            None,
+            SandboxBackendType::LinuxLandlock {
+                policy: NamedPolicy::ReadOnly,
+            },
+        );
+        let refusal = backend
+            .create(&config, workspace.path())
+            .await
+            .err()
+            .map(|err| err.to_string());
+        assert_eq!(
+            refusal.as_deref(),
+            Some(
+                "Landlock with the file rights the sandbox needs is not available on this kernel; \
+                 it needs Linux 6.10 or newer (Landlock ABI 5). \
+                 Refusing to run without filesystem isolation"
+            )
+        );
+    }
+
+    #[test]
+    fn a_kernel_with_every_right_is_reported_as_isolating() {
+        let backend =
+            LinuxLandlockBackend::on_kernel(|rights| AccessFs::from_all(ABI::V5).contains(rights));
+        assert!(backend.capabilities().filesystem_isolation);
     }
 
     fn serialize_exec() -> MutexGuard<'static, ()> {
@@ -304,7 +366,8 @@ mod tests {
     )]
     async fn exec_echo_ok() {
         let _guard = serialize_exec();
-        if !probe_landlock() {
+        if !kernel_handles(required_rights()) {
+            require_landlock();
             return;
         }
         let workspace = std::env::temp_dir();
@@ -333,7 +396,7 @@ mod tests {
     )]
     async fn restrict_self_fault_does_not_run_the_command() {
         let _guard = serialize_exec();
-        if !probe_landlock() {
+        if !kernel_handles(required_rights()) {
             require_landlock();
             return;
         }
@@ -386,7 +449,7 @@ mod tests {
     )]
     async fn ruleset_fd_is_absent_after_exec_even_if_cloexec_was_cleared() {
         let _guard = serialize_exec();
-        if !probe_landlock() {
+        if !kernel_handles(required_rights()) {
             require_landlock();
             return;
         }
@@ -448,7 +511,7 @@ mod tests {
     async fn tcp_connect_is_denied() {
         let _guard = serialize_exec();
         assert!(
-            probe_landlock() && landlock_network_probe(),
+            kernel_handles(required_rights()) && landlock_network_probe(),
             "Landlock TCP rules are not available"
         );
         assert!(python3_available(), "python3 is not available");
@@ -525,12 +588,11 @@ raise SystemExit(1)
 /// The ruleset fd is `CLOEXEC`. The caller keeps it open across `fork` and
 /// closes it in the parent after `spawn`.
 fn build_ruleset(grants: &[Grant], deny_tcp: bool) -> Result<OwnedFd> {
-    let abi = ABI::V5;
-    let read_access = AccessFs::from_read(abi);
-    let write_access = AccessFs::from_write(abi);
+    let read_access = AccessFs::from_read(LANDLOCK_ABI);
+    let write_access = AccessFs::from_write(LANDLOCK_ABI);
     let mut builder = Ruleset::default()
         .set_compatibility(CompatLevel::HardRequirement)
-        .handle_access(read_access | write_access)?;
+        .handle_access(required_rights())?;
     if deny_tcp {
         builder = handle_tcp_deny(builder)?;
     }
@@ -607,6 +669,7 @@ fn child_ruleset_fd(fd: RawFd) -> RawFd {
 
 /// Set `FD_CLOEXEC` so the executed program does not inherit the ruleset fd.
 fn ensure_cloexec(fd: std::os::fd::RawFd) -> Result<()> {
+    // SAFETY: `F_GETFD` takes no pointer, and the caller keeps `fd` open.
     #[expect(unsafe_code, reason = "fcntl on a ruleset fd owned by this process")]
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
     if flags < 0 {
@@ -615,6 +678,7 @@ fn ensure_cloexec(fd: std::os::fd::RawFd) -> Result<()> {
             std::io::Error::last_os_error()
         );
     }
+    // SAFETY: `F_SETFD` takes no pointer, and the caller keeps `fd` open.
     #[expect(unsafe_code, reason = "fcntl on a ruleset fd owned by this process")]
     let set = unsafe { libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) };
     if set < 0 {

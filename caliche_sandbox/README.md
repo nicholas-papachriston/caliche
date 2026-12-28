@@ -7,7 +7,7 @@ Trait-based sandbox isolation for agent tool execution. Used by the CLI (`--sand
 | Backend | Platform | Cargo feature |
 | ------- | -------- | ------------- |
 | macOS Seatbelt | macOS | `sandbox-macos` |
-| Linux Landlock | Linux | `sandbox-linux` |
+| Linux Landlock | Linux, kernel 6.10+ (Landlock ABI 5) | `sandbox-linux` |
 | Landlock TCP deny | Linux, kernel ABI 4+ | `landlock-net` |
 | Windows Job Object | Windows | `sandbox-windows` |
 | Docker | cross-platform | `docker` |
@@ -29,6 +29,7 @@ Named policies (CLI `--sandbox` values):
 
 - Default CLI sandbox backend is `native`, not Noop. Use `--sandbox-backend noop` only for explicit testing.
 - Backend feature or platform mismatches return errors at initialization rather than degrading silently.
+- On a Linux kernel older than 6.10, Landlock lacks file rights that the sandbox needs. The backend then reports no filesystem isolation and refuses to create an instance, so no sandboxed command runs. Debian 12 (6.1) and the default kernels of Ubuntu 22.04 (5.15) and 24.04 (6.8) are older. Use a newer kernel or `--sandbox-backend docker` there.
 - `validate_sandbox_config()` rejects `network-restricted` egress allowlists because no backend enforces them.
 - On Linux, `NetworkPolicy::HostOnly` is refused even when the `landlock-net` feature is off. Landlock cannot express a host-only allowlist, so the backend does not run the command with an open network.
 - On Linux, each exec runs in its own cgroup v2 cgroup inside a cgroup for the instance. A timeout writes `cgroup.kill`, which also kills processes that left the process group with `setsid`. Processes still running when the instance is dropped are killed with it. This needs cgroup v2 at `/sys/fs/cgroup`, kernel 5.14+, and write access to the caller's cgroup (root, or a systemd-delegated cgroup). Without them the backend logs a warning once and a timeout kills the exec's process group. The child calls `setsid`, which sets that group id to the child pid, so the child is included. A grandchild that calls `setsid` again leaves the group.
