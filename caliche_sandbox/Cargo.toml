@@ -23,7 +23,7 @@ landlock-net = ["sandbox-linux"]
 sandbox-macos = []
 sandbox-windows = []
 # A module runs inside the native sandbox, so this turns those on.
-sandbox-wasm = ["dep:wasmtime", "dep:wasmtime-wasi", "sandbox-linux", "sandbox-macos"]
+sandbox-wasm = ["dep:wasmparser", "sandbox-linux", "sandbox-macos"]
 code-mode = ["sandbox-wasm", "dep:reqwest"]
 
 [lints]
@@ -49,8 +49,7 @@ agentfs-sdk = { version = "0.6", optional = true }
 bollard = { version = "0.20", optional = true }
 bytes = { workspace = true, optional = true }
 tar = { version = "0.4", optional = true }
-wasmtime = { version = "43", optional = true }
-wasmtime-wasi = { version = "43", optional = true }
+wasmparser = { version = "0.244", optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

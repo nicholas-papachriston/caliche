@@ -13,7 +13,6 @@ use async_trait::async_trait;
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::{OsStr, OsString};
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use tokio::sync::OnceCell;
@@ -40,8 +39,27 @@ fn resolve_wasmtime(path_var: &OsStr, workspace: &Path) -> Result<PathBuf> {
         .context("wasmtime is not installed outside the workspace")
 }
 
+/// Refuse a binary that is not a valid core module. Every proposal is
+/// allowed here: `wasmtime` itself decides which ones it runs, and it also
+/// checks the text format.
+fn validate_module(path: &Path) -> Result<()> {
+    let bytes =
+        std::fs::read(path).with_context(|| format!("failed to read {}", path.display()))?;
+    if !bytes.starts_with(b"\0asm") {
+        return Ok(());
+    }
+    anyhow::ensure!(
+        wasmparser::Parser::is_core_wasm(&bytes),
+        "Invalid WASM module '{}': not a core module",
+        path.display()
+    );
+    wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all())
+        .validate_all(&bytes)
+        .map_err(|err| anyhow::anyhow!("Invalid WASM module '{}': {err}", path.display()))?;
+    Ok(())
+}
+
 pub struct WasmtimeBackend {
-    engine: Arc<wasmtime::Engine>,
     /// Where `wasmtime` is looked up; the agent's own `PATH` when `None`.
     search_path: Option<OsString>,
 }
@@ -54,13 +72,7 @@ impl std::fmt::Debug for WasmtimeBackend {
 
 impl WasmtimeBackend {
     pub fn new() -> Result<Self> {
-        let engine = wasmtime::Engine::default();
-        // Ensure the WASI dependency is initialized/linked for this backend.
-        let _wasi_ctx = wasmtime_wasi::WasiCtxBuilder::new().build();
-        Ok(Self {
-            engine: Arc::new(engine),
-            search_path: None,
-        })
+        Ok(Self { search_path: None })
     }
 }
 
@@ -109,7 +121,6 @@ impl SandboxBackend for WasmtimeBackend {
             private_temp,
             workspace: normalize_path(workspace),
             modules,
-            engine: Arc::clone(&self.engine),
             alive: AtomicBool::new(true),
         }))
     }
@@ -127,7 +138,6 @@ struct WasmtimeSandboxInstance {
     private_temp: Option<tempfile::TempDir>,
     workspace: PathBuf,
     modules: HashMap<String, PathBuf>,
-    engine: Arc<wasmtime::Engine>,
     alive: AtomicBool,
 }
 
@@ -230,19 +240,6 @@ impl WasmtimeSandboxInstance {
             || Path::new(raw).is_absolute()
     }
 
-    /// Refuse a binary that is not a valid core module, without compiling
-    /// it. `wasmtime` itself checks the text format.
-    fn validate_module(&self, path: &Path) -> Result<()> {
-        let bytes =
-            std::fs::read(path).with_context(|| format!("failed to read {}", path.display()))?;
-        if bytes.starts_with(b"\0asm") {
-            wasmtime::Module::validate(self.engine.as_ref(), &bytes).map_err(|err| {
-                anyhow::anyhow!("Invalid WASM module '{}': {}", path.display(), err)
-            })?;
-        }
-        Ok(())
-    }
-
     fn wasmtime_program(&self) -> Result<PathBuf> {
         let path_var = self
             .search_path
@@ -340,7 +337,7 @@ impl SandboxInstance for WasmtimeSandboxInstance {
         }
 
         let (module_path, module_args) = self.resolve_module_from_command(command)?;
-        self.validate_module(&module_path)?;
+        validate_module(&module_path)?;
 
         let cwd = working_dir
             .map(|wd| self.resolve_user_path(wd))
@@ -505,6 +502,7 @@ mod guest_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     fn touch(path: &Path) {
         std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
@@ -611,6 +609,35 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_binary_must_be_a_valid_core_module() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("guest.wasm");
+        let check = |bytes: &[u8]| {
+            std::fs::write(&path, bytes).expect("module");
+            validate_module(&path).map_err(|error| error.to_string())
+        };
+        let shown = path.display();
+
+        assert_eq!(check(b"\0asm\x01\0\0\0"), Ok(()));
+        // A 64-bit memory, which not every WebAssembly runtime has.
+        assert_eq!(check(b"\0asm\x01\0\0\0\x05\x03\x01\x04\x01"), Ok(()));
+        // The text format is left to `wasmtime`.
+        assert_eq!(check(b"(module)"), Ok(()));
+        // A function without a body.
+        assert_eq!(
+            check(b"\0asm\x01\0\0\0\x01\x04\x01\x60\0\0\x03\x02\x01\0"),
+            Err(format!(
+                "Invalid WASM module '{shown}': function section has non-zero count but code section is absent (at offset 0x12)"
+            ))
+        );
+        // An empty component.
+        assert_eq!(
+            check(b"\0asm\x0d\0\x01\0"),
+            Err(format!("Invalid WASM module '{shown}': not a core module"))
+        );
+    }
+
     #[tokio::test]
     async fn a_write_makes_directories_in_the_private_temp_directory() {
         let workspace = tempfile::tempdir().expect("workspace");
@@ -633,7 +660,6 @@ mod tests {
             private_temp: Some(private_temp),
             workspace: workspace.path().to_path_buf(),
             modules: HashMap::new(),
-            engine: Arc::clone(&WasmtimeBackend::new().expect("backend").engine),
             alive: AtomicBool::new(true),
         };
         sandbox
