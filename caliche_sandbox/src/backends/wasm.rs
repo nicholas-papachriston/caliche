@@ -152,24 +152,21 @@ impl WasmtimeSandboxInstance {
         roots
     }
 
-    fn validate_sandbox_path(&self, path: &Path, write: bool) -> Result<()> {
+    fn validate_readable(&self, path: &Path) -> Result<()> {
         if self.is_full_access() {
             return Ok(());
         }
 
-        let roots = if write {
-            self.writable_roots()
-        } else {
-            self.readable_roots()
-        };
-        if roots.iter().any(|root| path_is_within(path, root)) {
+        if self
+            .readable_roots()
+            .iter()
+            .any(|root| path_is_within(path, root))
+        {
             return Ok(());
         }
 
-        let action = if write { "write" } else { "read" };
         bail!(
-            "WASM sandbox denies {} access outside allowed roots: {}",
-            action,
+            "WASM sandbox denies read access outside allowed roots: {}",
             path.display()
         );
     }
@@ -199,7 +196,7 @@ impl WasmtimeSandboxInstance {
             );
         };
 
-        self.validate_sandbox_path(&module_path, false)?;
+        self.validate_readable(&module_path)?;
         if !module_path.exists() {
             bail!("WASM module not found: {}", module_path.display());
         }
@@ -255,7 +252,7 @@ impl SandboxInstance for WasmtimeSandboxInstance {
         let cwd = working_dir
             .map(|wd| self.resolve_user_path(wd))
             .unwrap_or_else(|| self.workspace.clone());
-        self.validate_sandbox_path(&cwd, false)?;
+        self.validate_readable(&cwd)?;
 
         let mut merged_env = self.config.env_vars.clone();
         if let Some(runtime_env) = env {
@@ -298,10 +295,10 @@ impl SandboxInstance for WasmtimeSandboxInstance {
             bail!("WASM sandbox instance '{}' is destroyed", self.id);
         }
         let resolved = self.resolve_user_path(path);
-        self.validate_sandbox_path(&resolved, false)?;
+        self.validate_readable(&resolved)?;
         let canonical = std::fs::canonicalize(&resolved)
             .with_context(|| format!("failed to read {}", resolved.display()))?;
-        self.validate_sandbox_path(&canonical, false)?;
+        self.validate_readable(&canonical)?;
         read_canonical_no_link(&canonical)
             .with_context(|| format!("failed to read {}", resolved.display()))
     }
@@ -310,8 +307,18 @@ impl SandboxInstance for WasmtimeSandboxInstance {
         if !self.alive.load(Ordering::Relaxed) {
             bail!("WASM sandbox instance '{}' is destroyed", self.id);
         }
+        if !self.is_full_access() {
+            let mut config = self.config.clone();
+            config.writable_roots = self.writable_roots();
+            let (workspace, path) = (self.workspace.clone(), path.to_string());
+            let content = content.to_vec();
+            return tokio::task::spawn_blocking(move || {
+                crate::paths::write_validated_file(&workspace, &config, &path, &content)
+            })
+            .await
+            .context("spawn_blocking join")?;
+        }
         let resolved = self.resolve_user_path(path);
-        self.validate_sandbox_path(&resolved, true)?;
         let (Some(parent), Some(name)) = (resolved.parent(), resolved.file_name()) else {
             bail!("failed to write {}: no file name", resolved.display());
         };
@@ -320,7 +327,6 @@ impl SandboxInstance for WasmtimeSandboxInstance {
         let canonical = std::fs::canonicalize(parent)
             .with_context(|| format!("failed to write {}", resolved.display()))?
             .join(name);
-        self.validate_sandbox_path(&canonical, true)?;
         write_canonical_no_link(&canonical, content)
             .with_context(|| format!("failed to write {}", resolved.display()))?;
         Ok(())
@@ -461,6 +467,84 @@ mod tests {
             .create(&config, workspace)
             .await
             .expect("instance")
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_write_makes_directories_only_where_it_may_write() {
+        let top = tempfile::tempdir().expect("top");
+        let base = top.path().canonicalize().expect("canonical");
+        std::fs::create_dir_all(base.join("ws/.git")).expect("workspace");
+        std::fs::create_dir(base.join("outside")).expect("outside");
+        std::fs::write(base.join("outside/one.txt"), "old").expect("one.txt");
+        std::os::unix::fs::symlink(base.join("outside"), base.join("ws/link")).expect("link");
+        let sandbox = instance(&base.join("ws")).await;
+
+        let outside = "outside sandbox writable directories";
+        let git = "in the repository's .git directory";
+        let mut wrong = Vec::new();
+        for (path, reason) in [
+            ("../outside/a/b/new.txt", outside),
+            ("link/a/b/new.txt", outside),
+            ("link/one.txt", outside),
+            (".git/a/new.txt", git),
+            (".git/config", git),
+            ("b/.git/a/new.txt", git),
+        ] {
+            match sandbox.write_file(path, b"new").await {
+                Err(error) if error.to_string().contains(reason) => {}
+                result => wrong.push(format!("{path}: {result:?}")),
+            }
+        }
+        for made in ["outside/a", "ws/.git/a", "ws/.git/config", "ws/b"] {
+            if base.join(made).exists() {
+                wrong.push(format!("{made} was made"));
+            }
+        }
+        assert_eq!(wrong, Vec::<String>::new());
+        assert_eq!(
+            std::fs::read(base.join("outside/one.txt")).expect("one.txt"),
+            b"old"
+        );
+
+        sandbox
+            .write_file("a/b/new.txt", b"new")
+            .await
+            .expect("write");
+        assert_eq!(
+            std::fs::read(base.join("ws/a/b/new.txt")).expect("new.txt"),
+            b"new"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_write_makes_directories_in_the_private_temp_directory() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let private_temp = tempfile::tempdir().expect("private temp");
+        let file = private_temp.path().join("a/b/new.txt");
+        let policy = crate::config::NamedPolicy::WorkspaceWrite;
+        let sandbox = WasmtimeSandboxInstance {
+            id: "test".to_string(),
+            config: crate::config::policy_to_config(
+                policy,
+                workspace.path(),
+                None,
+                SandboxBackendType::WasmWasmtime {
+                    policy,
+                    modules: HashMap::new(),
+                },
+            ),
+            private_temp: Some(private_temp),
+            workspace: workspace.path().to_path_buf(),
+            modules: HashMap::new(),
+            engine: Arc::clone(&WasmtimeBackend::new().expect("backend").engine),
+            alive: AtomicBool::new(true),
+        };
+        sandbox
+            .write_file(&file.to_string_lossy(), b"new")
+            .await
+            .expect("write");
+        assert_eq!(std::fs::read(&file).expect("new.txt"), b"new");
     }
 
     /// `a.txt` in the workspace flips between a plain file and a link to a

@@ -395,6 +395,27 @@ mod tests {
             "a file in the workspace is written"
         );
         instance
+            .create_parent_dirs("made/deep/new.txt")
+            .await
+            .expect("the write makes the directories");
+        instance
+            .write_file("made/deep/new.txt", b"deep")
+            .await
+            .expect("write below missing directories");
+        assert_eq!(
+            std::fs::read(workspace.join("made/deep/new.txt")).expect("deep new.txt"),
+            b"deep",
+            "a file below missing directories is written"
+        );
+        instance
+            .write_file("../made/new.txt", b"new")
+            .await
+            .expect_err("directories outside the workspace are refused");
+        assert!(
+            !top.path().join("made").exists(),
+            "no directory is made outside"
+        );
+        instance
             .write_file("../out.txt", b"changed")
             .await
             .expect_err("a write outside the workspace is refused");
