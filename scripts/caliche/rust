@@ -150,7 +150,7 @@ EOF
         -f "$compose_file" -f "${work}/port.yml" "$@"
     }
     cleanup() {
-      compose down -v --timeout 30 || true
+      compose --profile '*' down -v --timeout 30 || true
       rm -rf "$work"
     }
     trap cleanup EXIT
