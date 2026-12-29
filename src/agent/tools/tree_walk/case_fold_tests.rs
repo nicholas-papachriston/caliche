@@ -81,9 +81,16 @@ fn run(command: &mut std::process::Command) {
 fn init(layout: &Layout, dir: &Path) {
     std::fs::create_dir_all(dir).expect("repo dir");
     run(git(layout).args(["init", "-q"]).current_dir(dir));
-    run(git(layout)
+    let output = git(layout)
         .args(["config", "--unset-all", "core.ignorecase"])
-        .current_dir(dir));
+        .current_dir(dir)
+        .output()
+        .expect("git config");
+    // git exits with 5 when there is nothing to unset.
+    assert!(
+        output.status.success() || output.status.code() == Some(5),
+        "{output:?}"
+    );
 }
 
 /// The layout of `kind` below `top`: a repository at `top/repo`; for

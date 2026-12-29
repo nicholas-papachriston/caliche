@@ -1285,7 +1285,7 @@ mod read_back_tests {
     const COLLECTIONS: &str =
         "/api/v2/tenants/default_tenant/databases/default_database/collections";
 
-    /// The get names the id the add sent, and an empty get is `None`.
+    /// The get names the id the upsert sent, and an empty get is `None`.
     #[tokio::test]
     async fn a_read_names_the_id_the_upsert_sent() -> Result<(), DripstoneError> {
         let (base_url, log) =
@@ -1305,11 +1305,11 @@ mod read_back_tests {
         let backend = ChromaBackend::with_options(ChromaBackendOptions::new(base_url)).await?;
         backend.upsert(&[fake_http::item_one()]).await?;
         let read = backend.get("item-1#0", None).await?;
-        let added = fake_http::sent(&log, |path| path.ends_with("/add"), "/ids/0");
-        assert_eq!(added, vec![json!("item-1#0")]);
+        let sent = fake_http::sent(&log, |path| path.ends_with("/upsert"), "/ids/0");
+        assert_eq!(sent, vec![json!("item-1#0")]);
         assert_eq!(
             fake_http::sent(&log, |path| path.ends_with("/get"), "/ids/0"),
-            added
+            sent
         );
         assert_eq!(read.map(|chunk| chunk.id), None);
         Ok(())

@@ -227,6 +227,15 @@ async fn drain_tar_bytes(
     Ok(data)
 }
 
+/// The directory of `container_path`, or the workspace when it has none.
+fn container_parent(container_path: &str) -> String {
+    Path::new(container_path)
+        .parent()
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .filter(|p| !p.is_empty())
+        .unwrap_or_else(|| CONTAINER_WORKSPACE.to_string())
+}
+
 #[async_trait]
 impl SandboxInstance for DockerInstance {
     fn id(&self) -> &str {
@@ -348,11 +357,7 @@ impl SandboxInstance for DockerInstance {
     async fn write_file(&self, path: &str, content: &[u8]) -> Result<()> {
         let host_path = validate_write_path(&self.workspace, &self.config, path)?;
         let container_path = host_path_to_container_path(&self.workspace, &host_path)?;
-        let container_parent = Path::new(&container_path)
-            .parent()
-            .map(|p| p.to_string_lossy().replace('\\', "/"))
-            .filter(|p| !p.is_empty())
-            .unwrap_or_else(|| CONTAINER_WORKSPACE.to_string());
+        let container_parent = container_parent(&container_path);
         let file_name = Path::new(&container_path)
             .file_name()
             .and_then(|name| name.to_str())
@@ -383,6 +388,27 @@ impl SandboxInstance for DockerInstance {
             )
             .await
             .map_err(|e| anyhow::anyhow!("Docker upload_to_container failed: {e}"))?;
+        Ok(())
+    }
+
+    /// An upload needs an existing directory, so `mkdir` runs in the container.
+    async fn create_parent_dirs(&self, path: &str) -> Result<()> {
+        let host_path = validate_write_path(&self.workspace, &self.config, path)?;
+        let parent = container_parent(&host_path_to_container_path(&self.workspace, &host_path)?);
+        let made = self
+            .exec(
+                &["mkdir", "-p", "--", &parent],
+                None,
+                None,
+                Duration::from_secs(5),
+            )
+            .await?;
+        anyhow::ensure!(
+            made.exit_code == 0,
+            "mkdir failed: exit {} - {}",
+            made.exit_code,
+            made.stderr
+        );
         Ok(())
     }
 

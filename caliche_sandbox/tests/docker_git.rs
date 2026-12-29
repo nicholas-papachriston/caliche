@@ -86,6 +86,64 @@ async fn a_container_cannot_change_the_workspace_git_dir() {
     );
 }
 
+/// An upload needs an existing directory, so the backend makes it first, and
+/// only where a write is allowed.
+#[tokio::test]
+async fn a_container_makes_missing_directories_only_where_it_may_write() {
+    let Ok(image) = std::env::var(IMAGE) else {
+        eprintln!("skipped: set {IMAGE} to a local image to run");
+        return;
+    };
+    let dir = tempfile::tempdir().expect("base");
+    let base = dir.path().canonicalize().expect("canonical");
+    let root = base.join("ws");
+    git_shapes::git_dir_at(&root.join(GIT_DIR_NAME));
+    let config = policy_to_config(
+        NamedPolicy::WorkspaceWrite,
+        &root,
+        None,
+        SandboxBackendType::Docker {
+            image: image.clone(),
+            pool_size: 0,
+        },
+    );
+    let backend = caliche_sandbox::backends::docker::DockerBackend::new(&image)
+        .await
+        .expect("docker daemon");
+    let instance = backend.create(&config, &root).await.expect("container");
+
+    let absolute = root.join("abs/deep/new.txt").display().to_string();
+    let mut written = Vec::new();
+    for path in ["it's/deep/new.txt", &absolute] {
+        written.push((
+            instance.create_parent_dirs(path).await.is_ok(),
+            instance.write_file(path, b"new").await.is_ok(),
+        ));
+    }
+    let mut refused = Vec::new();
+    for path in ["../made/new.txt", ".git/made/new.txt"] {
+        refused.push(instance.create_parent_dirs(path).await.is_err());
+    }
+    let in_container = instance
+        .exec(
+            &["/bin/sh", "-c", "[ ! -e /made ] && [ ! -e .git/made ]"],
+            None,
+            None,
+            Duration::from_secs(30),
+        )
+        .await
+        .expect("exec");
+    instance.destroy().await.expect("destroy");
+
+    assert_eq!(written, [(true, true); 2]);
+    assert_eq!(refused, [true; 2]);
+    assert_eq!(in_container.exit_code, 0);
+    for path in ["it's/deep/new.txt", "abs/deep/new.txt"] {
+        assert_eq!(fs::read(root.join(path)).expect("written"), b"new");
+    }
+    assert!(!base.join("made").exists());
+}
+
 /// A bind cannot keep a submodule's `.git` read-only (renaming its parent
 /// moves the bind aside), so the instance is refused before a container
 /// starts.
