@@ -350,7 +350,7 @@ Prefer the `embedding-*` / `inference-*` flags in application manifests.
 
 ## Development
 
-Toolchain: Rust 1.100.1 (`rust-toolchain.toml`, edition 2024). This repository
+Toolchain: Rust 1.101.0 (`rust-toolchain.toml`, edition 2024). This repository
 is a single package. Build and test it from the repo root; `./caliche` is not
 shipped here.
 

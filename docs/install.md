@@ -24,7 +24,7 @@ Installation copies a binary onto your `PATH` and nothing else. It does not star
 ## Prerequisites
 
 - Git.
-- [rustup](https://rustup.rs) with the toolchain pinned in `rust-toolchain.toml` (`1.100.1`). Any build inside this checkout selects that toolchain automatically.
+- [rustup](https://rustup.rs) with the toolchain pinned in `rust-toolchain.toml` (`1.101.0`). Any build inside this checkout selects that toolchain automatically.
 - A C++ linker. On macOS, install the Xcode Command Line Tools (`xcode-select --install`). On Windows, install Visual Studio 2022 Build Tools with the "Desktop development with C++" workload, so that `link.exe` is on `PATH`.
 - Cargo's bin directory on the `PATH` of the shell you will use after installation.
 - For the web UI build that `./caliche rust install` performs:
