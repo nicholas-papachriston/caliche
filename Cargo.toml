@@ -667,7 +667,7 @@ ignore = { version = "0.4", optional = true }
 image = { version = "0.25", optional = true, default-features = false, features = ["bmp", "dds", "exr", "ff", "gif", "hdr", "ico", "jpeg", "png", "pnm", "qoi", "tga", "tiff", "webp"] }
 # `default-features = false`: drop `resolve-http` so jsonschema does not pull `reqwest` 0.13; workspace stays on `reqwest` 0.12 only. Remote `$ref` URLs are not fetched by jsonschema (file refs still work via `resolve-file`).
 jsonschema = { version = "0.42", optional = true, default-features = false, features = ["resolve-file"] }
-lopdf = { version = "0.39.0", optional = true }
+lopdf = { version = "0.42.0", optional = true }
 pdf-extract = { version = "0.7", optional = true }
 calamine = { version = "0.34", optional = true }
 quick-xml = { version = "0.38", optional = true }
