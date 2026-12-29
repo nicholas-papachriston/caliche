@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use serde_json::{Value, json};
@@ -17,6 +18,12 @@ use crate::core::{Capabilities, Chunk, SearchQuery, SearchResult};
 use crate::errors::DripstoneError;
 use crate::search::Filter;
 use crate::traits::Backend;
+
+/// How often a batch is sent until DynamoDB has processed all of it.
+const WRITE_ATTEMPTS: u32 = 8;
+
+/// The wait before the second attempt. It doubles each time, to 6.4 seconds.
+const WRITE_RETRY_DELAY: Duration = Duration::from_millis(if cfg!(test) { 1 } else { 100 });
 
 /// Native DynamoDB vector-index backend.
 ///
@@ -279,6 +286,41 @@ impl DynamoDbVectorBackend {
         }
     }
 
+    /// Send `requests` in one `BatchWriteItem`, and send again what DynamoDB
+    /// did not process: it returns those requests with the status 200.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when requests are left after the last attempt.
+    async fn write_batch(&self, requests: Vec<Value>) -> Result<(), DripstoneError> {
+        let sent = requests.len();
+        let mut items = json!({ self.config.table_name.clone(): requests });
+        let mut delay = WRITE_RETRY_DELAY;
+        for attempt in 1..=WRITE_ATTEMPTS {
+            let body = json!({ "RequestItems": items });
+            let mut output = self.client.call("BatchWriteItem", &body).await?;
+            items = output
+                .get_mut("UnprocessedItems")
+                .map(Value::take)
+                .unwrap_or_default();
+            if items.as_object().is_none_or(serde_json::Map::is_empty) {
+                return Ok(());
+            }
+            if attempt < WRITE_ATTEMPTS {
+                tokio::time::sleep(delay).await;
+                delay *= 2;
+            }
+        }
+        let left = items
+            .get(&self.config.table_name)
+            .and_then(Value::as_array)
+            .map_or(sent, Vec::len);
+        Err(DripstoneError::storage(format!(
+            "DynamoDB did not process {left} of {sent} writes in {WRITE_ATTEMPTS} attempts; the \
+             table may need more write capacity"
+        )))
+    }
+
     async fn query_namespace_keys(
         &self,
         namespace: &str,
@@ -373,12 +415,7 @@ impl Backend for DynamoDbVectorBackend {
                     }))
                 })
                 .collect::<Result<_, DripstoneError>>()?;
-            let body = json!({
-                "RequestItems": {
-                    self.config.table_name.clone(): requests
-                }
-            });
-            self.client.call("BatchWriteItem", &body).await?;
+            self.write_batch(requests).await?;
         }
         Ok(())
     }
@@ -566,12 +603,7 @@ impl Backend for DynamoDbVectorBackend {
             if requests.is_empty() {
                 continue;
             }
-            let body = json!({
-                "RequestItems": {
-                    self.config.table_name.clone(): requests
-                }
-            });
-            self.client.call("BatchWriteItem", &body).await?;
+            self.write_batch(requests).await?;
         }
         Ok(())
     }
@@ -686,5 +718,81 @@ mod sort_tests {
             ranked,
             vec![("near", 1.0, 0), ("mid", 0.5, 1), ("far", 0.25, 2)]
         );
+    }
+}
+
+#[cfg(test)]
+mod batch_tests {
+    use super::{DynamoDbVectorBackend, WRITE_ATTEMPTS};
+    use crate::backend::dynamodb::DynamoDbVectorConfig;
+    use crate::backend::fake_http::{self, Log};
+    use crate::core::Chunk;
+    use crate::errors::DripstoneError;
+    use crate::traits::Backend;
+    use serde_json::{Value, json};
+    use std::sync::Arc;
+
+    /// A fake DynamoDB that processes the first `processed` writes of each
+    /// batch, and has three stored chunks.
+    async fn backend(processed: usize) -> Result<(DynamoDbVectorBackend, Log), DripstoneError> {
+        let (endpoint, log) =
+            fake_http::start_logged(Arc::new(move |_method: &str, _path: &str, body: &str| {
+                let body: Value = serde_json::from_str(body).unwrap_or_default();
+                if body.get("KeyConditionExpression").is_some() {
+                    let key = |id: &str| json!({ "pk": { "S": "docs" }, "sk": { "S": id } });
+                    return json!({ "Items": [key("a"), key("b"), key("c")] });
+                }
+                let writes = body.pointer("/RequestItems/chunks");
+                let writes = writes.and_then(Value::as_array).cloned();
+                let left: Vec<Value> = writes.into_iter().flatten().skip(processed).collect();
+                if left.is_empty() {
+                    json!({ "UnprocessedItems": {} })
+                } else {
+                    json!({ "UnprocessedItems": { "chunks": left } })
+                }
+            }))?;
+        let config = DynamoDbVectorConfig::new("chunks", "vectors", 2)
+            .with_endpoint_url(endpoint)
+            .with_credentials("test-id", "test-secret", None);
+        Ok((DynamoDbVectorBackend::new(config).await?, log))
+    }
+
+    fn chunks() -> Vec<Chunk> {
+        let chunk = |id: &str| {
+            let namespace = Some("docs".to_string());
+            Chunk::new(id, 0, "", vec![1.0, 0.0], 0, 0, 1, json!({}), namespace)
+        };
+        vec![chunk("a"), chunk("b"), chunk("c")]
+    }
+
+    /// How many writes each batch had.
+    fn batches(log: &Log) -> Vec<usize> {
+        fake_http::sent(log, |_| true, "/RequestItems/chunks")
+            .iter()
+            .filter_map(|writes| writes.as_array().map(Vec::len))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn writes_that_are_left_are_sent_again() -> Result<(), DripstoneError> {
+        let (backend, log) = backend(1).await?;
+        backend.upsert(&chunks()).await?;
+        assert_eq!(batches(&log), [3, 2, 1]);
+        backend.delete_namespace("docs").await?;
+        assert_eq!(batches(&log), [3, 2, 1, 3, 2, 1]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn writes_that_stay_left_are_an_error() -> Result<(), DripstoneError> {
+        let (backend, log) = backend(0).await?;
+        let error = backend.upsert(&chunks()).await.err();
+        let error = error.map(|error| error.to_string()).unwrap_or_default();
+        assert!(
+            error.contains("did not process 3 of 3 writes in 8 attempts"),
+            "{error}"
+        );
+        assert_eq!(batches(&log), vec![3; WRITE_ATTEMPTS as usize]);
+        Ok(())
     }
 }

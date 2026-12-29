@@ -417,6 +417,8 @@ mod read_back_tests {
             fake_http::start_logged(Arc::new(|_method: &str, path: &str, _body: &str| {
                 if path.starts_with("/v1/objects/") {
                     Value::Null
+                } else if path == "/v1/batch/objects" {
+                    json!([{ "result": { "status": "SUCCESS" } }])
                 } else {
                     json!({})
                 }
@@ -439,6 +441,45 @@ mod read_back_tests {
                 .collect();
         assert_eq!(read_uuids, vec![ITEM_ONE_UUID]);
         assert_eq!(read.map(|chunk| chunk.id), None);
+        Ok(())
+    }
+
+    /// What `upsert` of two chunks says when Weaviate answers `answer`.
+    async fn upsert_error(answer: Value) -> Result<Option<String>, DripstoneError> {
+        let base_url =
+            fake_http::start(Arc::new(move |_method: &str, path: &str, _body: &str| {
+                if path == "/v1/batch/objects" {
+                    answer.clone()
+                } else {
+                    json!({})
+                }
+            }))?;
+        let backend =
+            WeaviateBackend::with_options(WeaviateBackendOptions::new(base_url, 2)).await?;
+        let chunks = [fake_http::item_one(), fake_http::item_one()];
+        let error = backend.upsert(&chunks).await.err();
+        Ok(error.map(|error| error.to_string()))
+    }
+
+    /// The answers have the shape that Weaviate 1.30 and 1.41 send.
+    #[tokio::test]
+    async fn an_object_that_weaviate_refuses_is_an_error() -> Result<(), DripstoneError> {
+        let stored = json!({ "id": "a", "result": { "status": "SUCCESS" } });
+        let refused = json!({
+            "id": "b",
+            "result": { "status": "FAILED", "errors": { "error": [{ "message": "no date" }] } },
+        });
+        assert_eq!(upsert_error(json!([stored, stored])).await?, None);
+        let error = upsert_error(json!([stored, refused]))
+            .await?
+            .unwrap_or_default();
+        let expected = "weaviate refused 1 of 2 objects; the first is \"b\": \
+                        {\"error\":[{\"message\":\"no date\"}]}";
+        assert!(error.contains(expected), "{error}");
+        for answer in [json!([stored]), json!({})] {
+            let error = upsert_error(answer).await?.unwrap_or_default();
+            assert!(error.contains("of 2 objects"), "{error}");
+        }
         Ok(())
     }
 }

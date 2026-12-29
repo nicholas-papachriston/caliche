@@ -264,32 +264,34 @@ impl WeaviateEmbeddingBackend {
             )));
         }
 
-        // Check for errors in batch response
+        // The status is 200 even when Weaviate refuses objects: the answer
+        // has a result for each one.
         let body: Value = response.json().await.map_err(DripstoneError::from)?;
-        if let Some(result) = body.get("result").and_then(Value::as_object) {
-            if let Some(errors) = result.get("errors").and_then(Value::as_object)
-                && !errors.is_empty()
-            {
-                return Err(DripstoneError::storage(format!(
-                    "weaviate batch upsert had errors: {}",
-                    serde_json::to_string(errors).unwrap_or_default()
-                )));
-            }
-            // Check for error objects array
-            if let Some(error_objects) = result.get("objects").and_then(Value::as_array) {
-                for obj in error_objects {
-                    if let Some(error_obj) = obj.as_object()
-                        && error_obj.contains_key("errors")
-                    {
-                        return Err(DripstoneError::storage(format!(
-                            "weaviate batch upsert had object errors: {}",
-                            serde_json::to_string(error_obj).unwrap_or_default()
-                        )));
-                    }
-                }
-            }
+        let results = body.as_array().map(Vec::as_slice).unwrap_or_default();
+        let refused: Vec<&Value> = results
+            .iter()
+            .filter(|object| {
+                object
+                    .pointer("/result/status")
+                    .is_none_or(|status| status != "SUCCESS")
+            })
+            .collect();
+        if let Some(first) = refused.first() {
+            return Err(DripstoneError::storage(format!(
+                "weaviate refused {} of {} objects; the first is {}: {}",
+                refused.len(),
+                objects.len(),
+                first["id"],
+                first["result"]["errors"]
+            )));
         }
-
+        if results.len() != objects.len() {
+            return Err(DripstoneError::storage(format!(
+                "weaviate answered for {} of {} objects",
+                results.len(),
+                objects.len()
+            )));
+        }
         Ok(())
     }
 
