@@ -16,6 +16,8 @@ Trait-based sandbox isolation for agent tool execution. Used by the CLI (`--sand
 
 A WASM module runs inside the macOS Seatbelt or Linux Landlock sandbox: it reads the workspace and writes only to its private temp directory and to configured writable roots that neither overlap the workspace nor hold git metadata, so a caller stores results in the workspace with `write_file`; a root that is too large to search for git metadata is read-only too; where that sandbox is missing (Windows, Linux kernels older than 6.10) no module runs, and `danger-full-access` runs one without a sandbox. On Linux, a module can still change the times of a workspace file, but not its content, its name or its permission bits. A command on Linux can change the times and the permission bits, because Landlock has no rule for them.
 
+Modules run in the `wasmtime` program from your `PATH`, which Caliche does not check. On every system, use Wasmtime 36.0.19, 48.0.7, 49.0.4 or a newer release of the same line. Older ones have a fault that lets a module leave the sandbox of Wasmtime: [GHSA-897f-g5gm-fmxm](https://github.com/bytecodealliance/wasmtime/security/advisories/GHSA-897f-g5gm-fmxm) on every system (before 36.0.19, and from 37.0.0 to before 43.0.0) and [GHSA-mghf-wjfp-p5xm](https://github.com/bytecodealliance/wasmtime/security/advisories/GHSA-mghf-wjfp-p5xm) on ARM (aarch64; before 36.0.19, from 37.0.0 to before 48.0.7, and from 49.0.0 to before 49.0.4).
+
 `native_backend_for_platform()` selects Seatbelt, Landlock, or Windows Job for the current OS. Unsupported platforms return an error instead of silently falling back to Noop.
 
 ## Policies
