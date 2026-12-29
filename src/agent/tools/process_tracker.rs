@@ -171,13 +171,22 @@ pub fn tracked_processes_for_turn_end() -> Vec<TrackedProcessSnapshot> {
         return Vec::new();
     };
 
+    let mut groups = if guard
+        .records
+        .values()
+        .any(|record| record.process_group_id.is_some())
+    {
+        live_process_groups()
+    } else {
+        HashMap::new()
+    };
     let mut snapshots = Vec::new();
     let mut removable = Vec::new();
 
     for (id, record) in &guard.records {
         let live_pids = record
             .process_group_id
-            .map(live_pids_for_process_group)
+            .and_then(|group| groups.remove(&group))
             .unwrap_or_default();
 
         let state = if record.finished_at.is_none() {
@@ -249,29 +258,45 @@ pub fn terminate_process_group(process_group_id: u32) {
 #[cfg(not(unix))]
 pub fn terminate_process_group(_process_group_id: u32) {}
 
+/// The running processes of every group, from one system `ps`. Its `-g` means
+/// the group on macOS but the session on Linux, so the groups are read here.
 #[cfg(unix)]
-fn live_pids_for_process_group(process_group_id: u32) -> Vec<u32> {
+fn live_process_groups() -> HashMap<u32, Vec<u32>> {
     let Some(ps) = SystemBinary::Ps.path() else {
-        return Vec::new();
+        return HashMap::new();
     };
     let output = crate::policy::program_command(ps)
-        .args(["-o", "pid=", "-g", &process_group_id.to_string()])
+        .args(["-A", "-o", "pid=", "-o", "pgid=", "-o", "stat="])
         .output();
-    let Ok(output) = output else {
-        return Vec::new();
-    };
-    if !output.status.success() {
-        return Vec::new();
+    match output {
+        Ok(output) if output.status.success() => {
+            parse_process_groups(&String::from_utf8_lossy(&output.stdout))
+        }
+        _ => HashMap::new(),
     }
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter_map(|line| line.trim().parse::<u32>().ok())
-        .collect()
+}
+
+/// Lines of `pid pgid stat`. A zombie has ended, so it is left out.
+#[cfg(unix)]
+fn parse_process_groups(listing: &str) -> HashMap<u32, Vec<u32>> {
+    let mut groups: HashMap<u32, Vec<u32>> = HashMap::new();
+    for line in listing.lines() {
+        let mut fields = line.split_whitespace();
+        if let (Some(Ok(pid)), Some(Ok(group)), Some(stat)) = (
+            fields.next().map(str::parse),
+            fields.next().map(str::parse),
+            fields.next(),
+        ) && !stat.starts_with('Z')
+        {
+            groups.entry(group).or_default().push(pid);
+        }
+    }
+    groups
 }
 
 #[cfg(not(unix))]
-fn live_pids_for_process_group(_process_group_id: u32) -> Vec<u32> {
-    Vec::new()
+fn live_process_groups() -> HashMap<u32, Vec<u32>> {
+    HashMap::new()
 }
 
 #[cfg(test)]
@@ -323,6 +348,46 @@ mod tests {
         for refused in [0, 1, 2_147_483_648, u32::MAX] {
             assert_eq!(terminate_group_args(refused), None, "{refused}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_process_left_in_the_group_of_a_finished_command_is_reported() {
+        use std::os::unix::process::CommandExt;
+
+        // The shell ends at once; its `sleep` stays in the group.
+        let output = crate::policy::program_command("/bin/sh")
+            .args(["-c", "sleep 30 >/dev/null 2>&1 & echo $$ $!"])
+            .process_group(0)
+            .output()
+            .expect("run sh");
+        let ids = String::from_utf8_lossy(&output.stdout)
+            .split_whitespace()
+            .map(|id| id.parse::<u32>().expect("a process id"))
+            .collect::<Vec<_>>();
+        let [group, left] = ids[..] else {
+            panic!("two process ids: {ids:?}");
+        };
+        let id = register_process("bash", "leaves a process", None, Some(group), Some(group));
+        mark_process_finished(id, Some(0));
+
+        let found = tracked_processes_for_turn_end()
+            .into_iter()
+            .find(|snapshot| snapshot.id == id)
+            .map(|snapshot| (snapshot.state, snapshot.live_pids));
+        terminate_process_group(group);
+
+        assert_eq!(found, Some((TrackedProcessState::Lingering, vec![left])));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn running_processes_are_listed_by_group() {
+        let listing = "    1     1 Ss\n  200   200 Z\n  201   200 S+\n  202   200 R\n 1200  1200 S\nbad line\n";
+        assert_eq!(
+            parse_process_groups(listing),
+            HashMap::from([(1, vec![1]), (200, vec![201, 202]), (1200, vec![1200])])
+        );
     }
 
     #[test]
