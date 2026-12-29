@@ -203,8 +203,12 @@ impl MountPlan {
         let stat = stat_fd(fd);
         close_fd(fd);
         let stat = stat.with_context(|| format!("stat {}", git.display()))?;
-        #[expect(unsafe_code, reason = "geteuid and getegid cannot fail")]
-        let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
+        // SAFETY: `geteuid` has no preconditions and cannot fail.
+        #[expect(unsafe_code, reason = "geteuid cannot fail")]
+        let uid = unsafe { libc::geteuid() };
+        // SAFETY: `getegid` has no preconditions and cannot fail.
+        #[expect(unsafe_code, reason = "getegid cannot fail")]
+        let gid = unsafe { libc::getegid() };
         Ok(Self {
             git: path,
             dev: stat.st_dev,

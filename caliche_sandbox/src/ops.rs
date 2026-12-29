@@ -22,6 +22,13 @@ pub trait SandboxHandleOps: Send + Sync {
 
     async fn write_file(&self, path: &str, content: &[u8]) -> Result<()>;
 
+    /// Create the missing directories above `path`, where `write_file` does
+    /// not create them itself.
+    async fn create_parent_dirs(&self, path: &str) -> Result<()> {
+        let _ = path;
+        Ok(())
+    }
+
     /// Whether the sandbox is actively enforcing isolation for tool execution.
     fn sandbox_active(&self) -> bool {
         true

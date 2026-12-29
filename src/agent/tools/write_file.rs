@@ -269,29 +269,8 @@ impl Tool for WriteFileTool {
         {
             return catastrophic_overwrite_error(&path_str, existing_len, content.len());
         }
-        if create_dirs
-            && let Some(parent) = std::path::Path::new(&path_str)
-                .parent()
-                .filter(|p| !p.as_os_str().is_empty())
-        {
-            let dir = parent.to_string_lossy().replace('\'', "'\\''");
-            let mkdir_script = format!("mkdir -p '{dir}'");
-            let cmd: Vec<&str> = vec!["sh", "-c", &mkdir_script];
-            match sandbox
-                .exec(&cmd, None, None, std::time::Duration::from_secs(5))
-                .await
-            {
-                Ok(r) if r.exit_code != 0 => {
-                    return ToolResult::error(format!(
-                        "Sandbox mkdir (create_dirs) failed: exit {} - {}",
-                        r.exit_code, r.stderr
-                    ));
-                }
-                Err(e) => {
-                    return ToolResult::error(format!("Sandbox mkdir (create_dirs) failed: {e}"));
-                }
-                _ => {}
-            }
+        if create_dirs && let Err(e) = sandbox.create_parent_dirs(&path_str).await {
+            return ToolResult::error(format!("Sandbox create_dirs failed: {e}"));
         }
         if append {
             match sandbox.read_file(&path_str).await {
@@ -603,3 +582,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(all(test, unix, feature = "sandbox"))]
+#[path = "write_file_sandbox_tests.rs"]
+mod sandbox_tests;

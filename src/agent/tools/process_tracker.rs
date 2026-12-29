@@ -214,15 +214,36 @@ pub fn tracked_processes_for_turn_end() -> Vec<TrackedProcessSnapshot> {
     snapshots
 }
 
+/// Arguments for the system `kill` that send SIGTERM to a process group.
+/// POSIX asks for `--` before a negative first operand.
+///
+/// `None` for 0, 1 and a number above `pid_t::MAX`: none of them names the
+/// group of a process that a tool started.
+#[cfg(unix)]
+pub(super) fn terminate_group_args(process_group_id: u32) -> Option<[String; 3]> {
+    match i32::try_from(process_group_id) {
+        Ok(2..) => Some([
+            "-TERM".to_owned(),
+            "--".to_owned(),
+            format!("-{process_group_id}"),
+        ]),
+        _ => None,
+    }
+}
+
 #[cfg(unix)]
 pub fn terminate_process_group(process_group_id: u32) {
+    let Some(args) = terminate_group_args(process_group_id) else {
+        tracing::warn!(
+            process_group_id,
+            "not a tool's process group; no signal sent"
+        );
+        return;
+    };
     let Some(kill) = SystemBinary::Kill.path() else {
         return;
     };
-    let target = format!("-{process_group_id}");
-    let _ = crate::policy::program_command(kill)
-        .args(["-TERM", &target])
-        .status();
+    let _ = crate::policy::program_command(kill).args(args).status();
 }
 
 #[cfg(not(unix))]
@@ -281,6 +302,27 @@ mod tests {
 
         let snapshots = tracked_processes_for_turn_end();
         assert!(snapshots.iter().all(|snapshot| snapshot.id != id));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_process_group_is_passed_to_kill_as_an_operand() {
+        assert_eq!(
+            terminate_group_args(1_999_999),
+            Some(["-TERM".to_owned(), "--".to_owned(), "-1999999".to_owned()])
+        );
+        assert_eq!(
+            terminate_group_args(2),
+            Some(["-TERM".to_owned(), "--".to_owned(), "-2".to_owned()])
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_number_that_is_no_tool_process_group_gets_no_kill_arguments() {
+        for refused in [0, 1, 2_147_483_648, u32::MAX] {
+            assert_eq!(terminate_group_args(refused), None, "{refused}");
+        }
     }
 
     #[test]
