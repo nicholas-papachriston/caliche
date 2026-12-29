@@ -15,6 +15,11 @@ ROOT_TEST_FEATURES="app,learning-loop,plugins,mcp-client,code-mode,discipline-bu
 REDIS_UPGRADE_FROM="7.4.12"
 REDIS_UPGRADE_FROM_IMAGE="redis@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe"
 
+# The Chroma release whose data volume the upgrade test starts from:
+# chromadb/chroma:1.0.15, by digest.
+CHROMA_UPGRADE_FROM="1.0.15"
+CHROMA_UPGRADE_FROM_IMAGE="chromadb/chroma@sha256:663aa18087cd698aacc3c16c1ea0c1585be9a6392e2fd80c3086c371e2f89363"
+
 usage() {
   cat <<EOF
 Usage: ./caliche rust <subcommand>
@@ -27,6 +32,7 @@ Usage: ./caliche rust <subcommand>
   test               Root, CLI, server, sandbox, embedded web smoke, and dripstone
   test-embedded-ui   GET / is HTML when the embedded-ui feature is on
   test-redis-upgrade  Write on Redis ${REDIS_UPGRADE_FROM}, read back on the compose image on the same volume (needs Docker)
+  test-chroma-upgrade  The same from Chroma ${CHROMA_UPGRADE_FROM}, with a restart after new writes (needs Docker)
   test-linux         Linux-only tests in the pinned Rust image (needs Docker)
   windows-check      Refuse when Windows code changed and HEAD has no green Windows run
   windows-record     Record a Windows test report: windows-record <sha> <report>
@@ -112,6 +118,71 @@ EOF
     ready "$to"
     phase read_records_back
     ok "Redis ${REDIS_UPGRADE_FROM} volume upgrades in place to ${to}"
+  )
+}
+
+# Write records on Chroma ${CHROMA_UPGRADE_FROM}, replace the container with
+# the image in the example compose file on the same volume, read them back,
+# write more, and read again after a restart. Both releases must pass the
+# health check. It uses its own compose project, volume and a free port, and
+# removes them.
+chroma_upgrade_test() {
+  (
+    local work compose_file url to
+    local project="caliche-chroma-upgrade-$$-${RANDOM}"
+    work="$(mktemp -d)"
+    compose_file="${DRIPSTONE_DIR}/docker-compose.example.yml"
+    to="$(sed -nE 's|^ *image: chromadb/chroma:([0-9.]+)$|\1|p' "$compose_file")"
+    [[ -n "$to" ]] || die "No Chroma image in ${compose_file}"
+    cat >"${work}/port.yml" <<'EOF'
+services:
+  chroma-db:
+    ports: !override ["127.0.0.1::8000"]
+EOF
+    cat >"${work}/old.yml" <<EOF
+services:
+  chroma-db:
+    image: ${CHROMA_UPGRADE_FROM_IMAGE}
+EOF
+    compose() {
+      docker compose -p "$project" \
+        -f "$compose_file" -f "${work}/port.yml" "$@"
+    }
+    cleanup() {
+      compose --profile '*' down -v --timeout 30 || true
+      rm -rf "$work"
+    }
+    trap cleanup EXIT
+
+    # Set `url`; the running container must be of image $1.
+    ready() {
+      local image
+      image="$(docker inspect -f '{{.Config.Image}}' "$(compose ps -q chroma-db)")"
+      [[ "$image" == "$1" ]] || die "Chroma runs ${image}, expected $1"
+      url="http://$(compose port chroma-db 8000)"
+    }
+    # Run one test; a run that matches no test is a failure.
+    phase() {
+      CHROMA_URL="$url" CHROMA_STATE="${work}/state.json" \
+        cargo test -p dripstone --features chroma-backend --test chroma_upgrade \
+        -- --ignored --exact "$1" | tee "${work}/$1.log"
+      grep -q "test result: ok. 1 passed" "${work}/$1.log" || die "$1 did not run"
+    }
+
+    step "Writing records on Chroma ${CHROMA_UPGRADE_FROM}"
+    compose -f "${work}/old.yml" up -d --wait chroma-db
+    ready "$CHROMA_UPGRADE_FROM_IMAGE"
+    phase write_records
+    step "Reading them back on Chroma ${to}, same volume"
+    compose up -d --wait chroma-db
+    ready "chromadb/chroma:${to}"
+    phase read_records_back
+    step "Reading again after a restart"
+    compose restart chroma-db
+    compose up -d --wait chroma-db
+    ready "chromadb/chroma:${to}"
+    phase read_after_a_restart
+    ok "Chroma ${CHROMA_UPGRADE_FROM} volume upgrades in place to ${to}"
   )
 }
 
@@ -620,6 +691,9 @@ EOF
   test-redis-upgrade)
     redis_upgrade_test
     ;;
+  test-chroma-upgrade)
+    chroma_upgrade_test
+    ;;
   test-features)
     step "Running root crate tests (macOS; no CUDA; no ONNX runtime download)"
     cargo test -p caliche --offline --no-fail-fast --features "$ROOT_TEST_FEATURES"
@@ -714,7 +788,7 @@ EOF
     # The lib unit tests and the smoke tests, which compile to nothing
     # without their backend's feature.
     step "Running Clippy on dripstone service backend tests"
-    cargo clippy -p dripstone --lib --test qdrant_smoke --test chroma_smoke \
+    cargo clippy -p dripstone --lib --test qdrant_smoke --test chroma_smoke --test chroma_upgrade \
       --profile test --features "$DRIPSTONE_SERVICE_TEST_FEATURES" -- -D warnings
     step "Checking dripstone default dependencies"
     "$DRIPSTONE_DIR/scripts/check-default-deps.sh"

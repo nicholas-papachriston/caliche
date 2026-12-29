@@ -19,8 +19,8 @@ const UPDATED_KEY: &str = "_dripstone_updated_at";
 const CHROMA_TENANT: &str = "default_tenant";
 const CHROMA_DATABASE: &str = "default_database";
 
-/// Chroma HTTP API generation. Compose `chromadb/chroma:1.0.15` answers
-/// `/api/v2/heartbeat` and returns HTTP 410 for `/api/v1/*`.
+/// Chroma HTTP API generation. Chroma 1.x answers `/api/v2/heartbeat` and
+/// returns HTTP 410 for `/api/v1/*`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ChromaApi {
     V1,

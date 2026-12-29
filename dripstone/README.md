@@ -666,6 +666,102 @@ changed. An index that 1.21 builds later uses its new default method for
 segments of 30,000 points or more. To keep the earlier method for a collection,
 set `hnsw_config.indexing_algorithm` to `hnsw` on it.
 
+**Chroma: copy your store before the first start of Chroma 1.5. There is no way
+back.** Chroma 1.5 changes a store that 1.0.15 wrote when it opens it, and
+1.0.15 does not start on the changed store. The move below makes that copy
+first, as `chroma-data.tar`. If you keep the store on a volume of your own, copy
+it while Chroma is stopped. The vectors stay as they are, so nothing is embedded
+again.
+
+Chroma keeps its collections on the `chroma-data` named volume. Earlier versions
+of this file ran it as `chroma`, with its collections in `/data` inside the
+container and no volume. The service is now `chroma-db`, so a plain `up` on this
+file leaves the old `chroma` container in place as an orphan, with its
+collections. Until the move, that `up` cannot start `chroma-db`, because the old
+container still holds port 8000 (`port is already allocated`), and the old
+container keeps serving its collections.
+
+**You must move existing collections once.**
+
+**Before the move, do not run any of these: each deletes the old container and
+its collections.**
+
+- `up --remove-orphans`, or `down --remove-orphans`. Compose suggests
+  `--remove-orphans` when it sees the old container; ignore that until the move
+  is done.
+- `up` or `down` with `COMPOSE_REMOVE_ORPHANS=1` in the environment or in
+  `.env`.
+- `down` with the earlier version of this file.
+- `docker container prune` or `docker system prune` while the old container is
+  stopped. The move stops it.
+
+A plain `up` or `down` with this file keeps the old container.
+
+The move saves the old store to `chroma-data.tar`, which is also the backup, and
+puts it on the new volume while Chroma is stopped. If the new volume already
+holds a store, it stops and changes nothing. The old container keeps the old
+collections in every case. If the move fails, run it again before any `up`.
+`docker start` with the old container brings the old service back.
+
+```bash
+(
+  set -e
+  compose() { COMPOSE_REMOVE_ORPHANS=0 docker compose -f docker-compose.example.yml "$@"; }
+  compose up --no-start chroma-db
+  new=$(compose ps -aq chroma-db)
+  project=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$new")
+  old=$(docker ps -aq --filter "label=com.docker.compose.project=$project" \
+    --filter label=com.docker.compose.service=chroma)
+  [ -n "$old" ] || { echo "no old chroma container in project $project" >&2; exit 1; }
+  volume=$(docker inspect -f '{{range .Mounts}}{{.Name}}{{end}}' "$new")
+  image=$(docker inspect -f '{{.Config.Image}}' "$new")
+  check='
+    [ ! -e /data/chroma.sqlite3 ] || {
+      echo "the new volume already holds a store, so this run moved nothing" >&2; exit 1; }
+  '
+  docker run --rm -v "$volume":/data --entrypoint sh "$image" -c "$check"
+  compose stop chroma-db
+  docker stop "$old"
+  docker cp "$old":/data - > chroma-data.tar
+  tar -tf chroma-data.tar | grep -qxF data/chroma.sqlite3
+  docker run --rm -i -v "$volume":/data --entrypoint sh "$image" -c "$check"'
+    set -e
+    cd /data
+    rm -rf .restore
+    mkdir .restore
+    tar -x -C .restore --strip-components=1
+    find . -mindepth 1 -maxdepth 1 ! -name .restore -exec rm -rf {} +
+    find .restore -mindepth 1 -maxdepth 1 ! -name chroma.sqlite3 -exec mv {} . \;
+    mv .restore/chroma.sqlite3 .
+    rmdir .restore' < chroma-data.tar
+  compose up -d --wait --force-recreate chroma-db
+  echo "When Chroma serves the old collections, remove the old container: docker rm $old"
+)
+```
+
+Once Chroma serves the old collections again, remove the old container with the
+`docker rm` command that the move prints. `--remove-orphans` would also delete
+the old container of any other service that is not moved yet.
+
+**If the move says that the new volume already holds a store**, an earlier run
+may have finished, or the new Chroma was already in use. The old container still
+has all the old collections. Start the new Chroma and list its collections
+(`docker ps -a` shows the ID of the old container):
+
+```bash
+docker stop OLD_CONTAINER
+COMPOSE_REMOVE_ORPHANS=0 docker compose -f docker-compose.example.yml up -d --wait --force-recreate chroma-db
+curl --fail-with-body http://127.0.0.1:8000/api/v2/tenants/default_tenant/databases/default_database/collections
+```
+
+If the old collections are there, the move is done. If the list is empty (`[]`),
+delete the new, empty volume and run the move again: `docker compose -f
+docker-compose.example.yml rm -sf chroma-db`, then `docker volume rm` with the
+name of the `chroma-data` volume from `docker volume ls`. Otherwise both hold
+collections: keep both, and ingest the documents that are missing in the new one
+again. **Do not remove the old container until you have everything you need from
+it.**
+
 Milvus keeps its data on three named volumes: `milvus-etcd` (metadata),
 `milvus-objects` (segment objects), and `milvus-data`. Back up all three
 together.
