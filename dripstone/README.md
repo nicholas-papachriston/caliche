@@ -917,6 +917,8 @@ The move saves the old data to `weaviate-data.tar`, which is also the backup,
 and puts it on the new volume while Weaviate is stopped. If the new volume
 already holds data, it stops and changes nothing. The old container keeps the
 old objects in every case. If the move fails, run it again before any `up`.
+If you started `weaviate-db` after a failed move, copy the objects that it
+stored since before you run the move again: the move deletes them.
 `docker start` with the old container brings the old service back ([connect it
 first](#old-containers-after-a-down) if you ran `down`).
 
@@ -1118,15 +1120,17 @@ cargo doc --features backends-all --no-deps --open
 `down` deletes the network of the project. After it, `docker start` with an old
 container fails with `network ... not found`. The data is still in the
 container. These commands make the network again and start the old container in
-place of the new service:
+place of the new service. Set `old` to the ID of the old container, from `docker
+ps -a`, and `service` to the new service, for example `qdrant-db`:
 
 ```bash
-old=      # the ID of the old container, from docker ps -a
-service=  # the new service, for example qdrant-db
+old=
+service=
 docker compose -f docker-compose.example.yml up --no-start "$service"
 docker compose -f docker-compose.example.yml stop "$service"
-network=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}_default' "$old")
-docker network connect "$network" "$old"
+for network in $(docker inspect -f '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}' "$old"); do
+  docker network connect "$network" "$old"
+done
 docker start "$old"
 ```
 

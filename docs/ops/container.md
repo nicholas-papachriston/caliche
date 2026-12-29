@@ -364,14 +364,15 @@ Starting `v2.6.28` first is a one-way step. In a test on `v2.5.0` data, `v2.6.28
 
 ## Old containers after a `down`
 
-`down` deletes the network of the project. After it, `docker start` with an old container fails with `network ... not found`. The data is still in the container. These commands make the network again and start the old container in place of the new service:
+`down` deletes the network of the project. After it, `docker start` with an old container fails with `network ... not found`. The data is still in the container. These commands make the network again and start the old container in place of the new service. Set `old` to the ID of the old container, from `docker ps -a`, and `service` to the new service, for example `qdrant-db`:
 
 ```bash
-old=      # the ID of the old container, from docker ps -a
-service=  # the new service, for example qdrant-db
+old=
+service=
 docker compose up --no-start "$service"
 docker compose stop "$service"
-network=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}_default' "$old")
-docker network connect "$network" "$old"
+for network in $(docker inspect -f '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}' "$old"); do
+  docker network connect "$network" "$old"
+done
 docker start "$old"
 ```
