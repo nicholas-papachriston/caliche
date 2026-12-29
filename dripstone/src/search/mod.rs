@@ -2,8 +2,6 @@
 
 pub mod bm25;
 pub mod filter;
-#[cfg(feature = "chroma-backend")]
-pub mod filter_to_chroma;
 #[cfg(feature = "milvus-backend")]
 pub mod filter_to_milvus;
 #[cfg(feature = "qdrant-backend")]

@@ -93,6 +93,13 @@ pub(crate) fn sent(log: &Log, matches: impl Fn(&str) -> bool, pointer: &str) -> 
 
 /// The chunk the read-back tests store: `Chunk::new("item-1", 0, ..)` with a
 /// two-dimensional vector and no namespace, so its id is `item-1#0`.
+#[cfg(any(
+    feature = "qdrant-backend",
+    feature = "chroma-backend",
+    feature = "pinecone-backend",
+    feature = "weaviate-backend",
+    feature = "milvus-backend"
+))]
 pub(crate) fn item_one() -> crate::core::Chunk {
     crate::core::Chunk::new(
         "item-1",

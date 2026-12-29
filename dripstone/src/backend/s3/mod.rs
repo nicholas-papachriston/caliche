@@ -566,6 +566,15 @@ impl Backend for S3Backend {
 
         let mut results = Vec::new();
         for (i, record) in records.iter().enumerate() {
+            let chunk = chunk_envelope::decode_chunk(record, Some(namespace))?;
+            if query
+                .filter
+                .as_ref()
+                .is_some_and(|filter| !filter.matches(&chunk.metadata))
+            {
+                continue;
+            }
+
             // Compute similarity
             let score = match query.metric {
                 Metric::Cosine => {
@@ -610,7 +619,6 @@ impl Backend for S3Backend {
                 }
             };
 
-            let chunk = chunk_envelope::decode_chunk(record, Some(namespace))?;
             results.push(SearchResult::new(chunk, score, i));
         }
 
