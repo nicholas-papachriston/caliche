@@ -36,7 +36,7 @@ Redis keeps its keys on the `redis-data` named volume, so they outlive `down`. E
 
 A plain `up` or `down` with this file keeps the old container.
 
-The move stops the old Redis, which saves its keys, copies the saved file to `redis-dump.rdb`, which is also the backup, and puts it on the new volume while the new Redis is stopped. If the new volume already holds keys, it copies nothing and leaves the new Redis stopped. The old container keeps the old keys in every case. If the move fails, run it again before any `up`. `docker start` with the old container brings the old service back.
+The move stops the old Redis, which saves its keys, copies the saved file to `redis-dump.rdb`, which is also the backup, and puts it on the new volume while the new Redis is stopped. If the new volume already holds keys, it copies nothing and leaves the new Redis stopped. The old container keeps the old keys in every case. If the move fails, run it again before any `up`. `docker start` with the old container brings the old service back ([connect it first](#old-containers-after-a-down) if you ran `down`).
 
 ```bash
 (
@@ -190,7 +190,7 @@ Qdrant keeps its collections on the `qdrant-data` named volume. Earlier versions
 
 A plain `up` or `down` with this file keeps the old container.
 
-The move saves the old collections to a tar file, which is also the backup, and restores them into the new volume while Qdrant is stopped. If the new volume already holds collections, it stops and changes nothing. The old container keeps the old collections in every case. If the move fails, run it again before any `up`. `docker start` with the old container brings the old service back.
+The move saves the old collections to a tar file, which is also the backup, and restores them into the new volume while Qdrant is stopped. If the new volume already holds collections, it stops and changes nothing. The old container keeps the old collections in every case. If the move fails, run it again before any `up`. `docker start` with the old container brings the old service back ([connect it first](#old-containers-after-a-down) if you ran `down`).
 
 ```bash
 (
@@ -278,7 +278,7 @@ Chroma keeps its collections on the `chroma-data` named volume. Earlier versions
 
 A plain `up` or `down` with this file keeps the old container.
 
-The move saves the old store to `chroma-data.tar`, which is also the backup, and puts it on the new volume while Chroma is stopped. If the new volume already holds a store, it stops and changes nothing. The old container keeps the old collections in every case. If the move fails, run it again before any `up`. `docker start` with the old container brings the old service back.
+The move saves the old store to `chroma-data.tar`, which is also the backup, and puts it on the new volume while Chroma is stopped. If the new volume already holds a store, it stops and changes nothing. The old container keeps the old collections in every case. If the move fails, run it again before any `up`. `docker start` with the old container brings the old service back ([connect it first](#old-containers-after-a-down) if you ran `down`).
 
 ```bash
 (
@@ -361,3 +361,17 @@ docker compose up -d --wait milvus
 Both compose files set `MQ_TYPE: rocksmq`, the message queue that 2.5 standalone uses, because Milvus does not support changing the queue during an upgrade. A new stack with empty volumes can start the pinned image directly.
 
 Starting `v2.6.28` first is a one-way step. In a test on `v2.5.0` data, `v2.6.28` started without an error and read the data, but afterwards `v2.5.27` could no longer load it (`failed to load field data: not supported`). If `v2.6.28` has already run on older data, do not run the `v2.5.27` step: keep `v2.6.28`, or restore the backup and take the step above.
+
+## Old containers after a `down`
+
+`down` deletes the network of the project. After it, `docker start` with an old container fails with `network ... not found`. The data is still in the container. These commands make the network again and start the old container in place of the new service:
+
+```bash
+old=      # the ID of the old container, from docker ps -a
+service=  # the new service, for example qdrant-db
+docker compose up --no-start "$service"
+docker compose stop "$service"
+network=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}_default' "$old")
+docker network connect "$network" "$old"
+docker start "$old"
+```
