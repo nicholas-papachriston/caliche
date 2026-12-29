@@ -370,9 +370,70 @@ fn read_image_header(data: &[u8]) -> image::ImageResult<(u32, u32, image::ColorT
 }
 
 #[cfg(test)]
+mod pdf_tests {
+    use super::ProcessDocumentTool;
+
+    /// A one-page PDF whose text is `Hello`, with `extra` in its catalog.
+    pub(super) fn hello_pdf(extra: &str) -> Vec<u8> {
+        let stream = "BT /F1 24 Tf 20 100 Td (Hello) Tj ET";
+        let objects = [
+            format!("<< /Type /Catalog /Pages 2 0 R {extra} >>"),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R \
+             /Resources << /Font << /F1 5 0 R >> >> >>"
+                .to_string(),
+            format!(
+                "<< /Length {} >>\nstream\n{stream}\nendstream",
+                stream.len()
+            ),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+        ];
+        let mut pdf = String::from("%PDF-1.4\n");
+        let mut offsets = Vec::new();
+        for (index, body) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.push_str(&format!("{} 0 obj\n{body}\nendobj\n", index + 1));
+        }
+        let xref = pdf.len();
+        pdf.push_str(&format!(
+            "xref\n0 {}\n0000000000 65535 f \n",
+            objects.len() + 1
+        ));
+        for offset in offsets {
+            pdf.push_str(&format!("{offset:010} 00000 n \n"));
+        }
+        pdf.push_str(&format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            objects.len() + 1
+        ));
+        pdf.into_bytes()
+    }
+
+    fn nested(levels: usize) -> String {
+        format!("/X {}{}", "[".repeat(levels), "]".repeat(levels))
+    }
+
+    #[test]
+    fn the_text_of_a_pdf_is_read_without_pdftotext() {
+        for extra in [String::new(), nested(10)] {
+            let result = ProcessDocumentTool::extract_pdf_with_lopdf(&hello_pdf(&extra));
+            assert!(result.success, "{:?}", result.error);
+            assert!(result.content.contains("Hello"), "{}", result.content);
+        }
+    }
+
+    #[test]
+    fn a_deeply_nested_pdf_is_answered() {
+        let result = ProcessDocumentTool::extract_pdf_with_lopdf(&hello_pdf(&nested(20_000)));
+        assert!(!result.content.contains("Hello"), "{}", result.content);
+    }
+}
+
+#[cfg(test)]
 #[cfg(target_os = "macos")]
 mod temp_output_tests {
     use super::ProcessDocumentTool;
+    use super::pdf_tests::hello_pdf;
     use crate::agent::tools::Tool;
     use serde_json::json;
     use std::path::{Path, PathBuf};
@@ -406,42 +467,6 @@ mod temp_output_tests {
         }
     }
 
-    /// A one-page PDF whose text is `Hello`.
-    fn hello_pdf() -> Vec<u8> {
-        let stream = "BT /F1 24 Tf 20 100 Td (Hello) Tj ET";
-        let objects = [
-            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
-            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R \
-             /Resources << /Font << /F1 5 0 R >> >> >>"
-                .to_string(),
-            format!(
-                "<< /Length {} >>\nstream\n{stream}\nendstream",
-                stream.len()
-            ),
-            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
-        ];
-        let mut pdf = String::from("%PDF-1.4\n");
-        let mut offsets = Vec::new();
-        for (index, body) in objects.iter().enumerate() {
-            offsets.push(pdf.len());
-            pdf.push_str(&format!("{} 0 obj\n{body}\nendobj\n", index + 1));
-        }
-        let xref = pdf.len();
-        pdf.push_str(&format!(
-            "xref\n0 {}\n0000000000 65535 f \n",
-            objects.len() + 1
-        ));
-        for offset in offsets {
-            pdf.push_str(&format!("{offset:010} 00000 n \n"));
-        }
-        pdf.push_str(&format!(
-            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
-            objects.len() + 1
-        ));
-        pdf.into_bytes()
-    }
-
     /// A document checked as inside the workspace and then swapped for a
     /// link to an outside file is not given to pdftotext or tesseract.
     #[tokio::test]
@@ -451,7 +476,7 @@ mod temp_output_tests {
         let out_dir = tempfile::tempdir().expect("outside");
         let ws = ws_dir.path().canonicalize().expect("ws");
         let outside = out_dir.path().canonicalize().expect("outside");
-        std::fs::write(outside.join("secret.pdf"), hello_pdf()).expect("outside pdf");
+        std::fs::write(outside.join("secret.pdf"), hello_pdf("")).expect("outside pdf");
         image::RgbImage::from_pixel(32, 32, image::Rgb([255, 255, 255]))
             .save(outside.join("secret.png"))
             .expect("outside png");
@@ -507,7 +532,7 @@ mod temp_output_tests {
         let victim = dir.path().join("victim.txt");
         std::fs::write(&victim, "keep").expect("victim");
         let pdf = dir.path().join("hello.pdf");
-        std::fs::write(&pdf, hello_pdf()).expect("pdf");
+        std::fs::write(&pdf, hello_pdf("")).expect("pdf");
         let planted = Planted::at("pdf_text_", "", &victim);
 
         let result = ProcessDocumentTool
