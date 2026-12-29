@@ -11,6 +11,9 @@ use dripstone::traits::Backend;
 use qdrant_client::Qdrant;
 use qdrant_client::qdrant::{PointStruct, ScrollPointsBuilder, UpsertPointsBuilder, Value};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
 
 #[tokio::test]
 async fn test_qdrant_grpc_basic_operations() {
@@ -402,4 +405,114 @@ async fn test_qdrant_grpc_removes_the_copies_of_earlier_versions()
     backend.delete("my notes.md#0", Some(NAMESPACE)).await?;
     assert_eq!(texts(&backend, NAMESPACE).await?, ["Another file."]);
     backend.delete_namespace(NAMESPACE).await
+}
+
+#[tokio::test]
+async fn test_qdrant_grpc_stores_every_batch() -> Result<(), dripstone::DripstoneError> {
+    const NAMESPACE: &str = "test_grpc_batches";
+    let mut options = QdrantGrpcBackendOptions::new(grpc_url(), 3);
+    options.api_key = common::qdrant_api_key();
+    options.batch_size = Some(2);
+    let backend = QdrantBackend::with_options(options).await?;
+    let client = Qdrant::from_url(&grpc_url())
+        .api_key(common::qdrant_api_key())
+        .build()
+        .expect("failed to create the other client");
+    let _ = backend.delete_namespace(NAMESPACE).await;
+    let last = |text: &str| notes(NAMESPACE, text, [1.0, 0.0, 0.0]);
+    backend.upsert(&[last("The limit is 10.")]).await?;
+    add_older_copies(&client, "embeddings_test_grpc_batches")
+        .await
+        .expect("add the older copies");
+
+    let mut chunks: Vec<Chunk> = (1..5).map(|n| last(&format!("File {n}."))).collect();
+    for (n, chunk) in chunks.iter_mut().enumerate() {
+        chunk.id = format!("file-{n}#0");
+    }
+    chunks.push(last("The limit is 11."));
+    backend.upsert(&chunks).await?;
+
+    assert_eq!(
+        texts(&backend, NAMESPACE).await?,
+        [
+            "File 1.",
+            "File 2.",
+            "File 3.",
+            "File 4.",
+            "The limit is 11."
+        ]
+    );
+    backend.delete_namespace(NAMESPACE).await
+}
+
+/// A proxy to Qdrant that breaks every connection once the server has sent
+/// 4 KiB: small answers arrive, a page of 200 point IDs does not.
+async fn breaking_proxy() -> std::io::Result<String> {
+    const LIMIT: usize = 4 * 1024;
+    let url = grpc_url();
+    let server = url.split("://").last().unwrap_or_default().to_string();
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let proxy = format!("http://{}", listener.local_addr()?);
+    tokio::spawn(async move {
+        let sent = Arc::new(AtomicUsize::new(0));
+        while let Ok((client, _)) = listener.accept().await {
+            let (server, sent) = (server.clone(), Arc::clone(&sent));
+            tokio::spawn(async move {
+                let (mut from_client, mut to_client) = client.into_split();
+                let (mut from_server, mut to_server) =
+                    TcpStream::connect(server).await?.into_split();
+                let requests = tokio::io::copy(&mut from_client, &mut to_server);
+                let answers = async {
+                    let mut buffer = [0; 4096];
+                    loop {
+                        let read = from_server.read(&mut buffer).await?;
+                        let total = sent.fetch_add(read, Ordering::Relaxed) + read;
+                        if read == 0 || total > LIMIT {
+                            return std::io::Result::Ok(());
+                        }
+                        to_client.write_all(&buffer[..read]).await?;
+                    }
+                };
+                tokio::select! { _ = requests => {}, _ = answers => {} }
+                std::io::Result::Ok(())
+            });
+        }
+    });
+    Ok(proxy)
+}
+
+#[tokio::test]
+async fn test_qdrant_grpc_reports_a_page_that_cannot_be_read()
+-> Result<(), dripstone::DripstoneError> {
+    const NAMESPACE: &str = "test_grpc_unread_page";
+    let backend = |url: String| {
+        let mut options = QdrantGrpcBackendOptions::new(url, 3);
+        options.api_key = common::qdrant_api_key();
+        QdrantBackend::with_options(options)
+    };
+    let direct = backend(grpc_url()).await?;
+    let _ = direct.delete_namespace(NAMESPACE).await;
+    let chunks: Vec<Chunk> = (0..200)
+        .map(|n| {
+            let mut chunk = notes(NAMESPACE, &"A line.", [1.0, 0.0, 0.0]);
+            chunk.id = format!("my notes.md#{n}");
+            chunk
+        })
+        .collect();
+    direct.upsert(&chunks).await?;
+
+    let broken = backend(breaking_proxy().await.expect("proxy")).await?;
+    let deleted = broken.delete_document("my notes.md", Some(NAMESPACE)).await;
+    assert!(deleted.is_err(), "{deleted:?}");
+    let broken = backend(breaking_proxy().await.expect("proxy")).await?;
+    let deleted = broken.delete_namespace(NAMESPACE).await;
+    assert!(deleted.is_err(), "{deleted:?}");
+
+    assert_eq!(direct.count(Some(NAMESPACE)).await?, 200);
+    let deleted = direct
+        .delete_document("my notes.md", Some(NAMESPACE))
+        .await?;
+    assert_eq!(deleted, 200);
+    direct.delete_namespace(NAMESPACE).await?;
+    direct.delete_namespace("test_grpc_never_created").await
 }

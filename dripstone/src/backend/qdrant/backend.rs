@@ -1,5 +1,5 @@
 use super::client::{QdrantBackendOptions, QdrantEmbeddingBackend};
-use super::helpers::{SCROLL_PAGE_SIZE, check_query_metric, count_namespace};
+use super::helpers::{SCROLL_PAGE_SIZE, check_query_metric, count_namespace, is_missing};
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -176,7 +176,7 @@ impl Backend for QdrantHttpBackend {
                 // `None`, but do not silently swallow genuine transport / server
                 // failures: those still propagate as errors so the caller can
                 // distinguish "missing document" from "qdrant unreachable".
-                Err(e) if e.is_not_found() => None,
+                Err(e) if is_missing(&e) => None,
                 Err(e) => return Err(e),
             }
         } else {
@@ -248,8 +248,10 @@ impl Backend for QdrantHttpBackend {
 
         let mut deleted = 0;
         loop {
-            let Ok(response) = self.inner.http.post_json(path.as_str(), &request).await else {
-                break; // Collection might not exist
+            let response = match self.inner.http.post_json(path.as_str(), &request).await {
+                Ok(response) => response,
+                Err(e) if is_missing(&e) => break, // No collection, so no chunks
+                Err(e) => return Err(e),
             };
 
             if response.status() == reqwest::StatusCode::NOT_FOUND {
@@ -607,6 +609,97 @@ mod read_back_tests {
             upserted
         );
         assert_eq!(read.map(|chunk| chunk.id), None);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod delete_document_tests {
+    use super::{QdrantBackendOptions, QdrantHttpBackend};
+    use crate::backend::fake_http;
+    use crate::errors::DripstoneError;
+    use crate::traits::Backend;
+    use serde_json::{Value, json};
+    use std::sync::Arc;
+
+    /// A backend on a fake Qdrant that finds one chunk of the document on the
+    /// first page and answers `second_page` for the page after it.
+    async fn backend(
+        second_page: Value,
+    ) -> Result<(QdrantHttpBackend, fake_http::Log), DripstoneError> {
+        let (base_url, log) =
+            fake_http::start_logged(Arc::new(move |_method: &str, path: &str, body: &str| {
+                if path == "/collections/embeddings_missing/points/scroll" {
+                    Value::Null
+                } else if path.ends_with("/points/scroll") && body.contains("offset") {
+                    second_page.clone()
+                } else if path.ends_with("/points/scroll") {
+                    json!({ "status": "ok", "result": {
+                        "points": [{ "id": 1 }], "next_page_offset": 2
+                    } })
+                } else {
+                    json!({ "status": "ok", "result": { "status": "completed" } })
+                }
+            }))?;
+        let options = QdrantBackendOptions::new(base_url, 2);
+        Ok((QdrantHttpBackend::with_options(options).await?, log))
+    }
+
+    fn deleted(log: &fake_http::Log) -> Vec<Value> {
+        fake_http::sent(log, |path| path.ends_with("/points/delete"), "/points")
+    }
+
+    #[tokio::test]
+    async fn a_page_that_cannot_be_read_is_an_error() -> Result<(), DripstoneError> {
+        let (backend, log) = backend(fake_http::FORBIDDEN).await?;
+
+        let result = backend.delete_document("notes.md", None).await;
+
+        assert!(result.is_err(), "{result:?}");
+        assert_eq!(deleted(&log), [json!([1])]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_refused_request_is_not_a_missing_chunk() -> Result<(), DripstoneError> {
+        let refuse = |_: &str, path: &str, _: &str| {
+            if path.starts_with("/collections/embeddings_") {
+                fake_http::FORBIDDEN
+            } else {
+                json!({ "status": "ok", "result": { "collections": [] } })
+            }
+        };
+        let options = QdrantBackendOptions::new(fake_http::start(Arc::new(refuse))?, 2);
+        let backend = QdrantHttpBackend::with_options(options).await?;
+
+        let id = "5f0c5c1e-0f4b-4c58-9d0c-4f3f0f9e7a11";
+        for id in [id, "notes.md#0"] {
+            assert!(backend.get(id, None).await.is_err(), "get {id}");
+            assert!(backend.delete(id, None).await.is_err(), "delete {id}");
+        }
+        assert!(backend.count(None).await.is_err());
+        assert!(backend.list(None, None).await.is_err());
+        assert!(backend.delete_namespace("default").await.is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn every_page_is_deleted() -> Result<(), DripstoneError> {
+        let page = json!({ "status": "ok", "result": { "points": [{ "id": 2 }, { "id": 3 }] } });
+        let (backend, log) = backend(page).await?;
+
+        assert_eq!(backend.delete_document("notes.md", None).await?, 3);
+        assert_eq!(deleted(&log), [json!([1]), json!([2, 3])]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_missing_collection_holds_no_chunks() -> Result<(), DripstoneError> {
+        let (backend, _log) = backend(Value::Null).await?;
+
+        let deleted = backend.delete_document("notes.md", Some("missing")).await?;
+
+        assert_eq!(deleted, 0);
         Ok(())
     }
 }

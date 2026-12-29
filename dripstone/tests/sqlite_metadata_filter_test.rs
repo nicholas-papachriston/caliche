@@ -192,6 +192,49 @@ async fn an_update_in_a_full_lazy_cache_replaces_the_chunk() {
 }
 
 /// A chunk that another program deleted is still read as long as it is in the
+/// cache, so this shows how many chunks are in it.
+#[tokio::test]
+async fn a_new_chunk_makes_room_in_a_full_cache() {
+    let (max_cache_size, ttl_secs) = (2, None);
+    for memory_strategy in [
+        MemoryStrategy::LazyLRU {
+            max_cache_size,
+            ttl_secs,
+        },
+        MemoryStrategy::WriteThrough {
+            max_cache_size,
+            ttl_secs,
+        },
+    ] {
+        let folder = tempfile::tempdir().expect("folder");
+        let config = SqliteBackendConfig {
+            db_path: folder.path().join("chunks.db"),
+            memory_strategy: memory_strategy.clone(),
+            ..SqliteBackendConfig::default()
+        };
+        let backend = SqliteBackend::new(config.clone()).await.expect("backend");
+        let names = ["first", "second", "third"];
+        for name in names {
+            let chunk = sample_chunk(name, 1.0, "a");
+            backend.upsert(&[chunk]).await.expect("upsert");
+        }
+        // The lazy cache takes a new chunk only when it is read.
+        backend.get("third#0", None).await.expect("get");
+
+        let elsewhere = SqliteBackend::new(config).await.expect("second backend");
+        let mut cached = Vec::new();
+        for name in names {
+            let id = format!("{name}#0");
+            elsewhere.delete(&id, None).await.expect("delete");
+            if backend.get(&id, None).await.expect("get").is_some() {
+                cached.push(name);
+            }
+        }
+        assert_eq!(cached, ["second", "third"], "{memory_strategy:?}");
+    }
+}
+
+/// A chunk that another program deleted is still read as long as it is in the
 /// cache, so this shows which chunks are in it.
 #[tokio::test]
 async fn an_update_in_a_full_cache_keeps_the_other_chunks_in_it() {
