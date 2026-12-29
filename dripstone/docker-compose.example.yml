@@ -124,7 +124,10 @@ services:
       retries: 5
       start_period: 10s
 
-  weaviate:
+  # Earlier versions of this file named this service weaviate and kept its
+  # objects inside the container. The new name makes Compose leave that old
+  # container in place as an orphan, so a plain `up` does not delete them.
+  weaviate-db:
     profiles: ["search"]
     image: semitechnologies/weaviate:1.41.3
     environment:
@@ -132,8 +135,16 @@ services:
       PERSISTENCE_DATA_PATH: /var/lib/weaviate
       CLUSTER_HOSTNAME: node1
       DEFAULT_VECTORIZER_MODULE: none
+    volumes:
+      - weaviate-data:/var/lib/weaviate
     ports:
       - "127.0.0.1:8081:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/v1/.well-known/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
 
   # Applications connect as caliche_graph, a role that is not a superuser:
   # AGE_URL=postgres://caliche_graph:age_app@127.0.0.1:5455/age
@@ -231,6 +242,7 @@ volumes:
   objects:
   qdrant-data:
   chroma-data:
+  weaviate-data:
   milvus-etcd:
   milvus-objects:
   milvus-data:

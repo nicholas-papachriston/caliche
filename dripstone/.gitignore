@@ -22,5 +22,6 @@ credentials
 redis-dump.rdb
 qdrant-data.tar
 chroma-data.tar
+weaviate-data.tar
 minio-data.tar
 milvus-minio-data.tar
