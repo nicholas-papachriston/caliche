@@ -1,5 +1,5 @@
 use super::client::{QdrantBackendOptions, QdrantEmbeddingBackend};
-use super::helpers::{SCROLL_PAGE_SIZE, check_query_metric, count_namespace};
+use super::helpers::{SCROLL_PAGE_SIZE, check_query_metric, count_namespace, is_missing};
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -128,7 +128,7 @@ impl Backend for QdrantHttpBackend {
                 // `None`, but do not silently swallow genuine transport / server
                 // failures: those still propagate as errors so the caller can
                 // distinguish "missing document" from "qdrant unreachable".
-                Err(e) if e.is_not_found() => None,
+                Err(e) if is_missing(&e) => None,
                 Err(e) => return Err(e),
             }
         } else {
@@ -202,7 +202,7 @@ impl Backend for QdrantHttpBackend {
         loop {
             let response = match self.inner.http.post_json(path.as_str(), &request).await {
                 Ok(response) => response,
-                Err(e) if e.is_not_found() => break, // No collection, so no chunks
+                Err(e) if is_missing(&e) => break, // No collection, so no chunks
                 Err(e) => return Err(e),
             };
 
@@ -668,6 +668,29 @@ mod delete_document_tests {
 
         assert!(result.is_err(), "{result:?}");
         assert_eq!(deleted(&log), [json!([1])]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_refused_request_is_not_a_missing_chunk() -> Result<(), DripstoneError> {
+        let refuse = |_: &str, path: &str, _: &str| {
+            if path.starts_with("/collections/embeddings_") {
+                fake_http::FORBIDDEN
+            } else {
+                json!({ "status": "ok", "result": { "collections": [] } })
+            }
+        };
+        let options = QdrantBackendOptions::new(fake_http::start(Arc::new(refuse))?, 2);
+        let backend = QdrantHttpBackend::with_options(options).await?;
+
+        let id = "5f0c5c1e-0f4b-4c58-9d0c-4f3f0f9e7a11";
+        for id in [id, "notes.md#0"] {
+            assert!(backend.get(id, None).await.is_err(), "get {id}");
+            assert!(backend.delete(id, None).await.is_err(), "delete {id}");
+        }
+        assert!(backend.count(None).await.is_err());
+        assert!(backend.list(None, None).await.is_err());
+        assert!(backend.delete_namespace("default").await.is_err());
         Ok(())
     }
 

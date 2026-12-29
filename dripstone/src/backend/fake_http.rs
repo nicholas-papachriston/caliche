@@ -16,6 +16,9 @@ use std::sync::{Arc, Mutex};
 /// The answer that makes a request fail with status 403.
 pub(crate) const FORBIDDEN: Value = Value::Bool(false);
 
+/// The text of that failure. It names a missing thing, as a refusal can.
+const REFUSAL: &str = r#"{"status":{"error":"Not found: 404, the index doesn't exist"}}"#;
+
 /// The function that answers one request: `(method, path, body) -> JSON`.
 pub(crate) type Answer = dyn Fn(&str, &str, &str) -> Value + Send + Sync;
 
@@ -149,7 +152,7 @@ fn serve(answer: &Answer, stream: TcpStream) -> std::io::Result<()> {
         let (status, reply) = if reply.is_null() {
             ("404 Not Found", "{}".to_string())
         } else if reply == FORBIDDEN {
-            ("403 Forbidden", "{}".to_string())
+            ("403 Forbidden", REFUSAL.to_string())
         } else {
             ("200 OK", reply.to_string())
         };

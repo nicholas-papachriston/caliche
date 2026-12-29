@@ -134,6 +134,15 @@ pub fn parse_timestamp_field(value: Option<&Value>) -> Result<OffsetDateTime, Dr
     }
 }
 
+/// True when Qdrant answered with status 404. The text of another answer can
+/// say "not found" too, such as a refused filter on a field without an index.
+#[cfg(feature = "qdrant-backend")]
+pub fn is_missing(error: &DripstoneError) -> bool {
+    // `HttpClient` puts the status in front of the text of the server.
+    matches!(error, DripstoneError::Storage { message, .. }
+        if message.starts_with("permanent error: HTTP 404:"))
+}
+
 #[cfg(feature = "qdrant-backend")]
 pub async fn count_namespace(http: &HttpClient, collection: &str) -> Result<usize, DripstoneError> {
     let response = match http
@@ -149,18 +158,8 @@ pub async fn count_namespace(http: &HttpClient, collection: &str) -> Result<usiz
             }
             response
         }
-        Err(e) => {
-            // Check if the error is a 404 (collection doesn't exist)
-            // The HTTP client wraps 404s as permanent errors
-            let error_msg = format!("{e}");
-            if error_msg.contains("404")
-                || error_msg.contains("Not found")
-                || error_msg.contains("doesn't exist")
-            {
-                return Ok(0);
-            }
-            return Err(e);
-        }
+        Err(e) if is_missing(&e) => return Ok(0),
+        Err(e) => return Err(e),
     };
     let response = response.error_for_status().map_err(DripstoneError::from)?;
     let body: Value = response.json().await.map_err(DripstoneError::from)?;
