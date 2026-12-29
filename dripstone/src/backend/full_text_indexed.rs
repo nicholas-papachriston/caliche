@@ -242,11 +242,9 @@ impl<B: Backend> Backend for FullTextIndexedBackend<B> {
         query: &FullTextQuery,
     ) -> Result<Vec<SearchResult>, DripstoneError> {
         self.load_earlier_chunks().await?;
+        // The snapshot was read by the first load. By now it can be out of date.
         if self.index.is_empty() && self.inner.count(None).await? > 0 {
-            let loaded_snapshot = self.load_snapshot_if_configured().await?;
-            if !loaded_snapshot && self.inner.count(None).await? > 0 {
-                self.rebuild_index().await?;
-            }
+            self.rebuild_index().await?;
         }
         if self.index.is_dirty() && self.config.rebuild_on_search {
             self.rebuild_index().await?;
@@ -754,6 +752,38 @@ mod tests {
         assert_eq!(before, Vec::<String>::new());
         assert_eq!(after, ["edited#0"]);
         assert_eq!(gone, Vec::<String>::new());
+    }
+
+    /// The store is filled by another program after this one deleted the last
+    /// chunk. The snapshot still holds the deleted chunk.
+    #[tokio::test]
+    async fn an_empty_index_is_filled_from_the_store_and_not_from_the_snapshot() {
+        let dir = tempdir().expect("tempdir");
+        let snapshot = dir.path().join("snapshot.json");
+        let backend = FullTextIndexedBackend::new(
+            StubBackend::default(),
+            Arc::new(InMemoryFullTextIndex::new()),
+            FullTextIndexedBackendConfig {
+                auto_rebuild_threshold: 0,
+                snapshot_path: Some(snapshot.to_string_lossy().to_string()),
+                rebuild_on_search: false,
+            },
+        );
+        backend.upsert(&[note("old", "before")]).await.expect("old");
+        backend.flush().await.expect("snapshot");
+        backend.delete("old#0", Some("docs")).await.expect("delete");
+        let from_elsewhere = [note("new", "after")];
+        backend.inner().upsert(&from_elsewhere).await.expect("new");
+
+        let query = FullTextQuery::new("after").limit(10);
+        let hits = backend.search_full_text(&query).await.expect("search");
+
+        let found: Vec<_> = hits.iter().map(|hit| hit.chunk.id.as_str()).collect();
+        assert_eq!(found, ["new#0"]);
+        assert_eq!(
+            indexed(&backend, "before").await.expect("index"),
+            Vec::<String>::new()
+        );
     }
 
     #[tokio::test]

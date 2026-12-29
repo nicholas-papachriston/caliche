@@ -57,3 +57,5 @@ deploy/prometheus-web.yml
 redis-dump.rdb
 qdrant-data.tar
 chroma-data.tar
+minio-data.tar
+milvus-minio-data.tar

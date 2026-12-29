@@ -89,7 +89,7 @@ async fn the_shared_temp_dir_is_outside_a_wasm_instance() {
                 secret.display()
             )),
             Err(format!(
-                "WASM sandbox denies write access outside allowed roots: {}",
+                "write path '{}' is outside sandbox writable directories",
                 planted.display()
             )),
         )
