@@ -618,7 +618,7 @@ sqlx = { workspace = true, optional = true }
 
 # Observability (optional; see features `prometheus` and `otlp`)
 opentelemetry = { version = "0.31", optional = true }
-opentelemetry_sdk = { version = "0.31.0", features = ["rt-tokio"], optional = true }
+opentelemetry_sdk = { version = "0.32.1", features = ["rt-tokio"], optional = true }
 opentelemetry-otlp = { version = "0.31.1", features = ["grpc-tonic", "http-proto", "reqwest-client"], optional = true }
 
 # Security
