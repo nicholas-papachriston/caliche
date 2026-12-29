@@ -35,7 +35,8 @@ pub struct FilterSql {
 
 /// Convert a dripstone Filter to a `PostgreSQL` WHERE clause and params.
 /// Returns `Some(FilterSql)` when the filter can be pushed down, or `None` to
-/// fall back to client-side filtering.
+/// fall back to client-side filtering. The clause selects the same rows as
+/// [`Filter::matches`].
 #[must_use]
 pub fn filter_to_sql(filter: &Filter, param_start: usize) -> Option<FilterSql> {
     let mut params = Vec::new();
@@ -102,7 +103,7 @@ fn containment(
     params: &mut Vec<Value>,
     negate: bool,
 ) -> Option<String> {
-    if !is_safe_field(field) {
+    if !is_safe_field(field) || !has_exact_test(value) {
         return None;
     }
     let clause = containment_param(field, value, idx, params, negate);
@@ -117,7 +118,7 @@ fn containment_any_or_none(
     params: &mut Vec<Value>,
     negate: bool,
 ) -> Option<String> {
-    if !is_safe_field(field) || values.is_empty() {
+    if !is_safe_field(field) || values.is_empty() || !values.iter().all(has_exact_test) {
         return None;
     }
     let clauses: Vec<String> = values
@@ -128,7 +129,22 @@ fn containment_any_or_none(
     Some(format!(" AND ({})", clauses.join(joiner)))
 }
 
-/// Push `{field: value}` as the next parameter and return its containment test.
+/// Whether [`containment_param`] can test that a field is equal to `value`. A
+/// list or object also contains a shorter one, and a float can be written in
+/// more than one way.
+fn has_exact_test(value: &Value) -> bool {
+    !matches!(value, Value::Array(_) | Value::Object(_)) && !value.is_f64()
+}
+
+/// The path of a field, for `#>` and `#>>`. The quotes keep a name such as
+/// `null` a name.
+fn json_path(field: &str) -> String {
+    format!("'{{\"{}\"}}'", field.replace('.', "\",\""))
+}
+
+/// Push `{field: value}` as the next parameter and return the test for it.
+/// `@>` takes `1` and `1.0` as equal, [`Filter::matches`] does not, so the
+/// text of a number is compared too.
 fn containment_param(
     field: &str,
     value: &Value,
@@ -138,10 +154,16 @@ fn containment_param(
 ) -> String {
     let ph = next_param(idx);
     params.push(json_object_for_field(field, value.clone()));
-    if negate {
-        format!("NOT (metadata @> {ph}::jsonb)")
+    let test = if value.is_number() {
+        let path = json_path(field);
+        format!("(metadata @> {ph}::jsonb AND metadata #>> {path} = '{value}')")
     } else {
         format!("metadata @> {ph}::jsonb")
+    };
+    if negate {
+        format!("NOT ({test})")
+    } else {
+        test
     }
 }
 
@@ -171,23 +193,23 @@ fn numeric_comparison(
     params: &mut Vec<Value>,
     op: &str,
 ) -> Option<String> {
-    if !is_safe_field(field) {
+    // `#>` takes digits as a position in a list, `Filter::matches` does not.
+    let has_position = field
+        .split('.')
+        .any(|part| part.bytes().all(|byte| byte.is_ascii_digit()));
+    if !is_safe_field(field) || has_position {
         return None;
     }
     let f = value.as_number()?.as_f64()?;
     let ph = next_param(idx);
     params.push(serde_json::json!(f));
-    let path = metadata_path_expr(field);
-    Some(format!(" AND ({path}) {op} {ph}::numeric"))
-}
-
-fn metadata_path_expr(field: &str) -> String {
-    if field.contains('.') {
-        let path = field.split('.').collect::<Vec<_>>().join(",");
-        format!("(metadata #> '{{{path}}}')::text::numeric")
-    } else {
-        format!("(metadata ->> '{field}')::numeric")
-    }
+    // A field that is missing or not a number does not match, and `NOT` must
+    // see that as false: a NULL would drop the row.
+    let path = json_path(field);
+    Some(format!(
+        " AND (CASE WHEN jsonb_typeof(metadata #> {path}) = 'number' \
+         THEN (metadata #>> {path})::float8 {op} {ph}::float8 ELSE FALSE END)"
+    ))
 }
 
 #[cfg(test)]
@@ -313,7 +335,8 @@ mod tests {
         let result = filter_to_sql(&equal_then_in, 1).expect("and");
         assert_eq!(
             result.clause,
-            " AND metadata @> $1::jsonb AND (metadata @> $2::jsonb)"
+            " AND (metadata @> $1::jsonb AND metadata #>> '{\"a\"}' = '1') \
+             AND ((metadata @> $2::jsonb AND metadata #>> '{\"b\"}' = '2'))"
         );
     }
 
@@ -379,5 +402,55 @@ mod tests {
         let result = filter_to_sql(&filter, 4).unwrap();
         assert!(result.clause.contains("NOT"));
         assert_eq!(result.params.len(), 1);
+    }
+
+    /// `@>` also accepts a longer list, an object with more fields and `1` for
+    /// `1.0`, and `#>` reads the elements of a list.
+    #[test]
+    fn a_filter_without_an_exact_condition_is_not_translated() {
+        let field = || "tags".to_string();
+        for filter in [
+            Filter::Equal {
+                field: field(),
+                value: json!(["a"]),
+            },
+            Filter::NotEqual {
+                field: field(),
+                value: json!({ "a": 1 }),
+            },
+            Filter::In {
+                field: field(),
+                values: vec![json!("a"), json!(["a"])],
+            },
+            Filter::Equal {
+                field: field(),
+                value: json!(1.0),
+            },
+            Filter::NotIn {
+                field: field(),
+                values: vec![json!(1), json!(1.5)],
+            },
+            Filter::GreaterThan {
+                field: "tags.0".to_string(),
+                value: json!(1),
+            },
+        ] {
+            assert!(filter_to_sql(&filter, 1).is_none(), "{filter:?}");
+        }
+    }
+
+    #[test]
+    fn a_range_is_false_for_a_field_that_is_not_a_number() {
+        let below = Filter::LessThan {
+            field: "user.age".to_string(),
+            value: json!(5),
+        };
+        let sql = filter_to_sql(&below, 4).expect("range");
+        assert_eq!(
+            sql.clause,
+            " AND (CASE WHEN jsonb_typeof(metadata #> '{\"user\",\"age\"}') = 'number' \
+             THEN (metadata #>> '{\"user\",\"age\"}')::float8 < $4::float8 ELSE FALSE END)"
+        );
+        assert_eq!(sql.params, [json!(5.0)]);
     }
 }

@@ -490,7 +490,6 @@ impl<B: Backend> Backend for IndexedBackend<B> {
         let post_filter = SearchPostFilter {
             query_namespace: query.namespace.as_deref(),
             filter: query.filter.as_ref(),
-            native_plan: &native_filter_plan,
         };
         let mut results: Vec<SearchResult> = Vec::with_capacity(candidates.len());
         for candidate in &candidates {

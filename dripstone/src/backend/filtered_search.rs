@@ -7,6 +7,8 @@
 #[cfg(any(
     feature = "chroma-backend",
     feature = "pinecone-backend",
+    feature = "postgres-backend",
+    feature = "qdrant-backend",
     feature = "qdrant-grpc-backend"
 ))]
 use crate::core::{SearchQuery, SearchResult};
@@ -75,10 +77,23 @@ where
     }
 }
 
+/// The first request to a service that cannot narrow the search itself.
+#[cfg(any(
+    feature = "chroma-backend",
+    feature = "pinecone-backend",
+    feature = "postgres-backend",
+    feature = "qdrant-backend",
+    feature = "qdrant-grpc-backend"
+))]
+pub(crate) const fn first_request(query: &SearchQuery) -> usize {
+    query.limit.saturating_mul(GROWTH)
+}
+
 /// The best `query.limit` results that match the query's filter.
 ///
-/// `nearest(n)` returns the `n` best results without the filter; the service
-/// returns at most `max_request`.
+/// `nearest(n)` returns the `n` best results, which the service may have
+/// narrowed; it returns at most `max_request`. With a filter, the first
+/// request is for `first` results.
 ///
 /// # Errors
 ///
@@ -86,10 +101,13 @@ where
 #[cfg(any(
     feature = "chroma-backend",
     feature = "pinecone-backend",
+    feature = "postgres-backend",
+    feature = "qdrant-backend",
     feature = "qdrant-grpc-backend"
 ))]
 pub(crate) async fn search_matching<Fut>(
     query: &SearchQuery,
+    first: usize,
     max_request: usize,
     nearest: impl Fn(usize) -> Fut,
 ) -> Result<Vec<SearchResult>, DripstoneError>
@@ -99,7 +117,6 @@ where
     let Some(filter) = &query.filter else {
         return nearest(query.limit).await;
     };
-    let first = query.limit.saturating_mul(GROWTH);
     let service = Service {
         max_request,
         short_answer_is_all: true,

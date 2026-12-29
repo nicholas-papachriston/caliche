@@ -241,6 +241,12 @@ These backends now check each hit themselves. If too few hits match, they ask th
 - A filter on `ChromaBackend` names a field of the chunk's metadata, as on the other backends. Fields that Dripstone stores next to it, such as `doc_id`, no longer match.
 - `search::filter_to_chroma` is gone. It wrote filters for fields that Dripstone does not store in Chroma.
 
+Every search checks the namespace and the filter on every hit. A value must be equal as a whole: a field with the list `["a", "b"]` is not equal to `"a"`, and not to `["a"]`. This holds for every backend and for a search by token vectors. The stored chunks do not change, so there is nothing to ingest again.
+
+- `QdrantHttpBackend` gives Qdrant the part of a filter that narrows the search, and checks each hit. Negations (`NotEqual`, `NotIn`, `Not`) are checked in Dripstone only, so they can read more chunks.
+- `search::filter_to_qdrant` now returns a filter that can select more chunks than the original. Check the hits with `Filter::matches`.
+- `SearchPostFilter` always checks the namespace. Its field `native_plan` and the functions `native_plan_covers_namespace` and `search_post_filter_passes` are gone.
+
 ### Chroma: store lost edits
 
 Earlier versions of `ChromaBackend` did not replace a chunk that was stored again. Chroma kept the old text and the old vector, and the ingest reported success. This version replaces the chunk. The lost edits do not come back by themselves. To repair an index, call `delete_document` for each document and ingest it again.

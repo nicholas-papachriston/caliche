@@ -422,6 +422,34 @@ async fn deferred_tail_scan_scores_from_record_metadata_without_prefetch() {
     assert_eq!(backend.inner.get_call_count(), 1);
 }
 
+/// All records are in one cluster, and the nearest ones are in namespace `a`.
+#[tokio::test]
+async fn spfresh_search_stays_in_the_namespace() {
+    let config = SPFreshConfig {
+        num_centroids: 1,
+        num_probes: 1,
+        ..SPFreshConfig::default()
+    };
+    let backend = IndexedBackend::new(
+        StubBackend::new(),
+        Box::new(CentroidIndex::new(config, 2)),
+        IndexedBackendConfig {
+            fallback_to_brute_force: false,
+            ..Default::default()
+        },
+    );
+    let mut chunks: Vec<_> = (0..20)
+        .map(|i| make_chunk(&format!("a{i}#0"), vec![1.0, 0.0], Some("a"), json!({})))
+        .collect();
+    chunks.push(make_chunk("b#0", vec![0.0, 1.0], Some("b"), json!({})));
+    backend.upsert(&chunks).await.unwrap();
+
+    let query = SearchQuery::new(vec![1.0, 0.0]).limit(2).namespace("b");
+    let found = backend.search(&query).await.unwrap();
+    let ids: Vec<&str> = found.iter().map(|hit| hit.chunk.id.as_str()).collect();
+    assert_eq!(ids, ["b#0"]);
+}
+
 /// Builds an indexed backend over a single-cluster SPFresh index, so every
 /// record is a candidate, then returns `(id, score)` nearest-first for `metric`.
 async fn spfresh_distance_search(

@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::fmt;
 
 use crate::backend::chunk_envelope;
+use crate::backend::filtered_search::{first_request, search_matching};
 use crate::core::{Capabilities, Chunk, SearchQuery, SearchResult};
 use crate::embedding::{DEFAULT_NAMESPACE, SimilarityMetric};
 use crate::errors::DripstoneError;
@@ -53,6 +54,53 @@ fn point_score(point: &Value) -> Result<f32, DripstoneError> {
     })?;
     checked_f64_to_f32(score)
         .ok_or_else(|| DripstoneError::storage("qdrant score exceeds finite f32 range"))
+}
+
+impl QdrantHttpBackend {
+    /// The `limit` nearest chunks that the Qdrant filter selects.
+    async fn nearest(
+        &self,
+        query: &SearchQuery,
+        filter: Option<&Value>,
+        limit: usize,
+    ) -> Result<Vec<SearchResult>, DripstoneError> {
+        let namespace = query.namespace.as_deref().unwrap_or(DEFAULT_NAMESPACE);
+        let collection = self.inner.collection_name(namespace);
+        let path = format!("/collections/{collection}/points/search");
+
+        // Always request vectors: `record_from_point` needs them to build `Chunk`. Callers can use
+        // `SearchQuery::include_vectors` only for other backends; stripping vectors here would
+        // require a placeholder of the correct dimension for every hit.
+        let mut search_request = json!({
+            "vector": query.vector,
+            "limit": limit,
+            "with_payload": true,
+            "with_vector": true,
+        });
+        if let Some(filter) = filter {
+            search_request["filter"] = filter.clone();
+        }
+
+        let response = self
+            .inner
+            .http
+            .post_json(path.as_str(), &search_request)
+            .await?;
+        let body = self.inner.expect_ok(response).await?;
+        let points = body
+            .get("result")
+            .and_then(Value::as_array)
+            .ok_or_else(|| DripstoneError::storage("search response missing result array"))?;
+
+        let mut results = Vec::with_capacity(points.len());
+        for point in points {
+            let score = query.metric.score(point_score(point)?);
+            let record = self.inner.record_from_point(namespace, point)?;
+            let chunk = chunk_envelope::decode_chunk(&record, Some(namespace))?;
+            results.push(SearchResult::new(chunk, score, results.len()));
+        }
+        Ok(results)
+    }
 }
 
 #[async_trait]
@@ -254,81 +302,22 @@ impl Backend for QdrantHttpBackend {
     }
 
     async fn search(&self, query: &SearchQuery) -> Result<Vec<SearchResult>, DripstoneError> {
-        const MAX_OVERSAMPLE: usize = 1024;
-        let namespace = query.namespace.as_deref().unwrap_or(DEFAULT_NAMESPACE);
         let metric = SimilarityMetric::from(query.metric);
         check_query_metric(metric, self.inner.distance)?;
+        let namespace = query.namespace.as_deref().unwrap_or(DEFAULT_NAMESPACE);
         self.inner.check_collection_once(namespace).await?;
 
-        let collection = self.inner.collection_name(namespace);
-        let path = format!("/collections/{collection}/points/search");
-
-        // Decide whether the filter can be pushed down to Qdrant. If not, we
-        // oversample and apply `Filter::matches` client-side to preserve
-        // correctness (mirrors the postgres backend behaviour so empty
-        // `In([])` doesn't silently return unrelated rows, and empty
-        // `NotIn([])` doesn't get turned into a hard-fail).
-        let (pushdown_filter, client_filter_fallback) =
-            query.filter.as_ref().map_or((None, false), |filter| {
-                filter_to_qdrant(filter).map_or((None, true), |value| (Some(value), false))
-            });
-
-        let fetch_limit = if client_filter_fallback {
-            query
-                .limit
-                .saturating_mul(2)
-                .min(MAX_OVERSAMPLE)
-                .max(query.limit)
-        } else {
+        // Qdrant narrows the search; `search_matching` checks each hit.
+        let narrowed = query.filter.as_ref().and_then(filter_to_qdrant);
+        let first = if narrowed.is_some() {
             query.limit
+        } else {
+            first_request(query)
         };
-
-        // Always request vectors: `record_from_point` needs them to build `Chunk`. Callers can use
-        // `SearchQuery::include_vectors` only for other backends; stripping vectors here would
-        // require a placeholder of the correct dimension for every hit.
-        let mut search_request = json!({
-            "vector": query.vector,
-            "limit": fetch_limit,
-            "with_payload": true,
-            "with_vector": true,
-        });
-
-        if let Some(qdrant_filter) = pushdown_filter {
-            search_request["filter"] = qdrant_filter;
-        }
-
-        let response = self
-            .inner
-            .http
-            .post_json(path.as_str(), &search_request)
-            .await?;
-        let body = self.inner.expect_ok(response).await?;
-        let result = body
-            .get("result")
-            .and_then(Value::as_array)
-            .ok_or_else(|| DripstoneError::storage("search response missing result array"))?;
-
-        let mut results = Vec::with_capacity(result.len());
-        for point in result {
-            let score = query.metric.score(point_score(point)?);
-
-            let record = self.inner.record_from_point(namespace, point)?;
-            let chunk = chunk_envelope::decode_chunk(&record, Some(namespace))?;
-
-            if client_filter_fallback
-                && let Some(ref f) = query.filter
-                && !f.matches(&chunk.metadata)
-            {
-                continue;
-            }
-
-            results.push(SearchResult::new(chunk, score, results.len()));
-            if results.len() >= query.limit {
-                break;
-            }
-        }
-
-        Ok(results)
+        search_matching(query, first, usize::MAX, |limit| {
+            self.nearest(query, narrowed.as_ref(), limit)
+        })
+        .await
     }
 
     async fn namespaces(&self) -> Result<Vec<String>, DripstoneError> {

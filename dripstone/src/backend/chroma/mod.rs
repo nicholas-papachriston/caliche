@@ -630,7 +630,7 @@ fn build_chroma_headers(api_key: &str) -> Result<HeaderMap, DripstoneError> {
 // =============================================================================
 
 use crate::backend::chunk_envelope::{self, decode_chunk_from_envelope};
-use crate::backend::filtered_search::search_matching;
+use crate::backend::filtered_search::{first_request, search_matching};
 use crate::core::{Capabilities, Chunk, Metric, SearchQuery, SearchResult};
 use crate::traits::Backend;
 use std::fmt;
@@ -844,7 +844,7 @@ impl Backend for ChromaBackend {
         }
         // The metadata of a chunk is one JSON text in Chroma, so a `where`
         // clause cannot reach into it.
-        search_matching(query, MAX_QUERY_RESULTS, |limit| {
+        search_matching(query, first_request(query), MAX_QUERY_RESULTS, |limit| {
             self.nearest(namespace, &collection, &query.vector, limit)
         })
         .await

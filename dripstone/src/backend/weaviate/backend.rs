@@ -114,7 +114,8 @@ impl Backend for WeaviateBackend {
     ) -> Result<usize, DripstoneError> {
         // Query for all chunks with this doc_id, then delete them
         let namespace = namespace.unwrap_or(DEFAULT_NAMESPACE);
-        // Best-effort: metadata is stored as JSON text; match doc_id substring in the blob.
+        // Metadata is stored as JSON text, and `Like` can match other documents
+        // too, so each object is checked before it is deleted.
         let escaped = doc_id.replace('\\', "\\\\").replace('"', "\\\"");
         let where_filter = Some(format!(
             r#"path: ["metadata"], operator: Like, valueText: "*\"doc_id\":\"{escaped}\""#
@@ -146,7 +147,13 @@ impl Backend for WeaviateBackend {
         // Delete each object individually (Weaviate doesn't have batch delete by filter)
         let mut deleted = 0;
         for obj in objects {
-            if let Ok(Some(record)) = extract_record(namespace, obj) {
+            if let Ok(Some(record)) = extract_record(namespace, obj)
+                && record
+                    .metadata
+                    .as_ref()
+                    .and_then(chunk_envelope::doc_id_from_envelope)
+                    == Some(doc_id)
+            {
                 self.inner.delete_object(namespace, &record.id).await?;
                 deleted += 1;
             }
@@ -411,6 +418,30 @@ mod score_tests {
                 ("away#0".to_string(), -0.5),
             ])
         );
+        Ok(())
+    }
+
+    /// `Like` takes `*` in the document ID as any text.
+    #[tokio::test]
+    async fn delete_document_leaves_other_documents() -> Result<(), DripstoneError> {
+        let stored = |id: &str, doc_id: &str| {
+            let mut object = object(id, json!({}));
+            object["metadata"] = json!(json!({ "doc_id": doc_id }).to_string());
+            object
+        };
+        let objects = json!([stored("a*#0", "a*"), stored("ab#0", "ab")]);
+        let base_url = fake_http::start(Arc::new(move |_method: &str, path: &str, body: &str| {
+            if path == "/v1/graphql" {
+                let mut get = serde_json::Map::new();
+                get.insert(queried_class(body), objects.clone());
+                json!({ "data": { "Get": get } })
+            } else {
+                json!({})
+            }
+        }))?;
+        let backend =
+            WeaviateBackend::with_options(WeaviateBackendOptions::new(base_url, 2)).await?;
+        assert_eq!(backend.delete_document("a*", None).await?, 1);
         Ok(())
     }
 

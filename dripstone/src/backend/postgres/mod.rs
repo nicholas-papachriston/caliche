@@ -6,7 +6,6 @@ use sqlx::{Pool, Postgres, Row};
 use crate::errors::DripstoneError;
 
 const DEFAULT_MAX_CONNECTIONS: u32 = 5;
-const MAX_OVERSAMPLE: usize = 1024;
 
 fn usize_to_i32(value: usize, field: &str) -> Result<i32, DripstoneError> {
     i32::try_from(value)
@@ -93,6 +92,7 @@ impl Default for PostgresBackendOptions {
 // Backend trait implementation
 // =============================================================================
 
+use crate::backend::filtered_search::{first_request, search_matching};
 use crate::core::{Capabilities, Chunk, SearchQuery, SearchResult};
 use crate::search::filter_to_sql::{FilterSql, filter_to_sql};
 use crate::traits::Backend;
@@ -295,6 +295,62 @@ impl PostgresBackend {
     }
 }
 
+impl PostgresBackend {
+    /// The `limit` nearest chunks that `filter` selects.
+    async fn nearest(
+        &self,
+        query: &SearchQuery,
+        filter: Option<&FilterSql>,
+        limit: usize,
+    ) -> Result<Vec<SearchResult>, DripstoneError> {
+        let ns = query.namespace.as_deref().unwrap_or("default");
+        let vector = Vector::from(query.vector.to_vec());
+        let sql = format!(
+            "SELECT *, vector <=> $2 as distance
+             FROM {table}
+             WHERE namespace = $1{filter_clause}
+             ORDER BY distance ASC
+             LIMIT $3",
+            table = self.table_sql,
+            filter_clause = filter.map_or("", |filter| filter.clause.as_str())
+        );
+
+        let mut q = sqlx::query(&sql)
+            .bind(ns)
+            .bind(&vector)
+            .bind(i64::try_from(limit).map_err(|_| {
+                DripstoneError::storage("PostgreSQL search limit exceeds BIGINT range")
+            })?);
+        for param in filter.iter().flat_map(|filter| &filter.params) {
+            q = q.bind(param);
+        }
+
+        let rows = q
+            .fetch_all(&self.pool)
+            .await
+            .map_err(DripstoneError::from)?;
+
+        let mut results = Vec::with_capacity(rows.len());
+        for row in rows {
+            let chunk = Self::row_to_chunk(&row)?;
+            let score = query
+                .metric
+                .score(query.metric.compute(&query.vector, &chunk.vector)?);
+            results.push(SearchResult::new(chunk, score, results.len()));
+        }
+
+        results.sort_by(|a, b| {
+            b.score
+                .partial_cmp(&a.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        for (i, result) in results.iter_mut().enumerate() {
+            result.rank = i;
+        }
+        Ok(results)
+    }
+}
+
 #[async_trait]
 impl Backend for PostgresBackend {
     fn capabilities(&self) -> Capabilities {
@@ -444,86 +500,16 @@ impl Backend for PostgresBackend {
     }
 
     async fn search(&self, query: &SearchQuery) -> Result<Vec<SearchResult>, DripstoneError> {
-        let ns = query.namespace.as_deref().unwrap_or("default");
-        let vector = Vector::from(query.vector.to_vec());
-
-        let (filter_clause, filter_params, use_oversample) = query.filter.as_ref().map_or_else(
-            || (String::new(), vec![], true),
-            |filter| match filter_to_sql(filter, 4) {
-                Some(FilterSql { clause, params }) => (clause, params, false),
-                None => (String::new(), vec![], true),
-            },
-        );
-
-        let fetch_limit = if use_oversample {
-            query
-                .limit
-                .saturating_mul(2)
-                .min(MAX_OVERSAMPLE)
-                .max(query.limit)
-        } else {
-            query.limit
-        };
-
-        let sql = format!(
-            "SELECT *, vector <=> $2 as distance
-             FROM {table}
-             WHERE namespace = $1{filter_clause}
-             ORDER BY distance ASC
-             LIMIT $3",
-            table = self.table_sql,
-            filter_clause = filter_clause
-        );
-
-        let mut q =
-            sqlx::query(&sql)
-                .bind(ns)
-                .bind(&vector)
-                .bind(i64::try_from(fetch_limit).map_err(|_| {
-                    DripstoneError::storage("PostgreSQL search limit exceeds BIGINT range")
-                })?);
-
-        for p in &filter_params {
-            q = q.bind(p);
-        }
-
-        let rows = q
-            .fetch_all(&self.pool)
-            .await
-            .map_err(DripstoneError::from)?;
-
-        let mut results = Vec::with_capacity(rows.len());
-        for row in rows {
-            let chunk = Self::row_to_chunk(&row)?;
-
-            if use_oversample
-                && let Some(ref filter) = query.filter
-                && !filter.matches(&chunk.metadata)
-            {
-                continue;
-            }
-
-            let score = query
-                .metric
-                .score(query.metric.compute(&query.vector, &chunk.vector)?);
-            results.push(SearchResult::new(chunk, score, results.len()));
-
-            if results.len() >= query.limit {
-                break;
+        match query.filter.as_ref().map(|filter| filter_to_sql(filter, 4)) {
+            None => self.nearest(query, None, query.limit).await,
+            Some(Some(sql)) => self.nearest(query, Some(&sql), query.limit).await,
+            Some(None) => {
+                search_matching(query, first_request(query), usize::MAX, |limit| {
+                    self.nearest(query, None, limit)
+                })
+                .await
             }
         }
-
-        results.sort_by(|a, b| {
-            b.score
-                .partial_cmp(&a.score)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-
-        for (i, result) in results.iter_mut().enumerate() {
-            result.rank = i;
-        }
-
-        Ok(results)
     }
 
     async fn namespaces(&self) -> Result<Vec<String>, DripstoneError> {

@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, PoisonError};
 
 use crate::backend::chunk_envelope::{self, doc_id_from_envelope};
-use crate::backend::filtered_search::search_matching;
+use crate::backend::filtered_search::{first_request, search_matching};
 use crate::embedding::{DEFAULT_NAMESPACE, EmbeddingRecord, SimilarityMetric, SimilarityResult};
 use crate::errors::DripstoneError;
 
@@ -887,7 +887,10 @@ impl Backend for QdrantBackend {
     async fn search(&self, query: &SearchQuery) -> Result<Vec<SearchResult>, DripstoneError> {
         // The metadata of a chunk is one JSON text in its payload, so a Qdrant
         // filter cannot reach into it.
-        search_matching(query, usize::MAX, |limit| self.nearest(query, limit)).await
+        search_matching(query, first_request(query), usize::MAX, |limit| {
+            self.nearest(query, limit)
+        })
+        .await
     }
 
     async fn namespaces(&self) -> Result<Vec<String>, DripstoneError> {

@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use crate::core::{Chunk, Metric, SearchQuery, SearchResult};
 use crate::errors::DripstoneError;
+use crate::search::SearchPostFilter;
 use crate::search::tokenizer::{SimpleTokenizer, Tokenizer};
 use crate::simd::DenseMetric;
 
@@ -212,6 +213,15 @@ pub fn rerank_with_maxsim(
     Ok(dense_results)
 }
 
+/// Whether the query's namespace and filter select `chunk`.
+pub(crate) fn is_selected(query: &SearchQuery, chunk: &Chunk) -> bool {
+    SearchPostFilter {
+        query_namespace: query.namespace.as_deref(),
+        filter: query.filter.as_ref(),
+    }
+    .passes(chunk.namespace.as_deref(), &chunk.metadata)
+}
+
 /// Exact late-interaction search over in-memory chunks (correctness / microbench path).
 ///
 /// # Errors
@@ -229,9 +239,7 @@ pub fn exact_maxsim_search(
     let opts = query.maxsim.unwrap_or_default();
     let mut results = Vec::new();
     for chunk in chunks {
-        if let Some(ref ns) = query.namespace
-            && chunk.namespace.as_deref() != Some(ns.as_str())
-        {
+        if !is_selected(query, chunk) {
             continue;
         }
         let Some(doc_tokens) = chunk.multi_vectors.as_ref() else {
@@ -286,5 +294,26 @@ mod tests {
         assert!(tokens.is_empty());
         let tokens = tokens_for_late_interaction("!!!", 8);
         assert_eq!(tokens, vec!["!!!"]);
+    }
+
+    #[test]
+    fn exact_search_returns_only_what_the_filter_selects() {
+        let tokens = || multi_vectors_from_owned(vec![vec![1.0, 0.0]]);
+        let chunk = |id: &str, group: &str| {
+            let metadata = serde_json::json!({ "group": group });
+            Chunk::new(id, 0, "text", vec![1.0, 0.0], 0, 4, 1, metadata, None)
+                .with_multi_vectors(tokens())
+        };
+        let query = SearchQuery::new(vec![1.0, 0.0])
+            .with_multi_vectors(tokens())
+            .filter(crate::search::Filter::Equal {
+                field: "group".to_string(),
+                value: serde_json::json!("b"),
+            });
+
+        let found =
+            exact_maxsim_search(&[chunk("one", "a"), chunk("two", "b")], &query).expect("search");
+        let ids: Vec<&str> = found.iter().map(|hit| hit.chunk.doc_id.as_str()).collect();
+        assert_eq!(ids, ["two"]);
     }
 }

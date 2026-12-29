@@ -2,10 +2,7 @@ use crate::agent::tools::common::{params, path};
 use crate::agent::tools::{Tool, ToolMeta, ToolResult};
 use crate::data::storage::vector::Filter;
 use crate::llm::ProviderType;
-use crate::rag::{
-    RagFusionMode, RagHashlineOptions, RagSearchMode, RagSearchOptions, RagService,
-    filter_dto::filter_from_value,
-};
+use crate::rag::{RagFusionMode, RagHashlineOptions, RagSearchMode, RagSearchOptions, RagService};
 use async_trait::async_trait;
 use serde_json::json;
 use std::path::PathBuf;
@@ -712,7 +709,7 @@ impl RagTool {
                 opts.sparse_weight,
                 opts.rerank,
                 opts.metadata_filter,
-                opts.metadata_filter.and_then(|v| filter_from_value(v).ok()),
+                None,
                 opts.max_context_tokens,
                 None,
                 None,
@@ -798,7 +795,6 @@ impl RagTool {
         let metadata_filter = arguments.get("metadata_filter");
         let use_diversity = arguments["use_diversity"].as_bool().unwrap_or(false);
         let max_context_tokens = arguments["max_context_tokens"].as_u64().map(|v| v as usize);
-        let filter: Option<Filter> = metadata_filter.and_then(|v| filter_from_value(v).ok());
         let defaults = self.default_search_options.as_ref();
         let use_mmr = arguments["use_mmr"]
             .as_bool()
@@ -824,7 +820,7 @@ impl RagTool {
                 sparse_weight,
                 rerank,
                 metadata_filter,
-                filter,
+                None,
                 max_context_tokens,
                 None,
                 None,
