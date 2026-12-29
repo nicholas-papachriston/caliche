@@ -407,6 +407,44 @@ async fn test_qdrant_grpc_removes_the_copies_of_earlier_versions()
     backend.delete_namespace(NAMESPACE).await
 }
 
+#[tokio::test]
+async fn test_qdrant_grpc_stores_every_batch() -> Result<(), dripstone::DripstoneError> {
+    const NAMESPACE: &str = "test_grpc_batches";
+    let mut options = QdrantGrpcBackendOptions::new(grpc_url(), 3);
+    options.api_key = common::qdrant_api_key();
+    options.batch_size = Some(2);
+    let backend = QdrantBackend::with_options(options).await?;
+    let client = Qdrant::from_url(&grpc_url())
+        .api_key(common::qdrant_api_key())
+        .build()
+        .expect("failed to create the other client");
+    let _ = backend.delete_namespace(NAMESPACE).await;
+    let last = |text: &str| notes(NAMESPACE, text, [1.0, 0.0, 0.0]);
+    backend.upsert(&[last("The limit is 10.")]).await?;
+    add_older_copies(&client, "embeddings_test_grpc_batches")
+        .await
+        .expect("add the older copies");
+
+    let mut chunks: Vec<Chunk> = (1..5).map(|n| last(&format!("File {n}."))).collect();
+    for (n, chunk) in chunks.iter_mut().enumerate() {
+        chunk.id = format!("file-{n}#0");
+    }
+    chunks.push(last("The limit is 11."));
+    backend.upsert(&chunks).await?;
+
+    assert_eq!(
+        texts(&backend, NAMESPACE).await?,
+        [
+            "File 1.",
+            "File 2.",
+            "File 3.",
+            "File 4.",
+            "The limit is 11."
+        ]
+    );
+    backend.delete_namespace(NAMESPACE).await
+}
+
 /// A proxy to Qdrant that breaks every connection once the server has sent
 /// 4 KiB: small answers arrive, a page of 200 point IDs does not.
 async fn breaking_proxy() -> std::io::Result<String> {
