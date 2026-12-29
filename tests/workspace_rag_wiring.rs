@@ -419,6 +419,51 @@ async fn temporal_decay_path_dates_rank_newer_doc_first() {
 }
 
 #[tokio::test]
+async fn a_metadata_filter_that_cannot_be_read_stops_the_search() {
+    let embedding: Arc<dyn EmbeddingProvider> = Arc::new(StubEmbeddingProvider);
+    let tool = RagTool::new(embedding, None::<String>);
+    let permit = caliche::agent::tools::ToolPermit::for_tests();
+    let indexed = tool
+        .execute(
+            serde_json::json!({
+                "operation": "index", "doc_id": "notes", "document": "unique_identifier_xyz"
+            }),
+            &permit,
+        )
+        .await;
+    assert!(indexed.success, "{}", indexed.content);
+
+    for operation in ["query", "advanced_query"] {
+        let search = |filter: serde_json::Value| {
+            tool.execute(
+                serde_json::json!({
+                    "operation": operation,
+                    "query": "unique_identifier_xyz",
+                    "min_similarity": 0.0,
+                    "metadata_filter": filter
+                }),
+                &permit,
+            )
+        };
+        let all = search(serde_json::json!(null)).await;
+        assert!(all.success && all.content.contains("unique_identifier_xyz"));
+
+        for filter in [
+            serde_json::json!("category = tech"),
+            serde_json::json!({ "type": "eqaul", "field": "category", "value": "tech" }),
+        ] {
+            let refused = search(filter.clone()).await;
+            assert!(!refused.success, "{operation} {filter}");
+            assert!(
+                !refused.content.contains("unique_identifier_xyz"),
+                "{operation} {filter}: {}",
+                refused.content
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn path_metadata_filter_keeps_only_matching_file() {
     let embedding: Arc<dyn EmbeddingProvider> = Arc::new(StubEmbeddingProvider);
     let rag = RagService::new(embedding);

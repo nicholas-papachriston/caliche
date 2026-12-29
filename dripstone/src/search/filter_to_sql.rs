@@ -35,7 +35,8 @@ pub struct FilterSql {
 
 /// Convert a dripstone Filter to a `PostgreSQL` WHERE clause and params.
 /// Returns `Some(FilterSql)` when the filter can be pushed down, or `None` to
-/// fall back to client-side filtering.
+/// fall back to client-side filtering. The clause selects the same rows as
+/// [`Filter::matches`].
 #[must_use]
 pub fn filter_to_sql(filter: &Filter, param_start: usize) -> Option<FilterSql> {
     let mut params = Vec::new();
@@ -102,7 +103,7 @@ fn containment(
     params: &mut Vec<Value>,
     negate: bool,
 ) -> Option<String> {
-    if !is_safe_field(field) {
+    if !is_safe_field(field) || !is_scalar(value) {
         return None;
     }
     let clause = containment_param(field, value, idx, params, negate);
@@ -117,7 +118,7 @@ fn containment_any_or_none(
     params: &mut Vec<Value>,
     negate: bool,
 ) -> Option<String> {
-    if !is_safe_field(field) || values.is_empty() {
+    if !is_safe_field(field) || values.is_empty() || !values.iter().all(is_scalar) {
         return None;
     }
     let clauses: Vec<String> = values
@@ -126,6 +127,12 @@ fn containment_any_or_none(
         .collect();
     let joiner = if negate { " AND " } else { " OR " };
     Some(format!(" AND ({})", clauses.join(joiner)))
+}
+
+/// Whether `metadata @> {field: value}` means that the field is equal to
+/// `value`. A list or object also contains a shorter one.
+const fn is_scalar(value: &Value) -> bool {
+    !matches!(value, Value::Array(_) | Value::Object(_))
 }
 
 /// Push `{field: value}` as the next parameter and return its containment test.
@@ -177,17 +184,13 @@ fn numeric_comparison(
     let f = value.as_number()?.as_f64()?;
     let ph = next_param(idx);
     params.push(serde_json::json!(f));
-    let path = metadata_path_expr(field);
-    Some(format!(" AND ({path}) {op} {ph}::numeric"))
-}
-
-fn metadata_path_expr(field: &str) -> String {
-    if field.contains('.') {
-        let path = field.split('.').collect::<Vec<_>>().join(",");
-        format!("(metadata #> '{{{path}}}')::text::numeric")
-    } else {
-        format!("(metadata ->> '{field}')::numeric")
-    }
+    // A field that is missing or not a number does not match, and `NOT` must
+    // see that as false: a NULL would drop the row.
+    let path = field.replace('.', ",");
+    Some(format!(
+        " AND (CASE WHEN jsonb_typeof(metadata #> '{{{path}}}') = 'number' \
+         THEN (metadata #>> '{{{path}}}')::numeric {op} {ph}::numeric ELSE FALSE END)"
+    ))
 }
 
 #[cfg(test)]
@@ -379,5 +382,42 @@ mod tests {
         let result = filter_to_sql(&filter, 4).unwrap();
         assert!(result.clause.contains("NOT"));
         assert_eq!(result.params.len(), 1);
+    }
+
+    /// `@>` also accepts a longer list and an object with more fields.
+    #[test]
+    fn lists_and_objects_are_not_translated() {
+        let field = || "tags".to_string();
+        for filter in [
+            Filter::Equal {
+                field: field(),
+                value: json!(["a"]),
+            },
+            Filter::NotEqual {
+                field: field(),
+                value: json!({ "a": 1 }),
+            },
+            Filter::In {
+                field: field(),
+                values: vec![json!("a"), json!(["a"])],
+            },
+        ] {
+            assert!(filter_to_sql(&filter, 1).is_none(), "{filter:?}");
+        }
+    }
+
+    #[test]
+    fn a_range_is_false_for_a_field_that_is_not_a_number() {
+        let below = Filter::LessThan {
+            field: "user.age".to_string(),
+            value: json!(5),
+        };
+        let sql = filter_to_sql(&below, 4).expect("range");
+        assert_eq!(
+            sql.clause,
+            " AND (CASE WHEN jsonb_typeof(metadata #> '{user,age}') = 'number' \
+             THEN (metadata #>> '{user,age}')::numeric < $4::numeric ELSE FALSE END)"
+        );
+        assert_eq!(sql.params, [json!(5.0)]);
     }
 }

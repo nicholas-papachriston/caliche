@@ -55,8 +55,22 @@ async fn s3_objects() -> Result<(), DripstoneError> {
     check_filters(&backend, "filters").await
 }
 
+#[tokio::test]
+async fn late_interaction() -> Result<(), DripstoneError> {
+    let backend =
+        dripstone::LateInteractionIndexedBackend::with_default_index(MemoryBackend::new());
+    assert!(backend.capabilities().native_maxsim);
+    check_filters(&backend, "filters").await
+}
+
 /// A namespace that no earlier run has used.
-#[cfg(any(feature = "chroma-backend", feature = "qdrant-grpc-backend"))]
+#[cfg(any(
+    feature = "chroma-backend",
+    feature = "milvus-backend",
+    feature = "postgres-backend",
+    feature = "qdrant-backend",
+    feature = "qdrant-grpc-backend"
+))]
 fn new_namespace() -> String {
     format!(
         "filters-{}",
@@ -64,7 +78,13 @@ fn new_namespace() -> String {
     )
 }
 
-#[cfg(any(feature = "chroma-backend", feature = "qdrant-grpc-backend"))]
+#[cfg(any(
+    feature = "chroma-backend",
+    feature = "milvus-backend",
+    feature = "postgres-backend",
+    feature = "qdrant-backend",
+    feature = "qdrant-grpc-backend"
+))]
 fn required_env(name: &str) -> Result<String, DripstoneError> {
     std::env::var(name).map_err(|_| DripstoneError::storage(format!("{name} is required")))
 }
@@ -92,6 +112,51 @@ async fn qdrant_grpc() -> Result<(), DripstoneError> {
     let mut options = QdrantGrpcBackendOptions::new(required_env("QDRANT_GRPC_URL")?, 2);
     options.api_key = std::env::var("EMBEDDING_QDRANT_API_KEY").ok();
     let backend = QdrantBackend::with_options(options).await?;
+    let namespace = new_namespace();
+    check_filters(&backend, &namespace).await?;
+    backend.delete_namespace(&namespace).await
+}
+
+#[cfg(feature = "qdrant-backend")]
+#[ignore = "requires a Qdrant server at EMBEDDING_QDRANT_URL; run with --ignored"]
+#[tokio::test]
+async fn qdrant_http() -> Result<(), DripstoneError> {
+    use dripstone::backend::qdrant::{QdrantBackendOptions, QdrantHttpBackend};
+
+    let mut options = QdrantBackendOptions::new(required_env("EMBEDDING_QDRANT_URL")?, 2);
+    options.api_key = std::env::var("EMBEDDING_QDRANT_API_KEY").ok();
+    let backend = QdrantHttpBackend::with_options(options).await?;
+    let namespace = new_namespace();
+    check_filters(&backend, &namespace).await?;
+    backend.delete_namespace(&namespace).await
+}
+
+#[cfg(feature = "postgres-backend")]
+#[ignore = "requires PostgreSQL with pgvector at EMBEDDING_POSTGRES_URL; run with --ignored"]
+#[tokio::test]
+async fn postgres() -> Result<(), DripstoneError> {
+    use dripstone::backend::postgres::{PostgresBackend, PostgresBackendOptions};
+
+    let options = PostgresBackendOptions {
+        table_name: "filter_check".to_string(),
+        vector_dimension: Some(2),
+        ..PostgresBackendOptions::default()
+    };
+    let backend =
+        PostgresBackend::with_options(&required_env("EMBEDDING_POSTGRES_URL")?, options).await?;
+    let namespace = new_namespace();
+    check_filters(&backend, &namespace).await?;
+    backend.delete_namespace(&namespace).await
+}
+
+#[cfg(feature = "milvus-backend")]
+#[ignore = "requires a Milvus server at EMBEDDING_MILVUS_URL; run with --ignored"]
+#[tokio::test]
+async fn milvus() -> Result<(), DripstoneError> {
+    use dripstone::backend::milvus::{MilvusBackend, MilvusBackendOptions};
+
+    let options = MilvusBackendOptions::new(required_env("EMBEDDING_MILVUS_URL")?, 2);
+    let backend = MilvusBackend::with_options(options).await?;
     let namespace = new_namespace();
     check_filters(&backend, &namespace).await?;
     backend.delete_namespace(&namespace).await

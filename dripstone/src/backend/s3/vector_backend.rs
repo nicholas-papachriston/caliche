@@ -957,8 +957,13 @@ mod filter_tests {
                 field => {
                     let stored = &metadata[field];
                     let (stored_number, number) = (stored.as_f64(), value["$lt"].as_f64());
+                    // A list has every one of its elements as a value.
+                    let is = |value: &Value| {
+                        stored == value || elements(stored, "").iter().any(|one| one == value)
+                    };
                     value.as_str().is_some_and(|value| stored == value)
-                        || value.get("$eq").is_some_and(|value| stored == value)
+                        || value.get("$eq").is_some_and(is)
+                        || elements(value, "/$in").iter().any(is)
                         || stored_number.zip(number).is_some_and(|(a, b)| a < b)
                 }
             })

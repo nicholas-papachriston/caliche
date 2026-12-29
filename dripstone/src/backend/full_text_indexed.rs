@@ -6,6 +6,7 @@ use async_trait::async_trait;
 use crate::core::{Capabilities, Chunk, FullTextQuery, SearchQuery, SearchResult};
 use crate::errors::DripstoneError;
 use crate::fts::{FullTextIndex, InMemoryFullTextIndex};
+use crate::search::SearchPostFilter;
 use crate::search::fusion::{FusionConfig, fuse_search_results};
 use crate::traits::Backend;
 
@@ -250,17 +251,23 @@ impl<B: Backend> Backend for FullTextIndexedBackend<B> {
             self.rebuild_index().await?;
         }
         let hits = self.index.search_maxscore(query).await?;
+        // The stored chunk can be newer than the index.
+        let post_filter = SearchPostFilter {
+            query_namespace: query.namespace.as_deref(),
+            filter: query.filter.as_ref(),
+        };
         let mut results = Vec::with_capacity(hits.len());
-        for (rank, hit) in hits.into_iter().enumerate() {
+        for hit in hits {
             if let Some(chunk) = self
                 .inner
                 .get(&hit.chunk_id, hit.namespace.as_deref())
                 .await?
+                && post_filter.passes(chunk.namespace.as_deref(), &chunk.metadata)
             {
                 results.push(SearchResult::new(
                     Self::materialize_chunk(chunk, query.include_content, query.include_vectors),
                     hit.score,
-                    rank,
+                    results.len(),
                 ));
             }
         }
@@ -784,6 +791,32 @@ mod tests {
             indexed(&backend, "before").await.expect("index"),
             Vec::<String>::new()
         );
+    }
+
+    /// The index does not have the new metadata of the chunk yet.
+    #[tokio::test]
+    async fn the_filter_is_checked_on_the_stored_chunk() {
+        let backend = FullTextIndexedBackend::new(
+            StubBackend::default(),
+            Arc::new(InMemoryFullTextIndex::new()),
+            FullTextIndexedBackendConfig::default(),
+        );
+        let chunk = |kind: &str| {
+            let metadata = serde_json::json!({ "kind": kind });
+            StubBackend::chunk("doc", 0, "rust", vec![1.0, 0.0], Some("docs"), metadata)
+        };
+        let guides = FullTextQuery::new("rust").filter(crate::search::Filter::Equal {
+            field: "kind".to_string(),
+            value: serde_json::json!("guide"),
+        });
+        backend.upsert(&[chunk("guide")]).await.expect("guide");
+        backend.flush().await.expect("flush");
+        let found = backend.search_full_text(&guides).await.expect("search");
+        assert_eq!(found.len(), 1);
+
+        backend.upsert(&[chunk("draft")]).await.expect("draft");
+        let found = backend.search_full_text(&guides).await.expect("search");
+        assert_eq!(found.len(), 0);
     }
 
     #[tokio::test]

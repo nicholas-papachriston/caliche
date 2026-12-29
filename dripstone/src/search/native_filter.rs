@@ -28,6 +28,16 @@ impl NativeFilterPlan {
     pub const fn is_supported(&self) -> bool {
         !matches!(self, Self::Unsupported)
     }
+
+    /// The namespace that every record of the plan is in.
+    pub(crate) fn namespace(&self) -> Option<&str> {
+        match self {
+            Self::EqualityConjunction(plan) => plan.namespace.as_deref(),
+            // `compile_native_filter_plan` gives each part the same namespace.
+            Self::Disjunction(plans) => plans.first()?.namespace.as_deref(),
+            Self::MatchAll | Self::Unsupported => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

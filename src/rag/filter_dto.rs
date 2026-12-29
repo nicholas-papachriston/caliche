@@ -82,6 +82,49 @@ fn filter_dto_to_filter(dto: FilterDto) -> Result<crate::data::storage::vector::
     }
 }
 
+/// Read the metadata filter of a request, in either of its two forms:
+/// key-value pairs that must all be equal, or the filter DSL.
+///
+/// An object is the DSL when it has a `type` and one of the DSL's other keys.
+/// `null` and an empty object are no filter.
+///
+/// # Errors
+///
+/// Returns an error for a value that is not an object and for a DSL filter
+/// that cannot be read, so that a search never runs without a filter that was
+/// asked for.
+pub fn metadata_filter_from_value(
+    value: &Value,
+) -> Result<Option<crate::data::storage::vector::Filter>> {
+    use crate::data::storage::vector::Filter;
+
+    if value.is_null() {
+        return Ok(None);
+    }
+    let object = value.as_object().with_context(|| {
+        format!(
+            r#"a metadata filter must be a JSON object such as {{"category": "tech"}}, not {value}"#
+        )
+    })?;
+    let is_dsl = object.contains_key("type")
+        && ["field", "left", "right", "filter"]
+            .iter()
+            .any(|key| object.contains_key(*key));
+    if is_dsl {
+        return filter_from_value(value).map(Some);
+    }
+    Ok(object
+        .iter()
+        .map(|(field, value)| Filter::Equal {
+            field: field.clone(),
+            value: value.clone(),
+        })
+        .reduce(|left, right| Filter::And {
+            left: Box::new(left),
+            right: Box::new(right),
+        }))
+}
+
 /// Try to convert a JSON Value to a Filter
 pub fn filter_from_value(value: &Value) -> Result<crate::data::storage::vector::Filter> {
     // First try to deserialize as FilterDto
@@ -131,5 +174,55 @@ mod tests {
             filter,
             crate::data::storage::vector::Filter::And { .. }
         ));
+    }
+
+    #[test]
+    fn a_metadata_filter_has_two_forms() {
+        use crate::data::storage::vector::Filter;
+        let read = |value| {
+            metadata_filter_from_value(&value)
+                .expect("filter")
+                .map(|filter| format!("{filter:?}"))
+        };
+        let equal = |field: &str, value| Filter::Equal {
+            field: field.to_string(),
+            value,
+        };
+
+        assert_eq!(
+            read(json!({ "category": "tech", "year": 2024 })),
+            Some(format!(
+                "{:?}",
+                Filter::And {
+                    left: Box::new(equal("category", json!("tech"))),
+                    right: Box::new(equal("year", json!(2024))),
+                }
+            ))
+        );
+        // `type` is also a common metadata field.
+        assert_eq!(
+            read(json!({ "type": "article" })),
+            Some(format!("{:?}", equal("type", json!("article"))))
+        );
+        assert_eq!(
+            read(json!({ "type": "equal", "field": "category", "value": "tech" })),
+            Some(format!("{:?}", equal("category", json!("tech"))))
+        );
+        assert_eq!(read(json!(null)), None);
+        assert_eq!(read(json!({})), None);
+    }
+
+    #[test]
+    fn a_metadata_filter_that_cannot_be_read_is_an_error() {
+        for value in [
+            json!("category = tech"),
+            json!([{ "category": "tech" }]),
+            json!(7),
+            json!(false),
+            json!({ "type": "eqaul", "field": "category", "value": "tech" }),
+            json!({ "type": "and", "left": { "category": "tech" } }),
+        ] {
+            assert!(metadata_filter_from_value(&value).is_err(), "{value}");
+        }
     }
 }

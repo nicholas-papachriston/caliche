@@ -210,7 +210,7 @@ These routes need `CALICHE_FILE_BROWSING=true`.
 | `POST` | `/api/reasoning/react`, `/api/reasoning/plan-execute`, and others | Runs a reasoning pattern. Needs `reasoning-patterns`. |
 | `POST` | `/api/chains/llm`, `/api/chains/sequential`, `/api/chains/map-reduce`, and others | Runs a chain. Needs `chains`. |
 | `POST` | `/api/documents/index` | Indexes documents. Needs `tools-rag`. |
-| `POST` | `/api/documents/search` | Searches indexed documents. Needs `tools-rag`. |
+| `POST` | `/api/documents/search` | Searches indexed documents. A `filter` is an object of fields that must be equal, or the filter DSL; any other value returns 400. Needs `tools-rag`. |
 | `POST` | `/api/orchestration/workflow` | Runs a workflow. |
 | `GET` | `/api/templates` | Lists the agent templates. |
 | `GET` | `/health` | Reports that the server is running. |

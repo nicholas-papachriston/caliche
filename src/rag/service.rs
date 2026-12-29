@@ -216,26 +216,6 @@ impl RagService {
         }
     }
 
-    fn metadata_filter_to_filter(value: &serde_json::Value) -> Option<Filter> {
-        let obj = value.as_object()?;
-        let filters: Vec<Filter> = obj
-            .iter()
-            .map(|(key, value)| Filter::Equal {
-                field: key.clone(),
-                value: value.clone(),
-            })
-            .collect();
-
-        match filters.len() {
-            0 => None,
-            1 => filters.into_iter().next(),
-            _ => filters.into_iter().reduce(|acc, filter| Filter::And {
-                left: Box::new(acc),
-                right: Box::new(filter),
-            }),
-        }
-    }
-
     fn effective_search_mode(
         &self,
         requested_mode: RagSearchMode,
@@ -943,6 +923,11 @@ impl RagService {
         Vec<String>,          // warnings
         Option<ContextStats>, // context stats
     )> {
+        let explicit_filter = match (filter, metadata_filter) {
+            (Some(filter), _) => Some(filter),
+            (None, Some(value)) => super::filter_dto::metadata_filter_from_value(value)?,
+            (None, None) => None,
+        };
         let mut warnings = Vec::new();
 
         let late_interaction_tokens = if self.late_interaction {
@@ -957,8 +942,6 @@ impl RagService {
             None
         };
 
-        let explicit_filter =
-            filter.or_else(|| metadata_filter.and_then(Self::metadata_filter_to_filter));
         let mut search_builder = self.configure_search_builder(SearchBuilderParams {
             query,
             top_k,
