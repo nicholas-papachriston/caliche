@@ -45,7 +45,7 @@ async fn found(
 /// Store 60 documents, `c0` nearest to the query and `c59` furthest from it,
 /// and search them with filters. `c0` to `c49` are in group `a`, `c50` to
 /// `c56` in group `b`, and the last three have no group. The first documents
-/// also have lists, and a size that is not always a number.
+/// also have lists, a size that is not always a number, and a count.
 ///
 /// A backend that searches by token vectors itself does the same with one token
 /// for each document.
@@ -79,7 +79,10 @@ async fn check(
                 0 => json!({ "group": "a", "ordinal": i, "tags": ["x", "y"], "size": 3 }),
                 1 => json!({ "group": "a", "ordinal": i, "tags": ["x"], "size": "3" }),
                 2 => json!({ "group": "a", "ordinal": i, "tags": "x" }),
-                3..50 => json!({ "group": "a", "ordinal": i }),
+                3 => json!({ "group": "a", "ordinal": i, "count": 1, "null": 7 }),
+                4 => json!({ "group": "a", "ordinal": i, "count": 1.0 }),
+                5 => json!({ "group": "a", "ordinal": i, "count": [7] }),
+                6..50 => json!({ "group": "a", "ordinal": i }),
                 50..57 => json!({ "group": "b", "ordinal": i }),
                 _ => json!({ "ordinal": i }),
             };
@@ -184,5 +187,45 @@ async fn check(
         .await?,
         ["c1", "c2"]
     );
+    check_numbers(backend, namespace, by_tokens).await
+}
+
+/// `1` and `1.0` are different values that are as large as each other, and a
+/// path does not go into a list.
+async fn check_numbers(
+    backend: &dyn Backend,
+    namespace: &str,
+    by_tokens: bool,
+) -> Result<(), DripstoneError> {
+    let above = |field: &str, value: i32| Filter::GreaterThan {
+        field: field.to_string(),
+        value: json!(value),
+    };
+    let not = |filter| Filter::Not {
+        filter: Box::new(filter),
+    };
+    let count_is = |value| equal("count", value);
+    for (limit, filter, expected) in [
+        (5, count_is(json!(1)), vec!["c3"]),
+        (5, count_is(json!(1.0)), vec!["c4"]),
+        (4, not(count_is(json!(1))), vec!["c0", "c1", "c2", "c4"]),
+        (4, not(count_is(json!(1.0))), vec!["c0", "c1", "c2", "c3"]),
+        (
+            4,
+            not_equal("count", json!(1)),
+            vec!["c0", "c1", "c2", "c4"],
+        ),
+        (5, above("count", 0), vec!["c3", "c4"]),
+        (5, above("count.0", 1), vec![]),
+        (
+            6,
+            not(above("count.0", 1)),
+            vec!["c0", "c1", "c2", "c3", "c4", "c5"],
+        ),
+        (5, above("null", 1), vec!["c3"]),
+    ] {
+        let hits = found(backend, namespace, limit, filter.clone(), by_tokens).await?;
+        assert_eq!(hits, expected, "{filter:?}");
+    }
     Ok(())
 }
