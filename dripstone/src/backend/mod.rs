@@ -15,6 +15,8 @@ pub mod chunk_envelope;
 #[cfg(any(
     feature = "chroma-backend",
     feature = "pinecone-backend",
+    feature = "postgres-backend",
+    feature = "qdrant-backend",
     feature = "qdrant-grpc-backend",
     feature = "s3-backend"
 ))]

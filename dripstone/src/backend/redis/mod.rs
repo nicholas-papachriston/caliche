@@ -58,6 +58,17 @@ impl RedisEmbeddingBackend {
         parse_embedding_key(&self.key_prefix, key).is_some()
     }
 
+    /// The `SCAN` pattern for the keys of one kind in `namespace`.
+    fn pattern(&self, namespace: &str, kind: &str) -> String {
+        let start = escape_pattern(&format!("{}{namespace}", self.key_prefix));
+        format!("{start}:{kind}:*")
+    }
+
+    /// The `SCAN` pattern for the embeddings of every namespace.
+    fn pattern_of_all(&self) -> String {
+        format!("{}*:vec:*", escape_pattern(&self.key_prefix))
+    }
+
     async fn scan_keys(&self, pattern: &str) -> Result<Vec<String>, DripstoneError> {
         let mut conn = self.connection.clone();
         let mut cursor = 0_u64;
@@ -165,7 +176,7 @@ impl RedisEmbeddingBackend {
         namespace: Option<&str>,
     ) -> Result<Vec<EmbeddingRecord>, DripstoneError> {
         let ns = namespace.unwrap_or(DEFAULT_NAMESPACE);
-        let pattern = format!("{}{}:vec:*", self.key_prefix, ns);
+        let pattern = self.pattern(ns, "vec");
         let keys = self.scan_keys(&pattern).await?;
         let mut conn = self.connection.clone();
         let mut records = Vec::with_capacity(keys.len());
@@ -239,10 +250,7 @@ impl RedisEmbeddingBackend {
         &self,
         namespace: Option<&str>,
     ) -> Result<usize, DripstoneError> {
-        let pattern = namespace.map_or_else(
-            || format!("{}*:vec:*", self.key_prefix),
-            |ns| format!("{}{ns}:vec:*", self.key_prefix),
-        );
+        let pattern = namespace.map_or_else(|| self.pattern_of_all(), |ns| self.pattern(ns, "vec"));
         let keys = self.scan_keys(&pattern).await?;
         Ok(keys
             .into_iter()
@@ -251,8 +259,7 @@ impl RedisEmbeddingBackend {
     }
 
     pub(crate) async fn list_namespaces(&self) -> Result<Vec<String>, DripstoneError> {
-        let pattern = format!("{}*:vec:*", self.key_prefix);
-        let keys = self.scan_keys(&pattern).await?;
+        let keys = self.scan_keys(&self.pattern_of_all()).await?;
         let mut namespaces = BTreeSet::new();
         for key in keys {
             let (namespace, _) = self.namespace_from_key(key.as_str())?;
@@ -262,13 +269,8 @@ impl RedisEmbeddingBackend {
     }
 
     pub(crate) async fn flush_namespace(&self, namespace: &str) -> Result<(), DripstoneError> {
-        let mut keys = self
-            .scan_keys(&format!("{}{namespace}:vec:*", self.key_prefix))
-            .await?;
-        keys.extend(
-            self.scan_keys(&format!("{}{namespace}:doc:*", self.key_prefix))
-                .await?,
-        );
+        let mut keys = self.scan_keys(&self.pattern(namespace, "vec")).await?;
+        keys.extend(self.scan_keys(&self.pattern(namespace, "doc")).await?);
         let mut conn = self.connection.clone();
         if keys.is_empty() {
             return Ok(());
@@ -326,6 +328,18 @@ struct HashPayload {
     metadata: String,
     created_at: String,
     updated_at: String,
+}
+
+/// `text` as a `SCAN` pattern that matches only itself.
+fn escape_pattern(text: &str) -> String {
+    let mut pattern = String::with_capacity(text.len());
+    for c in text.chars() {
+        if matches!(c, '*' | '?' | '[' | ']' | '\\') {
+            pattern.push('\\');
+        }
+        pattern.push(c);
+    }
+    pattern
 }
 
 fn embedding_key(prefix: &str, namespace: &str, id: &str) -> String {
@@ -574,7 +588,7 @@ impl Backend for RedisBackend {
 
 #[cfg(test)]
 mod key_tests {
-    use super::{doc_id_from_metadata_json, embedding_key, parse_embedding_key};
+    use super::{doc_id_from_metadata_json, embedding_key, escape_pattern, parse_embedding_key};
 
     #[test]
     fn embedding_ids_that_look_like_doc_keys_stay_embeddings() {
@@ -584,6 +598,12 @@ mod key_tests {
         assert_eq!(parse_embedding_key(prefix, &key), Some(("demo", "doc:10")));
         let doc_set = format!("{prefix}demo:doc:document-1");
         assert_eq!(parse_embedding_key(prefix, &doc_set), None);
+    }
+
+    #[test]
+    fn a_pattern_matches_only_its_own_text() {
+        assert_eq!(escape_pattern("team:a-1"), "team:a-1");
+        assert_eq!(escape_pattern(r"a*b?[c]\d"), r"a\*b\?\[c\]\\d");
     }
 
     #[test]

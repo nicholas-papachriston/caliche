@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 use time::OffsetDateTime;
 
-use crate::backend::filtered_search::search_matching;
+use crate::backend::filtered_search::{first_request, search_matching};
 use crate::backend::http::HttpClient;
 use crate::embedding::{DEFAULT_NAMESPACE, EmbeddingRecord};
 use crate::errors::DripstoneError;
@@ -673,7 +673,7 @@ impl Backend for PineconeBackend {
         }
         let namespace = query.namespace.as_deref().unwrap_or(DEFAULT_NAMESPACE);
 
-        search_matching(query, MAX_TOP_K, |limit| {
+        search_matching(query, first_request(query), MAX_TOP_K, |limit| {
             self.nearest(namespace, query, limit)
         })
         .await

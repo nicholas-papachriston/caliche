@@ -11,6 +11,7 @@ use parking_lot::RwLock;
 
 use crate::core::{Chunk, Metric, SearchQuery, SearchResult};
 use crate::errors::DripstoneError;
+use crate::search::maxsim::is_selected;
 use crate::search::{MultiVectors, exact_maxsim_search, maxsim_score, multi_vectors_from_owned};
 use crate::simd::{DenseMetric, PreparedQueryScorer};
 
@@ -41,7 +42,6 @@ impl Default for PlaidConfig {
 #[derive(Debug, Clone)]
 struct PlaidDoc {
     id: String,
-    namespace: Option<String>,
     multi_vectors: MultiVectors,
     chunk: Chunk,
 }
@@ -113,7 +113,6 @@ impl PlaidIndex {
             }
             docs.push(PlaidDoc {
                 id: chunk.id.clone(),
-                namespace: chunk.namespace.clone(),
                 multi_vectors: Arc::clone(mv),
                 chunk: chunk.clone(),
             });
@@ -173,7 +172,6 @@ impl PlaidIndex {
             remove_doc_from_postings(&mut state, idx);
             state.docs[idx as usize] = PlaidDoc {
                 id: chunk.id.clone(),
-                namespace: chunk.namespace.clone(),
                 multi_vectors: Arc::clone(mv),
                 chunk: chunk.clone(),
             };
@@ -184,7 +182,6 @@ impl PlaidIndex {
             state.id_to_idx.insert(chunk.id.clone(), idx);
             state.docs.push(PlaidDoc {
                 id: chunk.id.clone(),
-                namespace: chunk.namespace.clone(),
                 multi_vectors: Arc::clone(mv),
                 chunk: chunk.clone(),
             });
@@ -223,45 +220,53 @@ impl PlaidIndex {
             return Ok(Vec::new());
         }
 
-        let probes = self.config.probes.max(1).min(state.centroids.len());
-        let mut candidate_ids: HashSet<u32> = HashSet::new();
-        for token in query_tokens.iter() {
-            let nearest = top_centroids(token, &state.centroids, self.config.metric, probes)?;
-            for c in nearest {
-                for &doc_idx in &state.postings[c] {
-                    candidate_ids.insert(doc_idx);
-                    if candidate_ids.len() >= self.config.candidate_budget.max(1) {
-                        break;
-                    }
-                }
-                if candidate_ids.len() >= self.config.candidate_budget.max(1) {
-                    break;
-                }
-            }
-            if candidate_ids.len() >= self.config.candidate_budget.max(1) {
-                break;
-            }
-        }
-
-        let mut chunks = Vec::with_capacity(candidate_ids.len());
-        for doc_idx in candidate_ids {
-            let Some(doc) = state.docs.get(doc_idx as usize) else {
-                continue;
-            };
-            if doc.id.is_empty() || doc.multi_vectors.is_empty() {
-                continue;
-            }
-            if let Some(ref ns) = query.namespace
-                && doc.namespace.as_deref() != Some(ns.as_str())
-            {
-                continue;
-            }
-            chunks.push(doc.chunk.clone());
+        let mut probes = self.config.probes.max(1).min(state.centroids.len());
+        let mut chunks = self.candidates(&state, query, query_tokens, probes)?;
+        while chunks.len() < query.limit && probes < state.centroids.len() {
+            probes = probes.saturating_mul(4).min(state.centroids.len());
+            chunks = self.candidates(&state, query, query_tokens, probes)?;
         }
         drop(state);
 
         // Exact MaxSim over the posting shortlist (same scoring as Memory path).
         exact_maxsim_search(&chunks, query)
+    }
+
+    /// The chunks in the `probes` centroids nearest to each query token that
+    /// the query's namespace and filter select, up to the candidate budget.
+    fn candidates(
+        &self,
+        state: &PlaidState,
+        query: &SearchQuery,
+        query_tokens: &MultiVectors,
+        probes: usize,
+    ) -> Result<Vec<Chunk>, DripstoneError> {
+        let budget = self.config.candidate_budget.max(query.limit).max(1);
+        let mut seen: HashSet<u32> = HashSet::new();
+        let mut chunks = Vec::new();
+        for token in query_tokens.iter() {
+            for c in top_centroids(token, &state.centroids, self.config.metric, probes)? {
+                for &doc_idx in &state.postings[c] {
+                    if !seen.insert(doc_idx) {
+                        continue;
+                    }
+                    let Some(doc) = state.docs.get(doc_idx as usize) else {
+                        continue;
+                    };
+                    if doc.id.is_empty()
+                        || doc.multi_vectors.is_empty()
+                        || !is_selected(query, &doc.chunk)
+                    {
+                        continue;
+                    }
+                    chunks.push(doc.chunk.clone());
+                    if chunks.len() >= budget {
+                        return Ok(chunks);
+                    }
+                }
+            }
+        }
+        Ok(chunks)
     }
 
     /// Score one query/doc pair (test / debug helper).

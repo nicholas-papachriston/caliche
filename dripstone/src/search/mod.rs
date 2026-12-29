@@ -37,7 +37,7 @@ pub use native_filter::{
     EqualityConjunctionPlan, EqualityTerm, NativeFilterKey, NativeFilterPlan, collect_filter_keys,
     compile_native_filter_plan, json_key,
 };
-pub use post_filter::{SearchPostFilter, native_plan_covers_namespace, search_post_filter_passes};
+pub use post_filter::SearchPostFilter;
 pub use tokenizer::{SimpleTokenizer, Tokenizer};
 
 #[cfg(feature = "search-advanced")]

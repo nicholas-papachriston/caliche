@@ -9,6 +9,7 @@ use crate::clustering::score_to_distance;
 use crate::embedding::{EmbeddingRecord, SimilarityMetric, SimilarityResult};
 use crate::errors::DripstoneError;
 use crate::index::IndexSearchRequest;
+use crate::search::NativeFilterPlan;
 use crate::simd;
 use roaring::RoaringBitmap;
 use std::sync::Arc;
@@ -121,6 +122,8 @@ pub fn search_request(
     let nearest_centroid_indices =
         index.find_nearest_centroids(query, num_probes, allowed_clusters.as_ref(), metric)?;
 
+    // A cluster can hold several namespaces; the others must not use up `limit`.
+    let namespace = request.native_filter.and_then(NativeFilterPlan::namespace);
     let candidates: Vec<Arc<EmbeddingRecord>> = {
         let records = index.records.read();
         let clusters = index.clusters.read();
@@ -128,7 +131,11 @@ pub fn search_request(
         for centroid_idx in nearest_centroid_indices {
             if let Some(cluster) = clusters.get(centroid_idx) {
                 for record_id in &cluster.record_ids {
-                    if let Some(record_arc) = records.get(record_id) {
+                    if let Some(record_arc) = records.get(record_id)
+                        && namespace.is_none_or(|namespace| {
+                            record_arc.namespace.as_deref().unwrap_or("default") == namespace
+                        })
+                    {
                         out.push(Arc::clone(record_arc));
                     }
                 }

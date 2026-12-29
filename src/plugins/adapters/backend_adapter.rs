@@ -265,6 +265,11 @@ mod impl_ {
         }
 
         async fn search(&self, query: &SearchQuery) -> Result<Vec<SearchResult>, DripstoneError> {
+            if query.filter.is_some() {
+                return Err(Self::storage_err(
+                    "schema backend search cannot apply a metadata filter",
+                ));
+            }
             let ep = self.spec.endpoints.search.as_ref().ok_or_else(|| {
                 Self::storage_err("schema backend search endpoint not configured")
             })?;
@@ -320,3 +325,68 @@ mod impl_ {
 
 #[cfg(feature = "vector-memory")]
 pub use impl_::SchemaBackendAdapter;
+
+#[cfg(all(test, feature = "vector-memory"))]
+mod tests {
+    use super::SchemaBackendAdapter;
+    use crate::plugins::schema::{
+        BackendCapabilities, BackendEndpoints, BackendPluginSpec, ConnectionSpec, EndpointMapping,
+        PluginDefinition, PluginSpec, PluginType, ResultMapping,
+    };
+    use dripstone::search::Filter;
+    use dripstone::{Backend, SearchQuery};
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn a_search_with_a_metadata_filter_is_refused() {
+        let now = chrono::Utc::now();
+        let definition = PluginDefinition {
+            id: "store".to_string(),
+            name: "store".to_string(),
+            version: "1".to_string(),
+            description: String::new(),
+            author: None,
+            tags: Vec::new(),
+            plugin_type: PluginType::Backend,
+            spec: PluginSpec::Backend(BackendPluginSpec {
+                connection: ConnectionSpec::Inline {
+                    url: "http://127.0.0.1:9".to_string(),
+                },
+                dimension: 2,
+                endpoints: BackendEndpoints {
+                    upsert: None,
+                    search: Some(EndpointMapping {
+                        path: "/search".to_string(),
+                        method: None,
+                    }),
+                    delete: None,
+                    count: None,
+                },
+                result_mapping: ResultMapping {
+                    id_path: None,
+                    score_path: None,
+                    content_path: None,
+                    metadata_path: None,
+                },
+                capabilities: BackendCapabilities::default(),
+            }),
+            created_at: now,
+            updated_at: now,
+        };
+        let backend =
+            SchemaBackendAdapter::new(Arc::new(definition), Arc::new(reqwest::Client::new()))
+                .expect("adapter");
+        let query = SearchQuery::new(vec![1.0, 0.0]).filter(Filter::Equal {
+            field: "category".to_string(),
+            value: serde_json::json!("tech"),
+        });
+
+        let error = backend.search(&query).await.expect_err("refused");
+        assert!(
+            error
+                .to_string()
+                .contains("schema backend search cannot apply a metadata filter"),
+            "{error}"
+        );
+    }
+}

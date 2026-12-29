@@ -956,10 +956,21 @@ mod filter_tests {
                 "$or" => any(value),
                 field => {
                     let stored = &metadata[field];
-                    let (stored_number, number) = (stored.as_f64(), value["$lt"].as_f64());
+                    let compares = |operator: &str, test: fn(&f64, &f64) -> bool| {
+                        let numbers = stored.as_f64().zip(value[operator].as_f64());
+                        numbers.is_some_and(|(stored, bound)| test(&stored, &bound))
+                    };
+                    // A list has every one of its elements as a value.
+                    let is = |value: &Value| {
+                        stored == value || elements(stored, "").iter().any(|one| one == value)
+                    };
                     value.as_str().is_some_and(|value| stored == value)
-                        || value.get("$eq").is_some_and(|value| stored == value)
-                        || stored_number.zip(number).is_some_and(|(a, b)| a < b)
+                        || value.get("$eq").is_some_and(is)
+                        || elements(value, "/$in").iter().any(is)
+                        || compares("$gt", f64::gt)
+                        || compares("$gte", f64::ge)
+                        || compares("$lt", f64::lt)
+                        || compares("$lte", f64::le)
                 }
             })
         })

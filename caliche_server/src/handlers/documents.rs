@@ -14,7 +14,7 @@ use axum::response::Json;
 use caliche::loaders::{
     CsvLoader, Document, DocumentLoader, HtmlLoader, JsonLoader, MarkdownLoader, TextSplitter,
 };
-use caliche::rag::{RagFusionMode, RagSearchMode, filter_dto::filter_from_value};
+use caliche::rag::{RagFusionMode, RagSearchMode, filter_dto::metadata_filter_from_value};
 use tracing::Instrument;
 use uuid::Uuid;
 
@@ -32,24 +32,13 @@ fn resolve_document_fusion_mode(request: &DocumentSearchRequest) -> RagFusionMod
         .unwrap_or(RagFusionMode::Weighted)
 }
 
-fn resolve_document_filter(
+/// The metadata filter of a document search; 400 when it cannot be read.
+fn document_filter(
     filter: Option<&serde_json::Value>,
-) -> Result<Option<caliche::vecstore::Filter>, String> {
-    match filter {
-        None => Ok(None),
-        Some(value) => {
-            let is_filter_dsl = value
-                .as_object()
-                .is_some_and(|object| object.contains_key("type"));
-            if is_filter_dsl {
-                filter_from_value(value)
-                    .map(Some)
-                    .map_err(|e| e.to_string())
-            } else {
-                Ok(None)
-            }
-        }
-    }
+) -> Result<Option<caliche::vecstore::Filter>, (StatusCode, String)> {
+    filter
+        .map_or(Ok(None), metadata_filter_from_value)
+        .map_err(|e| (StatusCode::BAD_REQUEST, format!("Invalid filter: {e:#}")))
 }
 
 /// POST /api/documents/load - Load documents from various formats
@@ -444,8 +433,7 @@ pub async fn search_documents_handler(
     let min_similarity = request.min_similarity.unwrap_or(0.0);
     let search_mode = resolve_document_search_mode(&request);
     let fusion_mode = resolve_document_fusion_mode(&request);
-    let filter = resolve_document_filter(request.filter.as_ref())
-        .map_err(|e| (StatusCode::BAD_REQUEST, format!("Invalid filter: {e}")))?;
+    let filter = document_filter(request.filter.as_ref())?;
 
     let (retrieved_docs, _top_similarity, _token_usage, warnings, _context_stats) = rag_service
         .enhanced_query(
@@ -457,7 +445,7 @@ pub async fn search_documents_handler(
             request.dense_weight,
             request.sparse_weight,
             false,
-            request.filter.as_ref(),
+            None,
             filter,
             None,
             None,
@@ -683,7 +671,7 @@ fn read_document_text(
 
 #[cfg(all(test, feature = "document-loaders"))]
 mod tests {
-    use super::read_document_text;
+    use super::{document_filter, read_document_text};
     use axum::http::StatusCode;
     use std::path::{Path, PathBuf};
 
@@ -691,6 +679,22 @@ mod tests {
         let dir = tempfile::tempdir().expect("workspace");
         let root = dir.path().canonicalize().expect("canonical workspace");
         (dir, root)
+    }
+
+    #[test]
+    fn a_filter_that_cannot_be_read_is_400() {
+        let filter = serde_json::json!("category = tech");
+
+        assert_eq!(
+            document_filter(Some(&filter)).expect_err("refused"),
+            (
+                StatusCode::BAD_REQUEST,
+                "Invalid filter: a metadata filter must be a JSON object such as \
+                 {\"category\": \"tech\"}, not \"category = tech\""
+                    .to_string()
+            )
+        );
+        assert!(document_filter(None).expect("no filter").is_none());
     }
 
     #[test]
