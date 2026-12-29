@@ -532,6 +532,16 @@ impl QdrantGrpcBackend {
 
     pub(crate) async fn flush_namespace(&self, namespace: &str) -> Result<(), DripstoneError> {
         let collection = self.collection_name(namespace);
+        let exists = self
+            .client
+            .collection_exists(&collection)
+            .await
+            .map_err(|e| {
+                DripstoneError::storage_with_source("failed to check collection existence", e)
+            })?;
+        if !exists {
+            return Ok(());
+        }
 
         // Delete all points in the collection by scrolling and deleting
         let mut offset = None;
@@ -545,9 +555,10 @@ impl QdrantGrpcBackend {
                 scroll_builder = scroll_builder.offset(off);
             }
 
-            let Ok(scroll_result) = self.client.scroll(scroll_builder).await else {
-                break; // Collection might not exist
-            };
+            let scroll_result =
+                self.client.scroll(scroll_builder).await.map_err(|e| {
+                    DripstoneError::storage_with_source("failed to scroll points", e)
+                })?;
 
             let points = scroll_result.result;
             let next_offset = scroll_result.next_page_offset;
@@ -801,9 +812,12 @@ impl Backend for QdrantBackend {
                 scroll_builder = scroll_builder.offset(off);
             }
 
-            let Ok(scroll_result) = self.inner.client.scroll(scroll_builder).await else {
-                break;
-            };
+            let scroll_result = self
+                .inner
+                .client
+                .scroll(scroll_builder)
+                .await
+                .map_err(|e| DripstoneError::storage_with_source("failed to scroll points", e))?;
 
             let points = scroll_result.result;
             let next_offset = scroll_result.next_page_offset;

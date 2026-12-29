@@ -1,6 +1,7 @@
 use super::convert::{PointPayload, UpsertRequest};
 use super::helpers::{
-    ORIGINAL_ID_KEY, SCROLL_PAGE_SIZE, check_stored_distance, normalize_prefix, qdrant_distance,
+    ORIGINAL_ID_KEY, SCROLL_PAGE_SIZE, check_stored_distance, is_missing, normalize_prefix,
+    qdrant_distance,
 };
 use reqwest::header::{HeaderMap, HeaderValue};
 use serde_json::{Value, json};
@@ -187,7 +188,7 @@ impl QdrantEmbeddingBackend {
                 return Ok(false);
             }
             Ok(response) => response,
-            Err(error) if error.is_not_found() => return Ok(false),
+            Err(error) if is_missing(&error) => return Ok(false),
             Err(error) => return Err(error),
         };
         let body = self.expect_ok(response).await?;
@@ -360,17 +361,8 @@ impl QdrantEmbeddingBackend {
                     }
                     response
                 }
-                Err(e) => {
-                    // Check if the error is a 404 (collection doesn't exist)
-                    let error_msg = format!("{e}");
-                    if error_msg.contains("404")
-                        || error_msg.contains("Not found")
-                        || error_msg.contains("doesn't exist")
-                    {
-                        return Ok(Vec::new());
-                    }
-                    return Err(e);
-                }
+                Err(e) if is_missing(&e) => return Ok(Vec::new()),
+                Err(e) => return Err(e),
             };
             let body = self.expect_ok(response).await?;
             let result = body
@@ -408,17 +400,8 @@ impl QdrantEmbeddingBackend {
                 }
                 response
             }
-            Err(e) => {
-                // Check if the error is a 404 (collection doesn't exist)
-                let error_msg = format!("{e}");
-                if error_msg.contains("404")
-                    || error_msg.contains("Not found")
-                    || error_msg.contains("doesn't exist")
-                {
-                    return Ok(());
-                }
-                return Err(e);
-            }
+            Err(e) if is_missing(&e) => return Ok(()),
+            Err(e) => return Err(e),
         };
         self.expect_operation_finished(response).await?;
         Ok(())
@@ -451,7 +434,7 @@ impl QdrantEmbeddingBackend {
 
         let response = match self.http.post_json(path.as_str(), &request).await {
             Ok(r) => r,
-            Err(e) if e.is_not_found() => return Ok(None),
+            Err(e) if is_missing(&e) => return Ok(None),
             Err(e) => return Err(e),
         };
 
@@ -459,11 +442,7 @@ impl QdrantEmbeddingBackend {
             return Ok(None);
         }
 
-        let body = match self.expect_ok(response).await {
-            Ok(b) => b,
-            Err(e) if e.is_not_found() => return Ok(None),
-            Err(e) => return Err(e),
-        };
+        let body = self.expect_ok(response).await?;
 
         let points = body
             .get("result")
@@ -515,17 +494,13 @@ impl QdrantEmbeddingBackend {
         });
         let response = match self.http.post_json(path.as_str(), &request).await {
             Ok(r) => r,
-            Err(e) if e.is_not_found() => return Ok(None),
+            Err(e) if is_missing(&e) => return Ok(None),
             Err(e) => return Err(e),
         };
         if response.status() == reqwest::StatusCode::NOT_FOUND {
             return Ok(None);
         }
-        let body = match self.expect_ok(response).await {
-            Ok(b) => b,
-            Err(e) if e.is_not_found() => return Ok(None),
-            Err(e) => return Err(e),
-        };
+        let body = self.expect_ok(response).await?;
         let points = body
             .get("result")
             .and_then(|r| r.as_object())

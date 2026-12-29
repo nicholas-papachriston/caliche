@@ -165,6 +165,72 @@ async fn qdrant_backend_restores_a_deleted_collection() -> Result<(), DripstoneE
     store.delete_namespace(&namespace).await
 }
 
+/// In strict mode Qdrant refuses a filter on a field without an index, and
+/// its answer can contain the words "not found".
+#[tokio::test]
+async fn qdrant_backend_reports_a_refused_filter() -> Result<(), DripstoneError> {
+    let url =
+        std::env::var("EMBEDDING_QDRANT_URL").unwrap_or_else(|_| DEFAULT_QDRANT_URL.to_owned());
+    let namespace = format!(
+        "qdrant-strict-{}",
+        OffsetDateTime::now_utc().unix_timestamp_nanos()
+    );
+    let mut options = QdrantBackendOptions::new(url.clone(), 2);
+    options.collection_prefix = Some("test_".to_string());
+    options.api_key = common::qdrant_api_key();
+    let backend = match QdrantHttpBackend::with_options(options).await {
+        Ok(backend) => backend,
+        Err(error) => {
+            errorln!("skipping qdrant strict mode test: {error}");
+            return Ok(());
+        }
+    };
+    let chunk = Chunk::new(
+        "notes.md",
+        0,
+        "",
+        vec![1.0, 0.0],
+        0,
+        0,
+        1,
+        json!({}),
+        Some(namespace.clone()),
+    );
+    backend.upsert(&[chunk]).await?;
+    set_strict_mode(&url, &namespace, true).await?;
+
+    let document = backend.delete_document("notes.md", Some(&namespace)).await;
+    let by_id = backend.delete("notes.md#0", Some(&namespace)).await;
+    let read = backend.get("notes.md#0", Some(&namespace)).await;
+
+    assert!(document.is_err(), "{document:?}");
+    assert!(by_id.is_err(), "{by_id:?}");
+    assert!(read.is_err(), "{read:?}");
+    errorln!("Qdrant answered: {document:?}");
+    set_strict_mode(&url, &namespace, false).await?;
+    assert_eq!(backend.count(Some(&namespace)).await?, 1);
+    let deleted = backend
+        .delete_document("notes.md", Some(&namespace))
+        .await?;
+    assert_eq!(deleted, 1);
+    backend.delete_namespace(&namespace).await
+}
+
+async fn set_strict_mode(url: &str, namespace: &str, on: bool) -> Result<(), DripstoneError> {
+    let config = json!({ "strict_mode_config": {
+        "enabled": on, "unindexed_filtering_retrieve": !on
+    } });
+    let mut request = reqwest::Client::new()
+        .patch(format!("{url}/collections/test_{namespace}"))
+        .header("content-type", "application/json")
+        .body(config.to_string());
+    if let Some(key) = common::qdrant_api_key() {
+        request = request.header("api-key", key);
+    }
+    request.send().await?.error_for_status()?;
+    Ok(())
+}
+
 fn build_vector(seed: usize) -> Vec<f32> {
     (0..6)
         .map(|offset| ((seed + offset) as f32 * 0.01) % 1.0)
