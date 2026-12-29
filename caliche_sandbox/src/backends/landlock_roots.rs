@@ -269,6 +269,7 @@ fn skip_device(err: &std::io::Error) -> bool {
 fn open_opath(path: &Path) -> std::io::Result<OwnedFd> {
     let text = CString::new(path.as_os_str().as_encoded_bytes())
         .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidInput, err))?;
+    // SAFETY: `text` is a NUL-terminated string that outlives the call.
     #[expect(unsafe_code, reason = "open a root once with O_PATH and O_NOFOLLOW")]
     let fd = unsafe {
         libc::open(
@@ -279,6 +280,7 @@ fn open_opath(path: &Path) -> std::io::Result<OwnedFd> {
     if fd < 0 {
         return Err(std::io::Error::last_os_error());
     }
+    // SAFETY: `open` just returned `fd`, and nothing else owns it.
     #[expect(unsafe_code, reason = "wrap the opened root fd")]
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
@@ -288,14 +290,15 @@ fn is_symlink(fd: &OwnedFd) -> bool {
 }
 
 fn mode(fd: &OwnedFd) -> Option<libc::mode_t> {
-    // SAFETY: `fstat` on an `O_PATH` fd is safe. The buffer is zeroed.
+    let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: `fd` is open, and `stat` has room for the result.
     #[expect(unsafe_code, reason = "fstat an O_PATH root fd")]
-    unsafe {
-        let mut stat = std::mem::zeroed();
-        if libc::fstat(fd.as_raw_fd(), &mut stat) == 0 {
-            Some(stat.st_mode)
-        } else {
-            None
-        }
+    let result = unsafe { libc::fstat(fd.as_raw_fd(), stat.as_mut_ptr()) };
+    if result != 0 {
+        return None;
     }
+    // SAFETY: `fstat` returned 0, so it filled `stat`.
+    #[expect(unsafe_code, reason = "read the filled stat buffer")]
+    let stat = unsafe { stat.assume_init() };
+    Some(stat.st_mode)
 }

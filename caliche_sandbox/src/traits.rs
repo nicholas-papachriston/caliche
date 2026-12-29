@@ -93,6 +93,16 @@ pub trait SandboxInstance: Send + Sync + std::fmt::Debug {
 
     async fn write_file(&self, path: &str, content: &[u8]) -> Result<()>;
 
+    /// Create the missing directories above `path` before a write.
+    ///
+    /// Does nothing by default, because `write_file` creates them itself,
+    /// under the checks of the write. A backend whose `write_file` cannot do
+    /// that overrides this and checks `path` in the same way first.
+    async fn create_parent_dirs(&self, path: &str) -> Result<()> {
+        let _ = path;
+        Ok(())
+    }
+
     async fn is_alive(&self) -> bool;
 
     async fn destroy(&self) -> Result<()>;
