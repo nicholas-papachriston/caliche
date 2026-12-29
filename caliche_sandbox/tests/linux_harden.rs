@@ -95,15 +95,19 @@ impl StdinSecret {
     fn install() -> Self {
         let mut ends = [0; 2];
         #[expect(unsafe_code, reason = "pipe a known stdin payload for the child")]
+        // SAFETY: `ends` is a live array of two `i32`, which is what `pipe` fills.
         let opened = unsafe { libc::pipe(ends.as_mut_ptr()) };
         assert_eq!(opened, 0, "pipe: {}", std::io::Error::last_os_error());
         #[expect(unsafe_code, reason = "write the stdin payload")]
+        // SAFETY: the pointer and length name a six-byte literal; `ends[1]` is open.
         let wrote = unsafe { libc::write(ends[1], b"SECRET".as_ptr().cast(), 6) };
         assert_eq!(wrote, 6, "write: {}", std::io::Error::last_os_error());
         #[expect(unsafe_code, reason = "save and replace stdin for one exec")]
+        // SAFETY: `dup` takes no pointer; descriptor 0 is checked by the result.
         let saved = unsafe { libc::dup(0) };
         assert!(saved >= 0, "dup: {}", std::io::Error::last_os_error());
         #[expect(unsafe_code, reason = "point stdin at the secret pipe")]
+        // SAFETY: `dup2` takes no pointer; `ends[0]` is open and this test holds the lock.
         let swapped = unsafe { libc::dup2(ends[0], 0) };
         assert_eq!(swapped, 0, "dup2: {}", std::io::Error::last_os_error());
         Self {
@@ -117,11 +121,16 @@ impl StdinSecret {
 impl Drop for StdinSecret {
     fn drop(&mut self) {
         #[expect(unsafe_code, reason = "restore the test process stdin")]
+        // SAFETY: `saved` is the open copy of stdin that `install` made.
         unsafe {
             libc::dup2(self.saved, 0);
-            libc::close(self.saved);
-            libc::close(self.read);
-            libc::close(self.write);
+        }
+        for fd in [self.saved, self.read, self.write] {
+            #[expect(unsafe_code, reason = "close the descriptors of this guard")]
+            // SAFETY: this guard is the only owner of the three descriptors.
+            unsafe {
+                libc::close(fd);
+            }
         }
     }
 }
@@ -261,12 +270,14 @@ fn inherited_fd_and_stdin_do_not_survive_exec() {
         unsafe_code,
         reason = "plant a non-CLOEXEC descriptor for the child to observe"
     )]
+    // SAFETY: `source` is open for the call, and nothing else uses descriptor 250.
     let leaked = unsafe { libc::dup2(source.as_raw_fd(), 250) };
     assert_eq!(leaked, 250, "dup2: {}", std::io::Error::last_os_error());
     #[expect(
         unsafe_code,
         reason = "clear CLOEXEC so the descriptor would be inherited"
     )]
+    // SAFETY: `F_SETFD` takes an integer; descriptor 250 was just opened.
     let flags = unsafe { libc::fcntl(250, libc::F_SETFD, 0) };
     assert_eq!(flags, 0, "fcntl: {}", std::io::Error::last_os_error());
     let _stdin = StdinSecret::install();
@@ -292,6 +303,7 @@ echo ok
         Some(exec_ok(instance.as_ref(), script, None, None).await)
     });
     #[expect(unsafe_code, reason = "close the planted descriptor")]
+    // SAFETY: descriptor 250 was opened above and has no other owner.
     unsafe {
         libc::close(250);
     }
@@ -581,9 +593,11 @@ sys.exit(1)
 
 fn clear_cloexec(fd: i32) {
     #[expect(unsafe_code, reason = "clear CLOEXEC so the socket would be inherited")]
+    // SAFETY: `F_GETFD` takes no pointer; the caller passes an open descriptor.
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
     assert!(flags >= 0, "F_GETFD: {}", std::io::Error::last_os_error());
     #[expect(unsafe_code, reason = "clear CLOEXEC so the socket would be inherited")]
+    // SAFETY: `F_SETFD` takes an integer; the caller passes an open descriptor.
     let set = unsafe { libc::fcntl(fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) };
     assert_eq!(set, 0, "F_SETFD: {}", std::io::Error::last_os_error());
 }
@@ -601,6 +615,7 @@ struct AbstractListener(i32);
 impl Drop for AbstractListener {
     fn drop(&mut self) {
         #[expect(unsafe_code, reason = "close the abstract listener")]
+        // SAFETY: this struct is the only owner of the descriptor.
         unsafe {
             libc::close(self.0);
         }
@@ -612,9 +627,11 @@ fn listen_abstract(name: &str) -> AbstractListener {
         unsafe_code,
         reason = "bind an abstract unix socket outside the sandbox"
     )]
+    // SAFETY: `socket` takes no pointer.
     let fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
     assert!(fd >= 0, "socket: {}", std::io::Error::last_os_error());
     #[expect(unsafe_code, reason = "zero a sockaddr_un")]
+    // SAFETY: `sockaddr_un` holds only integers, so all zero bytes are a valid value.
     let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
     addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
     let bytes = name.as_bytes();
@@ -631,9 +648,11 @@ fn listen_abstract(name: &str) -> AbstractListener {
         unsafe_code,
         reason = "bind an abstract unix socket outside the sandbox"
     )]
+    // SAFETY: `addr` outlives the call, and `len` was checked to fit in it.
     let bound = unsafe { libc::bind(fd, (&raw const addr).cast(), len as libc::socklen_t) };
     assert_eq!(bound, 0, "bind: {}", std::io::Error::last_os_error());
     #[expect(unsafe_code, reason = "listen on the abstract unix socket")]
+    // SAFETY: `listen` takes no pointer; `fd` is an open socket.
     let listening = unsafe { libc::listen(fd, 8) };
     assert_eq!(listening, 0, "listen: {}", std::io::Error::last_os_error());
     AbstractListener(fd)
@@ -741,6 +760,7 @@ impl Drop for ControllingTty {
         // finished; ignore the hangup so the test process can exit. The owned
         // fds close after this function returns.
         #[expect(unsafe_code, reason = "ignore SIGHUP from dropping the pty master")]
+        // SAFETY: `SIG_IGN` installs no handler code.
         unsafe {
             libc::signal(libc::SIGHUP, libc::SIG_IGN);
         }
@@ -752,11 +772,13 @@ fn session_with_controlling_tty() -> ControllingTty {
         unsafe_code,
         reason = "setsid so this process can take a controlling terminal"
     )]
+    // SAFETY: `setsid` takes no arguments.
     let sid = unsafe { libc::setsid() };
     assert!(sid > 0, "setsid: {}", std::io::Error::last_os_error());
     let mut master: i32 = -1;
     let mut slave: i32 = -1;
     #[expect(unsafe_code, reason = "openpty allocates a pty pair")]
+    // SAFETY: both out pointers are live `i32`s; null is allowed for the rest.
     let opened = unsafe {
         libc::openpty(
             &mut master,
@@ -768,10 +790,13 @@ fn session_with_controlling_tty() -> ControllingTty {
     };
     assert_eq!(opened, 0, "openpty: {}", std::io::Error::last_os_error());
     #[expect(unsafe_code, reason = "adopt the pty master")]
+    // SAFETY: `openpty` succeeded, so this descriptor is open and has no other owner.
     let master = unsafe { OwnedFd::from_raw_fd(master) };
     #[expect(unsafe_code, reason = "adopt the pty slave")]
+    // SAFETY: `openpty` succeeded, so this descriptor is open and has no other owner.
     let slave = unsafe { OwnedFd::from_raw_fd(slave) };
     #[expect(unsafe_code, reason = "install the slave as the controlling terminal")]
+    // SAFETY: `TIOCSCTTY` takes an integer; `slave` is open.
     let set = unsafe { libc::ioctl(slave.as_raw_fd(), libc::TIOCSCTTY, 0) };
     assert_eq!(set, 0, "TIOCSCTTY: {}", std::io::Error::last_os_error());
     ControllingTty {
@@ -782,6 +807,7 @@ fn session_with_controlling_tty() -> ControllingTty {
 
 fn session_id() -> i32 {
     #[expect(unsafe_code, reason = "read this process session id")]
+    // SAFETY: `getsid` takes no pointer.
     let sid = unsafe { libc::getsid(0) };
     assert!(sid > 0, "getsid: {}", std::io::Error::last_os_error());
     sid

@@ -149,6 +149,7 @@ fn set_one_cloexec(fd: RawFd) {
     if flags < 0 {
         return;
     }
+    // SAFETY: `F_SETFD` takes no pointer, and a bad descriptor only fails.
     #[expect(unsafe_code, reason = "async-signal-safe fcntl")]
     let _set = unsafe { libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) };
 }

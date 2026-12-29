@@ -15,7 +15,6 @@ pub struct DeliveryResult {
 
 /// Summary of a delivery target (for results; DeliveryTarget may hold paths/urls).
 #[derive(Debug, Clone)]
-#[allow(clippy::module_name_repetitions)]
 pub enum DeliveryTargetSummary {
     File {
         path: std::path::PathBuf,

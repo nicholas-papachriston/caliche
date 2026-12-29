@@ -16,7 +16,8 @@ all = ["sandbox-linux", "sandbox-macos", "sandbox-windows", "sandbox-wasm"]
 agentfs = ["dep:agentfs-sdk"]
 docker = ["dep:bollard", "dep:bytes", "dep:tar"]
 sandbox-linux = ["dep:landlock"]
-# Deny TCP bind and connect on Landlock ABI 4+ (kernel 6.7+). No port allow rules.
+# Deny TCP bind and connect with Landlock. The file rights of every command need
+# ABI 5 (kernel 6.10+). No port allow rules.
 # HostOnly is still refused on Linux when this feature is off.
 landlock-net = ["sandbox-linux"]
 sandbox-macos = []

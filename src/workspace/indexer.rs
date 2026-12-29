@@ -1001,6 +1001,34 @@ mod tests {
         );
     }
 
+    /// A file that an ignore file hides since the last run leaves the
+    /// index, here one that only one reading of the pattern matches.
+    #[tokio::test]
+    async fn a_file_hidden_since_the_last_run_leaves_the_index() {
+        let dir = TempDir::new().expect("temp dir");
+        let root = dir.path().canonicalize().expect("canonical").join("repo");
+        std::fs::create_dir_all(root.join(".git")).expect("git dir");
+        std::fs::create_dir_all(root.join("doc/old")).expect("dirs");
+        std::fs::write(root.join("doc/old/page.rs"), "fn page() {}").expect("page");
+        std::fs::write(root.join("doc/old/other.rs"), "fn other() {}").expect("other");
+        let store = dir.path().join("store");
+        let disk = || PersistenceConfig::Disk {
+            path: store.clone(),
+        };
+        let key = |name: &str| root.join("doc/old").join(name).display().to_string();
+        let (first, _) = indexer(&root, disk()).await;
+        first.index().await.expect("first index");
+        let before = IndexManifest::load(&store).await.expect("manifest");
+        std::fs::write(root.join(".gitignore"), "doc**/page.rs\n").expect(".gitignore");
+
+        let (second, _) = indexer(&root, disk()).await;
+        second.index().await.expect("second index");
+        let after = IndexManifest::load(&store).await.expect("manifest");
+
+        assert_eq!(sorted_keys(&before), vec![key("other.rs"), key("page.rs")]);
+        assert_eq!(sorted_keys(&after), vec![key("other.rs")]);
+    }
+
     /// A file deleted between two runs that both name the workspace
     /// through a link leaves the index: the keys are canonical.
     #[cfg(unix)]

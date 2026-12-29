@@ -288,7 +288,8 @@ pub enum HostCapability {
     /// macOS Seatbelt (files and network deny).
     MacOsSeatbelt,
     /// Linux Landlock. `network_enforceable` is true only when the caller
-    /// probed TCP bind and connect (`landlock-net`, kernel ABI 4+).
+    /// probed TCP bind and connect (`landlock-net`) on a kernel that runs
+    /// commands, which needs Landlock ABI 5.
     LinuxLandlock {
         /// Whether this kernel can deny TCP connect.
         network_enforceable: bool,
