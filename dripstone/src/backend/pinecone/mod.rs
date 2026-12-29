@@ -5,11 +5,14 @@ use std::collections::HashMap;
 use std::time::Duration;
 use time::OffsetDateTime;
 
+use crate::backend::filtered_search::search_matching;
 use crate::backend::http::HttpClient;
 use crate::embedding::{DEFAULT_NAMESPACE, EmbeddingRecord};
 use crate::errors::DripstoneError;
 use crate::utils::numeric::checked_f64_to_f32;
 
+/// The most hits Pinecone returns for one query.
+const MAX_TOP_K: usize = 10_000;
 const DEFAULT_BATCH_SIZE: usize = 500;
 const CREATED_KEY: &str = "_dripstone_created_at";
 const UPDATED_KEY: &str = "_dripstone_updated_at";
@@ -458,6 +461,67 @@ pub(crate) fn match_score(
     })
 }
 
+impl PineconeBackend {
+    /// The `limit` nearest chunks of a namespace, without a filter.
+    async fn nearest(
+        &self,
+        namespace: &str,
+        query: &SearchQuery,
+        limit: usize,
+    ) -> Result<Vec<SearchResult>, DripstoneError> {
+        let query_result = self
+            .inner
+            .query(namespace, &query.vector, limit, None)
+            .await?;
+        let matches = query_result
+            .get("matches")
+            .and_then(Value::as_array)
+            .ok_or_else(|| DripstoneError::storage("pinecone query response missing matches"))?;
+
+        let mut results = Vec::with_capacity(matches.len());
+        for (i, match_obj) in matches.iter().enumerate() {
+            let id = match_obj
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| DripstoneError::storage("pinecone match missing id"))?;
+            let score = match_score(query.metric, id, match_obj)?;
+
+            let values = match_obj
+                .get("values")
+                .and_then(Value::as_array)
+                .ok_or_else(|| DripstoneError::storage("pinecone match missing values"))?;
+
+            let vector: Vec<f32> = values
+                .iter()
+                .map(|value| {
+                    let value = value.as_f64().ok_or_else(|| {
+                        DripstoneError::storage("pinecone match vector element was not numeric")
+                    })?;
+                    checked_f64_to_f32(value).ok_or_else(|| {
+                        DripstoneError::storage(
+                            "pinecone match vector element exceeds finite f32 range",
+                        )
+                    })
+                })
+                .collect::<Result<_, _>>()?;
+
+            let envelope = match_obj
+                .get("metadata")
+                .cloned()
+                .unwrap_or_else(|| serde_json::json!({}));
+            let chunk = decode_chunk_from_envelope(
+                id,
+                vector.into(),
+                &envelope,
+                Some(namespace.to_string()),
+            );
+            results.push(SearchResult::new(chunk, score, i));
+        }
+
+        Ok(results)
+    }
+}
+
 #[async_trait]
 impl Backend for PineconeBackend {
     fn capabilities(&self) -> Capabilities {
@@ -465,8 +529,8 @@ impl Backend for PineconeBackend {
             native_hybrid: false,
             native_full_text: false,
             native_hybrid_full_text: false,
-            native_filter: true,
-            requires_exact_filter_pass: true,
+            native_filter: false,
+            requires_exact_filter_pass: false,
             supports_namespaces: true,
             native_maxsim: false,
             max_dimension: Some(self.inner.dimension),
@@ -609,62 +673,10 @@ impl Backend for PineconeBackend {
         }
         let namespace = query.namespace.as_deref().unwrap_or(DEFAULT_NAMESPACE);
 
-        let filter = query.filter.as_ref().map(|_f| {
-            // Convert SearchQuery filter to Pinecone filter format
-            // This is a simplified conversion - may need enhancement
-            json!({})
-        });
-
-        let query_result = self
-            .inner
-            .query(namespace, &query.vector, query.limit, filter)
-            .await?;
-        let matches = query_result
-            .get("matches")
-            .and_then(Value::as_array)
-            .ok_or_else(|| DripstoneError::storage("pinecone query response missing matches"))?;
-
-        let mut results = Vec::with_capacity(matches.len());
-        for (i, match_obj) in matches.iter().enumerate() {
-            let id = match_obj
-                .get("id")
-                .and_then(Value::as_str)
-                .ok_or_else(|| DripstoneError::storage("pinecone match missing id"))?;
-            let score = match_score(query.metric, id, match_obj)?;
-
-            let values = match_obj
-                .get("values")
-                .and_then(Value::as_array)
-                .ok_or_else(|| DripstoneError::storage("pinecone match missing values"))?;
-
-            let vector: Vec<f32> = values
-                .iter()
-                .map(|value| {
-                    let value = value.as_f64().ok_or_else(|| {
-                        DripstoneError::storage("pinecone match vector element was not numeric")
-                    })?;
-                    checked_f64_to_f32(value).ok_or_else(|| {
-                        DripstoneError::storage(
-                            "pinecone match vector element exceeds finite f32 range",
-                        )
-                    })
-                })
-                .collect::<Result<_, _>>()?;
-
-            let envelope = match_obj
-                .get("metadata")
-                .cloned()
-                .unwrap_or_else(|| serde_json::json!({}));
-            let chunk = decode_chunk_from_envelope(
-                id,
-                vector.into(),
-                &envelope,
-                Some(namespace.to_string()),
-            );
-            results.push(SearchResult::new(chunk, score, i));
-        }
-
-        Ok(results)
+        search_matching(query, MAX_TOP_K, |limit| {
+            self.nearest(namespace, query, limit)
+        })
+        .await
     }
 
     async fn namespaces(&self) -> Result<Vec<String>, DripstoneError> {
@@ -902,5 +914,88 @@ mod read_back_tests {
         );
         assert_eq!(read.map(|chunk| chunk.id), None);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod filter_tests {
+    use super::{PineconeBackend, PineconeBackendOptions};
+    use crate::backend::fake_http;
+    use crate::backend::filter_checks::{Vectors, check_filters, elements};
+    use crate::core::Metric;
+    use crate::errors::DripstoneError;
+    use crate::traits::Backend;
+    use serde_json::{Value, json};
+    use std::sync::Arc;
+
+    async fn backend(base_url: String) -> Result<PineconeBackend, DripstoneError> {
+        PineconeBackend::with_options(PineconeBackendOptions {
+            base_url,
+            api_key: "test-key".to_string(),
+            dimension: 2,
+            timeout: None,
+            batch_size: None,
+            retry_config: None,
+            metric: Metric::Cosine,
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn delete_document_deletes_only_the_chunks_of_the_document() -> Result<(), DripstoneError>
+    {
+        let (base_url, log) =
+            fake_http::start_logged(Arc::new(|_method: &str, path: &str, body: &str| {
+                let body: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+                match path {
+                    "/query" if body["filter"] == json!({ "doc_id": { "$eq": "a" } }) => {
+                        json!({ "matches": [{ "id": "a#0" }] })
+                    }
+                    "/query" => json!({ "matches": [{ "id": "a#0" }, { "id": "b#0" }] }),
+                    _ => json!({ "namespaces": {}, "dimension": 2 }),
+                }
+            }))?;
+        assert_eq!(
+            backend(base_url).await?.delete_document("a", None).await?,
+            1
+        );
+        assert_eq!(
+            fake_http::sent(&log, |path| path == "/vectors/delete", "/ids"),
+            [json!(["a#0"])]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_search_returns_the_nearest_chunks_that_match() -> Result<(), DripstoneError> {
+        let stored = Vectors::default();
+        let base_url = fake_http::start(Arc::new(move |_method: &str, path: &str, body: &str| {
+            let body: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+            match path {
+                "/vectors/upsert" => {
+                    for vector in elements(&body, "/vectors") {
+                        stored.add(&vector["id"], &vector["values"], &vector["metadata"]);
+                    }
+                    json!({})
+                }
+                "/query" => {
+                    let hits = stored.nearest(&body["vector"], &body["topK"], |_| true);
+                    let matches: Vec<Value> = hits
+                        .into_iter()
+                        .map(|(score, hit)| {
+                            json!({
+                                "id": hit.id,
+                                "score": score,
+                                "values": hit.values,
+                                "metadata": hit.metadata,
+                            })
+                        })
+                        .collect();
+                    json!({ "matches": matches })
+                }
+                _ => json!({ "namespaces": {}, "dimension": 2 }),
+            }
+        }))?;
+        check_filters(&backend(base_url).await?, "filters").await
     }
 }
