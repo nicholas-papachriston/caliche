@@ -15,7 +15,7 @@ Caliche is a Rust runtime for creating an agent. An agent sends a prompt to a mo
 - Runs tools on behalf of the model. The default tools are `fs`, `bash`, and `web_fetch`. See [Tools](docs/tools.md).
 - Keeps a session, which holds the messages and tool results of one conversation.
 - Serves sessions from the CLI, from an HTTP server started with `caliche --server`, and from a web UI on the same port as the server.
-- Runs shell and file tools inside an operating system sandbox: Seatbelt on macOS, Landlock on Linux, and a Job Object on Windows.
+- Runs shell and file tools inside an operating system sandbox: Seatbelt on macOS, Landlock on Linux (kernel 6.10 or newer), and a Job Object on Windows.
 - Checks every tool call against a policy before it runs. A policy can allow the call, ask you to approve it, or deny it.
 - Supports the Model Context Protocol in both directions. Caliche can serve its tools as an MCP server and can use tools from other MCP servers. See [MCP](docs/integrations/mcp.md).
 - Speaks the Agent Client Protocol over stdio, as the agent that an ACP client drives (`caliche --acp-stdio`) or as the client of another ACP agent. See [ACP](docs/integrations/acp.md).

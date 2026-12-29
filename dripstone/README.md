@@ -171,6 +171,10 @@ With `HashlineConfig::incremental_indexing` on, an ingest skips a chunk when its
 
 Earlier versions skipped on the hash alone. The default hash is one byte, so about 1 edit in 256 kept its hash and the old text stayed in the index. Chunks deleted from the backend were not stored again either. An index that was updated this way needs one repair: ingest every document again with this version.
 
+### Qdrant over gRPC: remove old copies
+
+Earlier versions of `QdrantBackend` did not replace a chunk that was stored again. They added a second copy, so a search can return the old text and the new text. This version replaces the chunk, and removes its older copies when it stores or deletes it. A chunk that is not stored again keeps its copies, and nothing removes them by itself. To repair an index, call `delete_document` for each document and ingest it again.
+
 ## Backend Selection
 
 | Use case | Backends |
@@ -222,6 +226,10 @@ This is a breaking change for these backends. Callers must change:
 - Milvus: Euclidean scores were `1 / (1 + squared distance)` and are now `1 / (1 + distance)`.
 - Qdrant (HTTP), S3 Vectors and DynamoDB: Euclidean scores were the raw distance (lower is better) and are now `1 / (1 + d)`. S3 Vectors cosine scores were clamped to [0, 1] and DynamoDB cosine scores to [-1, 1]; neither is clamped now.
 - Any caller that filtered these backends' Euclidean scores by a distance radius `r` keeps results with `score >= Metric::Euclidean.score(r)`.
+
+### Chroma: store lost edits
+
+Earlier versions of `ChromaBackend` did not replace a chunk that was stored again. Chroma kept the old text and the old vector, and the ingest reported success. This version replaces the chunk. The lost edits do not come back by themselves. To repair an index, call `delete_document` for each document and ingest it again.
 
 ## Distributed reads and durability
 
