@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 use redis::{AsyncCommands, IntoConnectionInfo, aio::MultiplexedConnection, cmd, pipe};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use crate::embedding::{
     DEFAULT_NAMESPACE, EmbeddingRecord, SearchOptions, SimilarityMetric, SimilarityResult,
@@ -47,15 +47,85 @@ impl RedisEmbeddingBackend {
         format!("{}{}:doc:{}", self.key_prefix, namespace, doc_id)
     }
 
-    fn namespace_from_key<'a>(&self, key: &'a str) -> Result<(&'a str, &'a str), DripstoneError> {
-        parse_embedding_key(&self.key_prefix, key)
-            .ok_or_else(|| DripstoneError::storage("unexpected redis embedding key"))
+    fn is_ambiguous(&self, key: &str) -> bool {
+        is_ambiguous_key(&self.key_prefix, key)
     }
 
-    /// Embedding hashes use `:vec:`. Document-id sets use `:doc:` and must not be
-    /// counted or read with HGET (WRONGTYPE).
-    fn is_embedding_hash_key(&self, key: &str) -> bool {
-        parse_embedding_key(&self.key_prefix, key).is_some()
+    /// The namespace of the embedding at `key`, or `None` if `key` holds no
+    /// embedding. The name of the key can leave it open; then the hash says it.
+    async fn owner(&self, key: &str) -> Result<Option<String>, DripstoneError> {
+        let named = parse_embedding_key(&self.key_prefix, key).map(|(name, _)| name.to_owned());
+        if !self.is_ambiguous(key) {
+            return Ok(named);
+        }
+        let mut conn = self.connection.clone();
+        let kind: String = cmd("TYPE").arg(key).query_async(&mut conn).await?;
+        if kind != "hash" {
+            return Ok(None);
+        }
+        let stored: Option<String> = conn.hget(key, "namespace").await?;
+        Ok(stored.or(named))
+    }
+
+    /// Whether a command for `key` in `namespace` can touch what is there.
+    async fn is_of(&self, key: &str, namespace: &str) -> Result<bool, DripstoneError> {
+        Ok(!self.is_ambiguous(key) || self.owner(key).await?.as_deref() == Some(namespace))
+    }
+
+    /// The keys of the embeddings in `namespace`, or of all, with the namespace
+    /// of each.
+    async fn embedding_keys(
+        &self,
+        namespace: Option<&str>,
+    ) -> Result<Vec<(String, String)>, DripstoneError> {
+        let pattern = namespace.map_or_else(|| self.pattern_of_all(), |ns| self.pattern(ns, "vec"));
+        let mut keys = Vec::new();
+        for key in self.scan_keys(&pattern).await? {
+            if let Some(owner) = self.owner(&key).await?
+                && namespace.is_none_or(|namespace| namespace == owner)
+            {
+                keys.push((key, owner));
+            }
+        }
+        Ok(keys)
+    }
+
+    /// The document ID in the metadata of the embedding at `key`.
+    async fn document_of(&self, key: &str) -> Result<Option<String>, DripstoneError> {
+        let mut conn = self.connection.clone();
+        let metadata: Option<String> = conn.hget(key, "metadata").await?;
+        Ok(metadata.as_deref().and_then(doc_id_from_metadata_json))
+    }
+
+    /// Fail if `key` holds something else than `namespace` would write there,
+    /// or if another namespace writes to it in the same call. `claimed` has the
+    /// kind and namespace of the keys that the call writes.
+    async fn check_free(
+        &self,
+        claimed: &mut HashMap<String, (&'static str, String)>,
+        key: &str,
+        kind: &'static str,
+        namespace: &str,
+    ) -> Result<(), DripstoneError> {
+        if !self.is_ambiguous(key) {
+            return Ok(());
+        }
+        let mut conn = self.connection.clone();
+        let found: String = cmd("TYPE").arg(key).query_async(&mut conn).await?;
+        let is_free = found == "none"
+            || found == kind && (kind != "hash" || self.is_of(key, namespace).await?);
+        let (first_kind, first_namespace) = claimed
+            .entry(key.to_owned())
+            .or_insert_with(|| (kind, namespace.to_owned()));
+        let is_alone =
+            *first_kind == kind && (kind != "hash" || first_namespace.as_str() == namespace);
+        if is_free && is_alone {
+            return Ok(());
+        }
+        Err(DripstoneError::storage(format!(
+            "the Redis key {key} is in use by another namespace; do not use `:vec:` or `:doc:` \
+             in the name of a namespace or the ID of a document"
+        )))
     }
 
     /// The `SCAN` pattern for the keys of one kind in `namespace`.
@@ -104,8 +174,11 @@ impl RedisEmbeddingBackend {
         let mut pipeline = pipe();
         pipeline.atomic();
 
+        let mut claimed = HashMap::new();
         for record in &mut records {
             let payload = self.prepare_payload(record)?;
+            self.check_free(&mut claimed, &payload.key, "hash", &payload.namespace)
+                .await?;
 
             // Maintain a doc_id -> embedding_ids index for efficient delete_document.
             // Must happen before we move `payload.namespace` into the HSET command.
@@ -116,6 +189,8 @@ impl RedisEmbeddingBackend {
                 .and_then(|v| v.as_str())
             {
                 let doc_key = self.build_doc_key(payload.namespace.as_str(), doc_id);
+                self.check_free(&mut claimed, &doc_key, "set", &payload.namespace)
+                    .await?;
                 let mut sadd = cmd("SADD");
                 sadd.arg(doc_key).arg(record.id.as_ref());
                 pipeline.add_command(sadd);
@@ -176,15 +251,11 @@ impl RedisEmbeddingBackend {
         namespace: Option<&str>,
     ) -> Result<Vec<EmbeddingRecord>, DripstoneError> {
         let ns = namespace.unwrap_or(DEFAULT_NAMESPACE);
-        let pattern = self.pattern(ns, "vec");
-        let keys = self.scan_keys(&pattern).await?;
+        let keys = self.embedding_keys(Some(ns)).await?;
         let mut conn = self.connection.clone();
         let mut records = Vec::with_capacity(keys.len());
-        for key in keys {
-            if !self.is_embedding_hash_key(&key) {
-                continue;
-            }
-            if let Some(record) = self.fetch_record(&mut conn, &key).await? {
+        for (key, _) in keys {
+            if let Some(record) = self.fetch_record(&mut conn, &key, ns).await? {
                 records.push(record);
             }
         }
@@ -195,13 +266,15 @@ impl RedisEmbeddingBackend {
         &self,
         conn: &mut MultiplexedConnection,
         key: &str,
+        namespace: &str,
     ) -> Result<Option<EmbeddingRecord>, DripstoneError> {
         let exists: bool = conn.exists(key).await.map_err(DripstoneError::from)?;
         if !exists {
             return Ok(None);
         }
 
-        let (namespace, identifier) = self.namespace_from_key(key)?;
+        let start = self.build_key(namespace, "");
+        let identifier = key.strip_prefix(start.as_str()).unwrap_or(key);
 
         let vector_bytes: Vec<u8> = conn
             .hget(key, "vector")
@@ -250,32 +323,45 @@ impl RedisEmbeddingBackend {
         &self,
         namespace: Option<&str>,
     ) -> Result<usize, DripstoneError> {
-        let pattern = namespace.map_or_else(|| self.pattern_of_all(), |ns| self.pattern(ns, "vec"));
-        let keys = self.scan_keys(&pattern).await?;
-        Ok(keys
-            .into_iter()
-            .filter(|k| self.is_embedding_hash_key(k))
-            .count())
+        Ok(self.embedding_keys(namespace).await?.len())
     }
 
     pub(crate) async fn list_namespaces(&self) -> Result<Vec<String>, DripstoneError> {
-        let keys = self.scan_keys(&self.pattern_of_all()).await?;
-        let mut namespaces = BTreeSet::new();
-        for key in keys {
-            let (namespace, _) = self.namespace_from_key(key.as_str())?;
-            namespaces.insert(namespace.to_owned());
-        }
+        let keys = self.embedding_keys(None).await?;
+        let namespaces: BTreeSet<String> = keys.into_iter().map(|(_, owner)| owner).collect();
         Ok(namespaces.into_iter().collect())
     }
 
     pub(crate) async fn flush_namespace(&self, namespace: &str) -> Result<(), DripstoneError> {
-        let mut keys = self.scan_keys(&self.pattern(namespace, "vec")).await?;
-        keys.extend(self.scan_keys(&self.pattern(namespace, "doc")).await?);
-        let mut conn = self.connection.clone();
+        let embeddings = self.embedding_keys(Some(namespace)).await?;
+        let mut keys: Vec<String> = embeddings.into_iter().map(|(key, _)| key).collect();
+        let sets = self.scan_keys(&self.pattern(namespace, "doc")).await?;
+        let (shared, own): (Vec<String>, Vec<String>) =
+            sets.into_iter().partition(|key| self.is_ambiguous(key));
+        let mut pipeline = pipe();
+        pipeline.atomic();
+        if !shared.is_empty() {
+            // The name leaves open whose set it is, so only the IDs of this
+            // namespace leave it.
+            let start = self.build_key(namespace, "");
+            for key in &keys {
+                if let Some(id) = key.strip_prefix(start.as_str())
+                    && let Some(doc_id) = self.document_of(key).await?
+                {
+                    let doc_key = self.build_doc_key(namespace, &doc_id);
+                    if shared.contains(&doc_key) {
+                        pipeline.srem(doc_key, id).ignore();
+                    }
+                }
+            }
+        }
+        keys.extend(own);
         if keys.is_empty() {
             return Ok(());
         }
-        let _: () = conn.del(keys).await?;
+        pipeline.del(keys).ignore();
+        let mut conn = self.connection.clone();
+        let _: () = pipeline.query_async(&mut conn).await?;
         Ok(())
     }
 
@@ -354,6 +440,18 @@ fn parse_embedding_key<'a>(prefix: &str, key: &'a str) -> Option<(&'a str, &'a s
     } else {
         Some((namespace, id))
     }
+}
+
+/// Whether another namespace can have a key of the same name: `team` with the
+/// ID `b:vec:c`, and `team:vec:b` with the ID `c`.
+fn is_ambiguous_key(prefix: &str, key: &str) -> bool {
+    let rest = key.strip_prefix(prefix).unwrap_or(key);
+    let mut places = [":vec:", ":doc:"]
+        .into_iter()
+        .flat_map(|mark| [rest.find(mark), rest.rfind(mark)])
+        .flatten();
+    let first = places.next();
+    places.any(|place| Some(place) != first)
 }
 
 fn doc_id_from_metadata_json(metadata: &str) -> Option<String> {
@@ -452,8 +550,11 @@ impl Backend for RedisBackend {
     ) -> Result<Option<Chunk>, DripstoneError> {
         let ns = namespace.unwrap_or(DEFAULT_NAMESPACE);
         let key = self.inner.build_key(ns, id);
+        if !self.inner.is_of(&key, ns).await? {
+            return Ok(None);
+        }
         let mut conn = self.inner.connection.clone();
-        let record = self.inner.fetch_record(&mut conn, &key).await?;
+        let record = self.inner.fetch_record(&mut conn, &key, ns).await?;
         match record {
             Some(r) => Ok(Some(chunk_envelope::decode_chunk(&r, None)?)),
             None => Ok(None),
@@ -463,12 +564,11 @@ impl Backend for RedisBackend {
     async fn delete(&self, id: &str, namespace: Option<&str>) -> Result<(), DripstoneError> {
         let ns = namespace.unwrap_or(DEFAULT_NAMESPACE);
         let key = self.inner.build_key(ns, id);
+        if !self.inner.is_of(&key, ns).await? {
+            return Ok(());
+        }
         let mut conn = self.inner.connection.clone();
-        let metadata: Option<String> = conn
-            .hget(&key, "metadata")
-            .await
-            .map_err(DripstoneError::from)?;
-        let doc_id = metadata.as_deref().and_then(doc_id_from_metadata_json);
+        let doc_id = self.inner.document_of(&key).await?;
 
         let mut pipeline = pipe();
         pipeline.atomic();
@@ -493,7 +593,25 @@ impl Backend for RedisBackend {
         let doc_key = self.inner.build_doc_key(ns, doc_id);
         let mut conn = self.inner.connection.clone();
 
-        let ids: Vec<String> = conn.smembers(doc_key.as_str()).await?;
+        let is_shared = self.inner.is_ambiguous(&doc_key);
+        if is_shared {
+            let kind: String = cmd("TYPE").arg(&doc_key).query_async(&mut conn).await?;
+            if kind != "set" {
+                return Ok(0);
+            }
+        }
+        let mut ids = Vec::new();
+        let stored: Vec<String> = conn.smembers(doc_key.as_str()).await?;
+        for id in stored {
+            // The chunk can be one of another namespace, and a shared set can
+            // also hold its IDs.
+            let key = self.inner.build_key(ns, &id);
+            if self.inner.is_of(&key, ns).await?
+                && (!is_shared || self.inner.document_of(&key).await?.as_deref() == Some(doc_id))
+            {
+                ids.push(id);
+            }
+        }
         if ids.is_empty() {
             return Ok(0);
         }
@@ -501,16 +619,14 @@ impl Backend for RedisBackend {
         let mut pipeline = pipe();
         pipeline.atomic();
         for id in &ids {
-            let key = self.inner.build_key(ns, id.as_str());
-            let mut del = cmd("DEL");
-            del.arg(key);
-            pipeline.add_command(del);
+            pipeline.del(self.inner.build_key(ns, id)).ignore();
         }
-        let mut del_doc = cmd("DEL");
-        del_doc.arg(doc_key);
-        pipeline.add_command(del_doc);
-
-        let _: Vec<usize> = pipeline.query_async(&mut conn).await?;
+        if is_shared {
+            pipeline.srem(&doc_key, &ids).ignore();
+        } else {
+            pipeline.del(&doc_key).ignore();
+        }
+        let _: () = pipeline.query_async(&mut conn).await?;
         Ok(ids.len())
     }
 
@@ -588,7 +704,10 @@ impl Backend for RedisBackend {
 
 #[cfg(test)]
 mod key_tests {
-    use super::{doc_id_from_metadata_json, embedding_key, escape_pattern, parse_embedding_key};
+    use super::{
+        doc_id_from_metadata_json, embedding_key, escape_pattern, is_ambiguous_key,
+        parse_embedding_key,
+    };
 
     #[test]
     fn embedding_ids_that_look_like_doc_keys_stay_embeddings() {
@@ -598,6 +717,21 @@ mod key_tests {
         assert_eq!(parse_embedding_key(prefix, &key), Some(("demo", "doc:10")));
         let doc_set = format!("{prefix}demo:doc:document-1");
         assert_eq!(parse_embedding_key(prefix, &doc_set), None);
+    }
+
+    #[test]
+    fn two_namespaces_can_have_a_key_of_the_same_name() {
+        for key in [
+            "vf:a:vec:b:vec:c",
+            "vf:a:vec:vec:c",
+            "vf:a:doc:b:vec:c",
+            "vf:a:vec:doc:c",
+        ] {
+            assert!(is_ambiguous_key("vf:", key), "{key}");
+        }
+        for key in ["vf:a:vec:c", "vf:a:b:doc:c", "vf:vec:vec:c"] {
+            assert!(!is_ambiguous_key("vf:", key), "{key}");
+        }
     }
 
     #[test]

@@ -434,3 +434,12 @@ fn classify_reqwest_error(error: &reqwest::Error) -> RetryError {
         }
     }
 }
+
+/// True when the server answered with status 404. The text of another answer
+/// can say "not found" too, such as a refused filter on a field without an index.
+#[cfg(any(feature = "qdrant-backend", feature = "weaviate-backend"))]
+pub(crate) fn is_missing(error: &DripstoneError) -> bool {
+    // `HttpClient` puts the status in front of the text of the server.
+    matches!(error, DripstoneError::Storage { message, .. }
+        if message.starts_with("permanent error: HTTP 404:"))
+}

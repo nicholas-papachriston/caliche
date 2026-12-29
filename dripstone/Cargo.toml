@@ -410,6 +410,10 @@ name = "live_aws"
 required-features = ["coldforge-backend", "memory-backend"]
 
 [[example]]
+name = "weaviate_copy_shared_class_example"
+required-features = ["weaviate-backend"]
+
+[[example]]
 name = "filter_dsl_example"
 required-features = ["memory-backend"]
 
