@@ -195,8 +195,8 @@ async fn read_records_back() -> Result<(), DripstoneError> {
         ])
     );
     let close = Filter::Equal {
-        field: "doc_id".to_string(),
-        value: json!("close"),
+        field: "group".to_string(),
+        value: json!("right"),
     };
     assert_eq!(
         search(&backend, SMALL, Metric::Cosine, Some(close)).await?,
