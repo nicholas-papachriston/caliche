@@ -98,7 +98,7 @@ NEO4J_PASSWORD=password
 ```
 
 `caliche_graph` is not a superuser. Never put the `postgres` superuser in
-`AGE_URL`: a query runs with the rights of the role that connects. The `age`
+`AGE_URL`: a query runs with the rights of the role that connects. The `age-db`
 service creates `caliche_graph` with `scripts/age-app-role.sh` when it
 creates a new data directory.
 
@@ -107,7 +107,7 @@ For a data directory made before the role existed, first run the script once
 and name each graph the application uses; it is safe to run again:
 
 ```bash
-docker compose -f docker-compose.example.yml exec age \
+docker compose -f docker-compose.example.yml exec age-db \
   bash /docker-entrypoint-initdb.d/10-age-app-role.sh <graph>...
 ```
 

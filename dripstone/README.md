@@ -469,16 +469,19 @@ unnamed ones: `docker volume prune`, `docker system prune --volumes`, `down -v`,
 and `docker rm -v`.
 
 **You must move existing data once**, one service at a time. Set `service` at
-the top of the block. The move saves the data to a tar file, which is also the
-backup, and puts it on the new volume while the service is stopped. It only
-reads the old volume. If the new volume already holds data, it stops and changes
-nothing. If the move fails, run it again before any `up`.
+the top of the block to `postgres`, `age` or `neo4j`, and leave `source` empty
+to take the data of the old container. The move saves the data to a tar file,
+which is also the backup, and puts it on the new volume while the service is
+stopped. It only reads the old volume. If the new volume already holds data, it
+stops and changes nothing. If the move fails, run it again before any `up`. If
+you started the new service after a failed move, copy the data that it stored
+since before you run the move again: the move deletes it.
 
 ```bash
 (
   set -e
-  service=postgres # or: age, neo4j
-  source=          # empty: take the data of the old container
+  service=postgres
+  source=
   compose() { COMPOSE_REMOVE_ORPHANS=0 docker compose -f docker-compose.example.yml "$@"; }
   case $service in
     postgres | age) data=/var/lib/postgresql/data main=PG_VERSION ;;

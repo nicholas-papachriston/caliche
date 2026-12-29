@@ -292,10 +292,10 @@ NEO4J_PASSWORD=password
 To start local graph services:
 
 ```bash
-docker compose up -d age neo4j
+docker compose up -d age-db neo4j-db
 ```
 
-`AGE_URL` names `caliche_graph`, a role that is not a superuser. The `age`
+`AGE_URL` names `caliche_graph`, a role that is not a superuser. The `age-db`
 service creates it when it creates a new data directory, with the password
 from `STACK_AGE_APP_PASSWORD` (default `caliche_dev_age_app`). The
 `postgres` superuser is for administration only. Never put it in `AGE_URL`:
@@ -306,8 +306,8 @@ A data directory made before this role existed does not have it. Create it,
 and hand it each graph the application uses, with:
 
 ```bash
-STACK_AGE_APP_PASSWORD=<password> docker compose up -d age
-docker compose exec age bash /docker-entrypoint-initdb.d/10-age-app-role.sh <graph>...
+STACK_AGE_APP_PASSWORD=<password> docker compose up -d age-db
+docker compose exec age-db bash /docker-entrypoint-initdb.d/10-age-app-role.sh <graph>...
 ```
 
 Then change `AGE_URL` to the `caliche_graph` role. The script is safe to run
