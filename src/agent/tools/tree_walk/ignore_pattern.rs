@@ -19,6 +19,17 @@ pub(super) enum Case {
     Folded,
 }
 
+/// How far a `**` reaches that comes right after the plain letters a
+/// pattern starts with, as in `a**/b`. git versions differ here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum LeadingStars {
+    /// Two regular asterisks, as gitignore(5) says: it stays in one name.
+    OneName,
+    /// As a `**` that starts a part of the path, as git 2.47 reads it. This
+    /// matches all that [`LeadingStars::OneName`] matches.
+    CrossDirs,
+}
+
 /// A POSIX character class inside brackets, ASCII only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Posix {
@@ -106,10 +117,10 @@ enum Token {
     One,
     /// `*`: any run of bytes without a `/`.
     Star,
-    /// `**/` at the start or after a `/`: zero or more whole directories.
+    /// `**/` at the start of a part: zero or more whole directories.
     Dirs,
-    /// `**` at the end, or before an escaped `/`, at the start or after a
-    /// `/`: any run of bytes, `/` among them.
+    /// `**` at the end, or before an escaped `/`, at the start of a part:
+    /// any run of bytes, `/` among them.
     Any,
     /// A bracket expression: one byte other than `/`.
     Class { negated: bool, members: Vec<Member> },
@@ -141,7 +152,7 @@ impl Glob {
     /// Compile `pattern`, in time linear in its length. `None` when it can
     /// match nothing: a bracket with no closing `]`, an unknown POSIX
     /// class name, or a backslash at the end.
-    pub(super) fn compile(pattern: &[u8]) -> Option<Self> {
+    pub(super) fn compile(pattern: &[u8], stars: LeadingStars) -> Option<Self> {
         let closes = next_closes(pattern);
         let mut tokens = Vec::new();
         let mut at = 0;
@@ -158,7 +169,7 @@ impl Glob {
                     tokens.push(Token::One);
                     at += 1;
                 }
-                b'*' => at = star(pattern, at, &mut tokens),
+                b'*' => at = star(pattern, at, stars, &mut tokens),
                 b'[' => {
                     let (class, next) = class(pattern, &closes, at + 1)?;
                     tokens.push(class);
@@ -290,14 +301,18 @@ fn next_closes(pattern: &[u8]) -> Vec<Option<usize>> {
 /// Compile the run of `*` at `at`; returns the index after it. A run of
 /// two or more that starts a part of the path crosses directories, as git
 /// reads it: before a `/` as whole directories, at the end or before an
-/// escaped `/` as any bytes. Any other run is one `*`.
-fn star(pattern: &[u8], at: usize, tokens: &mut Vec<Token>) -> usize {
+/// escaped `/` as any bytes. With [`LeadingStars::CrossDirs`] so does a run
+/// with only plain bytes before it. Any other run is one `*`.
+fn star(pattern: &[u8], at: usize, stars: LeadingStars, tokens: &mut Vec<Token>) -> usize {
     let run = pattern[at..]
         .iter()
         .take_while(|&&byte| byte == b'*')
         .count();
     let end = at + run;
-    let starts_part = at == 0 || pattern[at - 1] == b'/';
+    let starts_part = at == 0
+        || pattern[at - 1] == b'/'
+        || (stars == LeadingStars::CrossDirs
+            && !pattern[..at].iter().any(|byte| b"*?[\\".contains(byte)));
     let after = (pattern.get(end), pattern.get(end + 1));
     match (run >= 2 && starts_part, after) {
         (true, (Some(b'/'), _)) => {
@@ -442,11 +457,15 @@ fn one(token: &Token, byte: u8, case: Case) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Case, Glob, Scratch};
+    use super::{Case, Glob, LeadingStars, Scratch};
+
+    fn hits_with(pattern: &str, text: &str, case: Case, stars: LeadingStars) -> bool {
+        Glob::compile(pattern.as_bytes(), stars)
+            .is_some_and(|glob| glob.matches(text.as_bytes(), case, &mut Scratch::default()))
+    }
 
     fn hits(pattern: &str, text: &str, case: Case) -> bool {
-        Glob::compile(pattern.as_bytes())
-            .is_some_and(|glob| glob.matches(text.as_bytes(), case, &mut Scratch::default()))
+        hits_with(pattern, text, case, LeadingStars::OneName)
     }
 
     #[test]
@@ -526,6 +545,36 @@ mod tests {
         assert!(!hits("a**/b", "a/x/b", exact));
     }
 
+    /// The two readings of a `**` after the plain letters that start a
+    /// pattern, each as (pattern, path, one name, across directories). A
+    /// wildcard or an escape before the `**` leaves one reading.
+    #[test]
+    fn stars_after_leading_letters_have_two_readings() {
+        for (pattern, path, one_name, cross_dirs) in [
+            ("a**/b", "ax/b", true, true),
+            ("a**/b", "a/b", true, true),
+            ("a**/b", "a/x/b", false, true),
+            ("a**/b", "a/x/y/b", false, true),
+            ("a**/b", "ab", false, true),
+            ("a**/b", "a/xb", false, false),
+            ("d/a**/b", "d/a/x/b", false, true),
+            ("a***/b", "a/x/b", false, true),
+            ("a**\\/b", "a/x/b", false, true),
+            ("a**x/b", "a/yx/b", false, false),
+            ("?**/b", "a/x/b", false, false),
+            ("*a**/b", "a/x/b", false, false),
+            ("\\a**/b", "a/x/b", false, false),
+            ("[a]**/b", "a/x/b", false, false),
+        ] {
+            let read = |stars| hits_with(pattern, path, Case::Exact, stars);
+            assert_eq!(
+                (read(LeadingStars::OneName), read(LeadingStars::CrossDirs)),
+                (one_name, cross_dirs),
+                "{pattern} {path}"
+            );
+        }
+    }
+
     /// `**` before an escaped `/` crosses directories but needs at least
     /// one, as git reads it.
     #[test]
@@ -553,7 +602,7 @@ mod tests {
     fn a_long_chain_of_double_stars_matches_on_a_flat_stack() {
         let mut pattern = "**/".repeat(1 << 20);
         pattern.push_str("zz");
-        let glob = Glob::compile(pattern.as_bytes()).expect("compiles");
+        let glob = Glob::compile(pattern.as_bytes(), LeadingStars::OneName).expect("compiles");
         let run = std::thread::Builder::new()
             .stack_size(64 * 1024)
             .spawn(move || {
@@ -576,15 +625,17 @@ mod tests {
         let mut pattern = b"[".to_vec();
         pattern.extend(b"[:".repeat(1 << 20));
         let start = std::time::Instant::now();
-        assert!(Glob::compile(&pattern).is_none());
+        assert!(Glob::compile(&pattern, LeadingStars::OneName).is_none());
         let mut closed = b"[".to_vec();
         closed.extend(b"[:x".repeat(1 << 18));
         closed.extend(b"]y");
-        assert!(Glob::compile(&closed).is_some_and(|glob| glob.matches(
-            b"xy",
-            Case::Exact,
-            &mut Scratch::default()
-        )));
+        assert!(
+            Glob::compile(&closed, LeadingStars::OneName).is_some_and(|glob| glob.matches(
+                b"xy",
+                Case::Exact,
+                &mut Scratch::default()
+            ))
+        );
         assert!(start.elapsed() < std::time::Duration::from_secs(5));
     }
 }

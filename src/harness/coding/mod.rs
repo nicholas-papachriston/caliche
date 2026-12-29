@@ -790,6 +790,8 @@ mod tests {
     /// A submodule gitfile pointing at a git dir with a planted fsmonitor
     /// (the sandbox-side attack) runs nothing through the agent's reads,
     /// which do not enter submodules, so the dirty submodule is not listed.
+    /// On Linux the sandbox refuses the workspace, because it could write that
+    /// git dir.
     #[cfg(all(unix, feature = "tools-git"))]
     #[tokio::test]
     async fn agent_git_reads_ignore_a_planted_submodule_fsmonitor() {
@@ -847,13 +849,24 @@ mod tests {
         .expect("gitfile");
         std::fs::write(root.join("sub/new.txt"), "x").expect("dirty submodule");
 
-        let dirty = git_dirty_files(&root).await.expect("dirty files");
+        let dirty = git_dirty_files(&root).await.map_err(|err| err.to_string());
         let mut context = crate::harness::context::ContextManager::new(root.clone());
         let git_context = context.refresh_git_context().await.expect("git context");
 
         assert!(!marker.exists(), "planted fsmonitor ran");
-        assert_eq!(dirty, Vec::<PathBuf>::new());
-        assert!(git_context.is_some());
+        if cfg!(target_os = "linux") {
+            assert_eq!(
+                dirty,
+                Err(format!(
+                    "failed to read git status: git dir {} is inside the workspace outside its .git, so the sandbox could write it; refusing to run",
+                    evil.display()
+                ))
+            );
+            assert!(git_context.is_none());
+        } else {
+            assert_eq!(dirty, Ok(Vec::<PathBuf>::new()));
+            assert!(git_context.is_some());
+        }
     }
 
     use super::*;

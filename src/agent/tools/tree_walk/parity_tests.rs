@@ -344,6 +344,35 @@ pub(super) fn oracle_git() -> std::process::Command {
     command
 }
 
+/// Whether the installed git reads a `**` after the plain letters that
+/// start a pattern as one that crosses directories: with `a**/b` it then
+/// matches `a/x/b`. git 2.47 does, and newer versions do not. The walks
+/// respect both readings, so what a test expects depends on its git.
+#[expect(clippy::expect_used, reason = "test helper panics with context")]
+fn git_stars_cross_dirs() -> bool {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let (repo, _) = git_repo(&tmp.path().canonicalize().expect("top"));
+    std::fs::write(repo.join(".gitignore"), "a**/b\n").expect(".gitignore");
+    let status = oracle_git()
+        .args(["check-ignore", "-q", "a/x/b"])
+        .current_dir(&repo)
+        .status()
+        .expect("git check-ignore");
+    // 0 when the path is ignored, 1 when it is not, else an error.
+    assert!(
+        matches!(status.code(), Some(0 | 1)),
+        "git check-ignore: {status}"
+    );
+    status.success()
+}
+
+/// Whether `pattern` starts with plain letters and a `**` right after them.
+fn stars_after_letters(pattern: &str) -> bool {
+    let body = pattern.strip_prefix('/').unwrap_or(pattern);
+    body.find(['*', '?', '[', '\\'])
+        .is_some_and(|at| at > 0 && body[at..].starts_with("**") && !body[..at].ends_with('/'))
+}
+
 /// The untracked files git lists in the repository `repo` with the global
 /// excludes file `global`. Hidden names are left out, since the walk never
 /// lists them, and so is a nested repository, which git lists as a
@@ -861,14 +890,69 @@ fn caliche_only_differences() -> Vec<ReferenceDifference> {
 
 /// The walks hide every file a reference hides in `.ignore` and
 /// `.caliche_ignore`, for every case in [`ENCODINGS`] and [`SYNTAX`], and
-/// hide no file that no reference hides.
+/// hide no file that no reference hides, but for the file that only the
+/// other reading of `glued-dstar` matches.
 ///
 /// Limit: the crate half of the reference is the same `ignore` crate
 /// builder the walks use, so this test cannot find a file the walks hide
 /// that no reference hides; git is the independent half.
 #[test]
 fn the_walks_read_caliche_ignore_files_as_their_references_do() {
-    assert_eq!(caliche_only_differences(), reference_rows(&[]));
+    let files: &[&str] = &["a/x/b"];
+    let other_reading: [(&str, &'static str, &[&str], &[&str]); 3] = [
+        (".ignore glued-dstar", "tools", &[], files),
+        (".ignore glued-dstar", "index", &[], files),
+        (".caliche_ignore glued-dstar", "index", &[], files),
+    ];
+    let expected = if git_stars_cross_dirs() {
+        reference_rows(&[])
+    } else {
+        reference_rows(&other_reading)
+    };
+    assert_eq!(caliche_only_differences(), expected);
+}
+
+/// Both readings of a `**` after leading letters count in every walk and
+/// with every git: a pattern hides `doc/old/page` and `docpage`, which only
+/// the reading across directories matches, and `docs/page`, which both
+/// match. An exception brings back `notes/a.txt`, which both match, and not
+/// `note/x/a.txt`, which stays hidden by the reading in one name.
+#[test]
+fn the_walks_respect_both_readings_of_stars_after_letters() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let (repo, global) = git_repo(&tmp.path().canonicalize().expect("top"));
+    std::fs::write(
+        repo.join(".gitignore"),
+        "doc**/page\n*.txt\n!note**/a.txt\n",
+    )
+    .expect(".gitignore");
+    for name in [
+        "doc/old/page",
+        "doc/old/other",
+        "docpage",
+        "docs/page",
+        "docs/other",
+        "note/x/a.txt",
+        "notes/a.txt",
+        "notes/b.txt",
+    ] {
+        let path = repo.join(name);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("dirs");
+        std::fs::write(path, "x").expect("file");
+    }
+
+    let listed = [Ignores::Tools, Ignores::RepoMap, Ignores::Index]
+        .map(|ignores| walk_listed(&repo, &global, ignores));
+
+    let expected: BTreeSet<String> = ["doc/old/other", "docs/other", "notes/a.txt"]
+        .map(str::to_owned)
+        .into();
+    assert_eq!(
+        listed,
+        [expected.clone(), expected.clone(), expected.clone()]
+    );
+    let git = git_listed(&repo, &global);
+    assert!(expected.is_subset(&git), "git hides a listed file: {git:?}");
 }
 
 /// The cases where the walks hide files git lists in a git ignore
@@ -910,10 +994,19 @@ const GIT_SOURCE_OVER_HIDES: [(&str, &[&str]); 27] = [
 /// hides.
 #[test]
 fn the_walks_read_ignore_file_encodings_as_git_does() {
+    // The other reading of this case hides a file that git may list.
+    let other_reading: &[(&str, &[&str])] = if git_stars_cross_dirs() {
+        &[]
+    } else {
+        &[("glued-dstar", &["a/x/b"])]
+    };
     let mut expected = Vec::new();
     for source in ["global", "info/exclude", ".gitignore"] {
         for (case, _, _) in ENCODINGS.iter().chain(&SYNTAX) {
-            let over = GIT_SOURCE_OVER_HIDES.iter().find(|(name, _)| name == case);
+            let over = GIT_SOURCE_OVER_HIDES
+                .iter()
+                .chain(other_reading)
+                .find(|(name, _)| name == case);
             for walk in ["tools", "index"] {
                 if let Some((_, files)) = over {
                     expected.push((format!("{source} {case}"), walk, *files));
@@ -1225,6 +1318,7 @@ fn drawn_differences(seed: u64, fold: bool) -> Vec<(String, Vec<String>, Vec<Str
         .status()
         .expect("git config");
     assert!(status.success(), "git config core.ignorecase: {status}");
+    let both_readings = git_stars_cross_dirs();
     let cases = drawn_cases(seed, 800);
     for (index, (pattern, paths)) in cases.iter().enumerate() {
         let dir = repo.join(format!("c{index}"));
@@ -1287,6 +1381,8 @@ fn drawn_differences(seed: u64, fold: bool) -> Vec<(String, Vec<String>, Vec<Str
             let only_ref: Vec<String> = by_ref
                 .iter()
                 .filter(|name| !by_walk.contains(name))
+                // The walk also hides what the other reading matches.
+                .filter(|_| both_readings || !stars_after_letters(&pattern))
                 .cloned()
                 .collect();
             let only_walk: Vec<String> = by_walk

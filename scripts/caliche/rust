@@ -241,7 +241,8 @@ run_workspace_tests() {
 LINUX_TEST_IMAGE="rust@sha256:197e079cca950a0a98a9f397bc58ba4a2f5880904437a92cd43c02bf42245401"
 # One test from each Linux-only area: Landlock with TCP rules, the git
 # guard, hardening, fork safety, and the two /proc parsers. Also every
-# test that runs git inside Landlock, and the refusal of git write ops.
+# test that runs git inside Landlock, the refusal of git write ops, and the
+# CLI tests that run a command in the sandbox.
 LINUX_SENTINEL_TESTS=(
   git_reads_the_checked_repository_inside_the_sandbox
   a_link_swapped_into_the_git_dir_after_the_check_is_not_read
@@ -255,6 +256,12 @@ LINUX_SENTINEL_TESTS=(
   exec_cannot_change_the_workspace_git_dir
   read_only_root_denies_a_write_the_parent_can_make
   landlock_allows_an_inside_write_and_denies_an_outside_write
+  git_diff_refuses_a_repository_that_names_a_program
+  git_status_reads_only_the_workspace_repository
+  early_exit_keeps_a_task_recorded_before_it
+  sigterm_keeps_a_task_recorded_before_it
+  second_ctrl_c_keeps_a_task_recorded_before_it
+  server_sigterm_keeps_a_task_recorded_during_the_drain
   parses_listen_inodes_and_stat_start_token
   parse_meminfo_reads_keys
 )
@@ -331,7 +338,8 @@ run_linux_tests() {
       : >"$log"
       run() { "$@" 2>&1 | tee -a "$log"; [[ "${PIPESTATUS[0]}" -eq 0 ]] || status=1; }
       run cargo test --locked -p caliche_sandbox --no-fail-fast --features "'"$SANDBOX_FEATURES"'"
-      run cargo test --locked -p caliche_cli --lib -- server_registry::tests::
+      run cargo test --locked -p caliche_cli --lib -- server_registry::tests:: context_refs::link_tests::
+      run cargo test --locked -p caliche_cli --test task_ledger_shutdown
       run cargo test --locked -p dripstone --lib --features model-download -- loader::resources::tests::
       # A filter that matches nothing, or a probe that ignores a test,
       # still exits 0. These must have run and passed.
