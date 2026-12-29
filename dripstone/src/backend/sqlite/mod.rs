@@ -381,8 +381,11 @@ impl SqliteBackend {
             MemoryStrategy::LoadAll
             | MemoryStrategy::LazyLRU { .. }
             | MemoryStrategy::WriteThrough { .. } => {
-                self.evict_lru_if_needed();
                 let key = ChunkKey::new(&chunk.id, chunk.namespace.as_deref());
+                // A chunk that is replaced needs no room.
+                if !self.cache.contains_key(&key) {
+                    self.evict_lru_if_needed();
+                }
                 self.cache
                     .insert(key, CachedChunk::new(chunk, self.get_ttl_secs()));
             }
