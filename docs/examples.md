@@ -61,7 +61,7 @@ cargo run -p dripstone --example graph_age_neo4j_example --features "graph-age,g
 With the default example configuration, start the local graph services first:
 
 ```bash
-docker compose up -d age neo4j
+docker compose up -d age-db neo4j-db
 ```
 
 ## JavaScript and Python examples

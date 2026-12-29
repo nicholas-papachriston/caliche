@@ -293,25 +293,34 @@ services:
       - caliche-net
     restart: "no"
 
-  postgres:
+  # Earlier versions of this file named postgres-db, age-db and neo4j-db
+  # postgres, age and neo4j, and kept their data on unnamed volumes, which the
+  # next container does not use. The new names make Compose leave the old
+  # containers in place as orphans, so a plain `up` does not replace them.
+  # The health checks use TCP: during its first start PostgreSQL runs a server
+  # without TCP that stops again.
+  postgres-db:
     image: pgvector/pgvector:pg17
     environment:
       POSTGRES_DB: embeddings
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: ${STACK_POSTGRES_PASSWORD:-caliche_dev_pg}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
     ports:
       - "127.0.0.1:5433:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d embeddings"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d embeddings"]
       interval: 5s
       timeout: 5s
       retries: 5
     restart: unless-stopped
 
+  # Named age in earlier versions of this file; see the note at postgres-db.
   # Applications connect as caliche_graph, a role that is not a superuser:
   # AGE_URL=postgres://caliche_graph:<STACK_AGE_APP_PASSWORD>@127.0.0.1:5455/age
   # postgres stays for administration only.
-  age:
+  age-db:
     image: apache/age:release_PG16_1.5.0
     environment:
       POSTGRES_USER: postgres
@@ -320,11 +329,12 @@ services:
       AGE_APP_USER: caliche_graph
       AGE_APP_PASSWORD: ${STACK_AGE_APP_PASSWORD:-caliche_dev_age_app}
     volumes:
+      - age-data:/var/lib/postgresql/data
       - ./dripstone/scripts/age-app-role.sh:/docker-entrypoint-initdb.d/10-age-app-role.sh:ro
     ports:
       - "127.0.0.1:5455:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d age"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d age"]
       interval: 5s
       timeout: 5s
       retries: 5
@@ -332,15 +342,19 @@ services:
       - caliche-net
     restart: unless-stopped
 
-  neo4j:
+  # Named neo4j in earlier versions of this file; see the note at postgres-db.
+  neo4j-db:
     image: neo4j:5.26-community
     environment:
       NEO4J_AUTH: neo4j/${STACK_NEO4J_PASSWORD:-caliche_dev_neo4j}
+    stop_grace_period: 2m
+    volumes:
+      - neo4j-data:/data
     ports:
       - "127.0.0.1:7687:7687"
       - "127.0.0.1:7474:7474"
     healthcheck:
-      test: ["CMD-SHELL", "curl -f http://localhost:7474 || exit 1"]
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:7474"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -375,18 +389,31 @@ services:
       start_period: 10s
     restart: unless-stopped
 
-  chroma:
-    image: chromadb/chroma:1.0.15
+  # Earlier versions of this file named this service chroma and kept its
+  # collections inside the container. The new name makes Compose leave that old
+  # container in place as an orphan, so a plain `up` does not delete them.
+  chroma-db:
+    image: chromadb/chroma:1.5.9
     environment:
       CHROMA_SERVER_HOST: 0.0.0.0
       CHROMA_SERVER_HTTP_PORT: 8000
+    volumes:
+      - chroma-data:/data
     ports:
       - "127.0.0.1:8000:8000"
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/api/v1/heartbeat"]
+      # The image has bash but no wget or curl.
+      test:
+        [
+          "CMD",
+          "bash",
+          "-c",
+          "exec 3<>/dev/tcp/127.0.0.1/8000 && printf 'GET /api/v2/heartbeat HTTP/1.0\\r\\n\\r\\n' >&3 && head -1 <&3 | grep -q ' 200'",
+        ]
       interval: 10s
       timeout: 5s
       retries: 5
+      start_period: 10s
     restart: unless-stopped
 
   weaviate:
@@ -610,6 +637,8 @@ services:
 
 volumes:
   redis-data:
+  age-data:
+  neo4j-data:
   postgres-data:
   prometheus-data:
   grafana-data:
@@ -621,6 +650,7 @@ volumes:
   rustfs-logs:
   weaviate-data:
   qdrant-data:
+  chroma-data:
   milvus-etcd-data:
   milvus-minio-data:
   milvus-data:

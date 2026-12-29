@@ -41,16 +41,24 @@ services:
       timeout: 3s
       retries: 20
 
-  postgres:
+  # Earlier versions of this file named postgres-db, age-db and neo4j-db
+  # postgres, age and neo4j, and kept their data on unnamed volumes, which the
+  # next container does not use. The new names make Compose leave the old
+  # containers in place as orphans, so a plain `up` does not replace them.
+  # The health checks use TCP: during its first start PostgreSQL runs a server
+  # without TCP that stops again.
+  postgres-db:
     image: pgvector/pgvector:pg16
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: dripstone_dev_pg
       POSTGRES_DB: embeddings
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
     ports:
       - "127.0.0.1:5433:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d embeddings"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d embeddings"]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -98,15 +106,36 @@ services:
     ports:
       - "127.0.0.1:6380:6379"
 
-  chroma:
+  # Earlier versions of this file named this service chroma and kept its
+  # collections inside the container. The new name makes Compose leave that old
+  # container in place as an orphan, so a plain `up` does not delete them.
+  chroma-db:
     profiles: ["search"]
-    image: chromadb/chroma:1.0.15
+    image: chromadb/chroma:1.5.9
     environment:
       ANONYMIZED_TELEMETRY: "FALSE"
+    volumes:
+      - chroma-data:/data
     ports:
       - "127.0.0.1:8000:8000"
+    healthcheck:
+      # The image has bash but no wget or curl.
+      test:
+        [
+          "CMD",
+          "bash",
+          "-c",
+          "exec 3<>/dev/tcp/127.0.0.1/8000 && printf 'GET /api/v2/heartbeat HTTP/1.0\\r\\n\\r\\n' >&3 && head -1 <&3 | grep -q ' 200'",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
 
-  weaviate:
+  # Earlier versions of this file named this service weaviate and kept its
+  # objects inside the container. The new name makes Compose leave that old
+  # container in place as an orphan, so a plain `up` does not delete them.
+  weaviate-db:
     profiles: ["search"]
     image: semitechnologies/weaviate:1.41.3
     environment:
@@ -114,12 +143,21 @@ services:
       PERSISTENCE_DATA_PATH: /var/lib/weaviate
       CLUSTER_HOSTNAME: node1
       DEFAULT_VECTORIZER_MODULE: none
+    volumes:
+      - weaviate-data:/var/lib/weaviate
     ports:
       - "127.0.0.1:8081:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/v1/.well-known/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
 
+  # Named age in earlier versions of this file; see the note at postgres-db.
   # Applications connect as caliche_graph, a role that is not a superuser:
   # AGE_URL=postgres://caliche_graph:age_app@127.0.0.1:5455/age
-  age:
+  age-db:
     profiles: ["graph"]
     image: apache/age:release_PG16_1.5.0
     environment:
@@ -129,18 +167,33 @@ services:
       AGE_APP_USER: caliche_graph
       AGE_APP_PASSWORD: age_app
     volumes:
+      - age-data:/var/lib/postgresql/data
       - ./scripts/age-app-role.sh:/docker-entrypoint-initdb.d/10-age-app-role.sh:ro
     ports:
       - "127.0.0.1:5455:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d age"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
 
-  neo4j:
+  # Named neo4j in earlier versions of this file; see the note at postgres-db.
+  neo4j-db:
     profiles: ["graph"]
     image: neo4j:5.26-community
     environment:
       NEO4J_AUTH: neo4j/password
+    stop_grace_period: 2m
+    volumes:
+      - neo4j-data:/data
     ports:
       - "127.0.0.1:7474:7474"
       - "127.0.0.1:7687:7687"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:7474"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
 
   milvus-etcd:
     profiles: ["milvus"]
@@ -210,8 +263,13 @@ services:
 
 volumes:
   redis-data:
+  postgres-data:
+  age-data:
+  neo4j-data:
   objects:
   qdrant-data:
+  chroma-data:
+  weaviate-data:
   milvus-etcd:
   milvus-objects:
   milvus-data:
