@@ -24,24 +24,29 @@ static ALLOCATOR: AbortInChild = AbortInChild;
     unsafe_code,
     reason = "test allocator aborts if a forked child allocates"
 )]
+// SAFETY: every method passes its arguments to `System` unchanged, or aborts.
 unsafe impl GlobalAlloc for AbortInChild {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         refuse_forked_child();
+        // SAFETY: the caller upholds the contract of `alloc`, which is passed on.
         unsafe { System.alloc(layout) }
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
         refuse_forked_child();
+        // SAFETY: the caller upholds the contract of `dealloc`, which is passed on.
         unsafe { System.dealloc(ptr, layout) }
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         refuse_forked_child();
+        // SAFETY: the caller upholds the contract of `alloc_zeroed`, which is passed on.
         unsafe { System.alloc_zeroed(layout) }
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         refuse_forked_child();
+        // SAFETY: the caller upholds the contract of `realloc`, which is passed on.
         unsafe { System.realloc(ptr, layout, new_size) }
     }
 }
@@ -51,6 +56,7 @@ fn refuse_forked_child() {
         unsafe_code,
         reason = "getpid is async-signal-safe and does not allocate"
     )]
+    // SAFETY: `getpid` takes no arguments and cannot fail.
     let pid = unsafe { libc::getpid() };
     let parent = PARENT_PID.load(Ordering::Relaxed);
     if parent == 0 {
@@ -59,6 +65,7 @@ fn refuse_forked_child() {
     }
     if pid != parent {
         #[expect(unsafe_code, reason = "abort a forked child that allocated")]
+        // SAFETY: `abort` takes no arguments and does not return.
         unsafe {
             libc::abort()
         };

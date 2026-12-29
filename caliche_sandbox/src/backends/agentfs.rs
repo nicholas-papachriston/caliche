@@ -112,11 +112,12 @@ impl SandboxInstance for AgentFsSandboxInstance {
 
     async fn write_file(&self, path: &str, content: &[u8]) -> Result<()> {
         let af_path = to_agentfs_path(path);
-        if let Some(parent) = Path::new(&af_path).parent()
-            && parent != Path::new("/")
-        {
-            let parent_str = parent.to_string_lossy();
-            let _ = self.agentfs.fs.mkdir(&parent_str, 0, 0).await;
+        // One `mkdir` makes one level. It fails for a directory that exists;
+        // the write below reports a level that could not be made.
+        for (slash, _) in af_path.match_indices('/').skip(1) {
+            if let Some(dir) = af_path.get(..slash) {
+                let _ = self.agentfs.fs.mkdir(dir, 0, 0).await;
+            }
         }
         self.agentfs.fs.pwrite(&af_path, 0, content).await?;
         Ok(())
@@ -128,5 +129,30 @@ impl SandboxInstance for AgentFsSandboxInstance {
 
     async fn destroy(&self) -> Result<()> {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_write_makes_every_missing_directory() {
+        let agentfs = agentfs_sdk::AgentFS::open(agentfs_sdk::AgentFSOptions::ephemeral())
+            .await
+            .expect("agentfs");
+        let sandbox = AgentFsSandboxInstance {
+            id: "test".to_string(),
+            agentfs: Arc::new(agentfs),
+            workspace: std::path::PathBuf::from("/"),
+        };
+        for path in ["a/b/c/new.txt", "a/b/c/next.txt", "top.txt"] {
+            sandbox.write_file(path, b"new").await.expect("write");
+            assert_eq!(
+                sandbox.read_file(path).await.expect("read"),
+                b"new",
+                "{path}"
+            );
+        }
     }
 }

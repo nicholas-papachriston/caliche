@@ -26,3 +26,5 @@ weaviate-data.tar
 postgres-data.tar
 age-data.tar
 neo4j-data.tar
+minio-data.tar
+milvus-minio-data.tar
