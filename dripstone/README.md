@@ -400,7 +400,8 @@ The move stops the old Redis, which saves its keys, copies the saved file to
 the new Redis is stopped. If the new volume already holds keys, it copies
 nothing and leaves the new Redis stopped. The old container keeps the old keys
 in every case. If the move fails, run it again before any `up`. `docker start`
-with the old container brings the old service back.
+with the old container brings the old service back ([connect it
+first](#old-containers-after-a-down) if you ran `down`).
 
 ```bash
 (
@@ -454,7 +455,133 @@ keep. To go on with the new ones, leave it as it is. To read the old ones, run
 with the old container: it serves them on the same port. **Do not remove the old
 container until you have copied what you need.**
 
-Valkey has no named volume, so it starts empty after `down`.
+Valkey has no named volume, so it starts empty after `down`. Do not keep
+anything there that you cannot make again, such as durable event streams; use
+`redis-db` for that.
+
+PostgreSQL, Apache AGE and Neo4j keep their data on the `postgres-data`,
+`age-data` and `neo4j-data` named volumes. Earlier versions of this file ran
+them as `postgres`, `age` and `neo4j`, each on an unnamed volume. The services
+are now `postgres-db`, `age-db` and `neo4j-db`, so a plain `up` on this file
+leaves the old containers in place as orphans, with their data. Until the move,
+that `up` cannot start the new services, because the old containers still hold
+their ports (`port is already allocated`).
+
+**Your data may look lost after an earlier `down`. It is not:** `down` keeps the
+unnamed volume, but the next `up` starts with a new, empty one.
+
+**Until you have your data, do not delete volumes.** These commands delete
+unnamed ones: `docker volume prune`, `docker system prune --volumes`, `down -v`,
+and `docker rm -v`.
+
+**You must move existing data once**, one service at a time. Set `service` at
+the top of the block to `postgres`, `age` or `neo4j`, and leave `source` empty
+to take the data of the old container. The move saves the data to a tar file,
+which is also the backup, and puts it on the new volume while the service is
+stopped. It only reads the old volume. If the new volume already holds data, it
+stops and changes nothing. If the move fails, run it again before any `up`. If
+you started the new service after a failed move, copy the data that it stored
+since before you run the move again: the move deletes it.
+
+```bash
+(
+  set -e
+  service=postgres
+  source=
+  compose() { COMPOSE_REMOVE_ORPHANS=0 docker compose -f docker-compose.example.yml "$@"; }
+  case $service in
+    postgres | age) data=/var/lib/postgresql/data main=PG_VERSION ;;
+    neo4j) data=/data main=databases/system ;;
+    *) echo "unknown service $service" >&2; exit 1 ;;
+  esac
+  volume_at() {
+    docker inspect -f "{{range .Mounts}}{{if eq .Destination \"$data\"}}{{.Name}}{{end}}{{end}}" "$1"
+  }
+  compose up --no-start "$service-db"
+  new=$(compose ps -aq "$service-db")
+  project=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$new")
+  old=$(docker ps -aq --filter "label=com.docker.compose.project=$project" \
+    --filter "label=com.docker.compose.service=$service")
+  if [ -z "$source" ]; then
+    [ -n "$old" ] || { echo "no old $service container in project $project" >&2; exit 1; }
+    source=$(volume_at "$old")
+  fi
+  docker volume inspect "$source" > /dev/null
+  volume=$(volume_at "$new")
+  image=$(docker inspect -f '{{.Config.Image}}' "$new")
+  check='
+    [ -e /new/.moving ] || [ ! -e "/new/$1" ] || {
+      echo "the new volume already holds data, so this run moved nothing" >&2; exit 1; }
+  '
+  docker run --rm -v "$volume":/new --entrypoint sh "$image" -c "$check" sh "$main"
+  docker run --rm -v "$source":/old:ro --entrypoint sh "$image" -c '
+    [ -e "/old/$1" ] || { echo "the old volume holds no data of this service" >&2; exit 1; }
+    [ "$1" != PG_VERSION ] || [ "$(cat /old/PG_VERSION)" = "$PG_MAJOR" ] || {
+      echo "the old volume is of PostgreSQL $(cat /old/PG_VERSION), not $PG_MAJOR" >&2; exit 1; }
+  ' sh "$main"
+  compose stop "$service-db"
+  [ -z "$old" ] || docker stop -t 120 "$old"
+  [ -z "$(docker ps -q --filter "volume=$source")" ] || {
+    echo "a running container still uses $source" >&2; exit 1; }
+  docker run --rm -v "$source":/old:ro --entrypoint tar "$image" -C /old -c . > "$service-data.tar"
+  docker run --rm -i -v "$volume":/new --entrypoint sh "$image" -c "$check"'
+    set -e
+    cd /new
+    touch .moving
+    find . -mindepth 1 -maxdepth 1 ! -name .moving -exec rm -rf {} +
+    tar -x -p
+    rm .moving' sh "$main" < "$service-data.tar"
+  compose up -d --wait --force-recreate "$service-db"
+  echo "The old data is still on the volume $source"
+  [ -z "$old" ] || echo "When $service serves the old data, remove the old container: docker rm $old"
+)
+```
+
+Once the service has your data, remove the old container with the `docker rm`
+command that the move prints. Without `-v` it keeps the old volume, which you
+can delete later by its name. The tar file holds everything in the database, so
+delete it when you no longer need it as a backup.
+
+**To find data that an earlier `down` left behind**, list the volumes that no
+container uses and that hold a PostgreSQL or Neo4j database. The command only
+reads them, and it also lists volumes of other projects:
+
+```bash
+for volume in $(docker volume ls -q --filter dangling=true); do
+  docker run --rm -v "$volume":/old:ro alpine sh -c '
+    if [ -e /old/global/pg_control ]; then
+      kind="PostgreSQL $(cat /old/PG_VERSION)"
+      for name in embeddings age; do
+        if grep -qa "$name" /old/global/1262; then kind="$kind, database $name"; fi
+      done
+    elif [ -e /old/databases/system ]; then
+      kind=Neo4j
+    else
+      exit 0
+    fi
+    last=$(find /old -type f -exec stat -c %Y {} + | sort -n | tail -1)
+    echo "$1  $kind, $(du -sh /old | cut -f1), last written $(date -d "@$last" "+%F %R")"
+  ' sh "$volume"
+done
+```
+
+`embeddings` is the database of `postgres`, and `age` is the database of `age`.
+The size and the time of the last write help to tell your data from a new, empty
+database. To take one over, run the move with `source` set to its name. If the
+wrong data appears, or if the move says that the new volume already holds data
+that you do not need, delete the new volume and run the move with another
+`source`: `docker compose -f docker-compose.example.yml rm -sf postgres-db`,
+then `docker volume rm` with the name of the `postgres-data` volume from `docker
+volume ls`.
+
+If you need both the old and the new data, keep both volumes and start a second
+PostgreSQL on the old one. It listens on port 5499, and `pg_dump` can copy from
+it. Use the image of the service that wrote the volume:
+
+```bash
+docker run -d --name old-postgres -p 127.0.0.1:5499:5432 \
+  -v OLD_VOLUME:/var/lib/postgresql/data IMAGE
+```
 
 The default `objects` service is MinIO. It keeps its objects on the `objects`
 named volume.
@@ -484,9 +611,10 @@ move. Remove the old container with `docker rm` instead.**
 
 The move saves the old objects to a tar file, which is also the backup, and
 restores them into the new volume while its MinIO is stopped. If the new volume
-already holds objects, it stops and changes nothing. The old container keeps
-the old objects in every case. If the move fails, run it again before any `up`.
-`docker start` with the old container brings the old service back.
+already holds objects, it stops and changes nothing. The old container keeps the
+old objects in every case. If the move fails, run it again before any `up`.
+`docker start` with the old container brings the old service back ([connect it
+first](#old-containers-after-a-down) if you ran `down`).
 
 ```bash
 (
@@ -576,9 +704,10 @@ A plain `up` or `down` with this file keeps the old container.
 
 The move saves the old collections to a tar file, which is also the backup, and
 restores them into the new volume while Qdrant is stopped. If the new volume
-already holds collections, it stops and changes nothing. The old container
-keeps the old collections in every case. If the move fails, run it again before
-any `up`. `docker start` with the old container brings the old service back.
+already holds collections, it stops and changes nothing. The old container keeps
+the old collections in every case. If the move fails, run it again before any
+`up`. `docker start` with the old container brings the old service back
+([connect it first](#old-containers-after-a-down) if you ran `down`).
 
 ```bash
 (
@@ -672,6 +801,192 @@ changed. An index that 1.21 builds later uses its new default method for
 segments of 30,000 points or more. To keep the earlier method for a collection,
 set `hnsw_config.indexing_algorithm` to `hnsw` on it.
 
+**Chroma: copy your store before the first start of Chroma 1.5. There is no way
+back.** Chroma 1.5 changes a store that 1.0.15 wrote when it opens it, and
+1.0.15 does not start on the changed store. The move below makes that copy
+first, as `chroma-data.tar`. If you keep the store on a volume of your own, copy
+it while Chroma is stopped. The vectors stay as they are, so nothing is embedded
+again.
+
+Chroma keeps its collections on the `chroma-data` named volume. Earlier versions
+of this file ran it as `chroma`, with its collections in `/data` inside the
+container and no volume. The service is now `chroma-db`, so a plain `up` on this
+file leaves the old `chroma` container in place as an orphan, with its
+collections. Until the move, that `up` cannot start `chroma-db`, because the old
+container still holds port 8000 (`port is already allocated`), and the old
+container keeps serving its collections.
+
+**You must move existing collections once.**
+
+**Before the move, do not run any of these: each deletes the old container and
+its collections.**
+
+- `up --remove-orphans`, or `down --remove-orphans`. Compose suggests
+  `--remove-orphans` when it sees the old container; ignore that until the move
+  is done.
+- `up` or `down` with `COMPOSE_REMOVE_ORPHANS=1` in the environment or in
+  `.env`.
+- `down` with the earlier version of this file.
+- `docker container prune` or `docker system prune` while the old container is
+  stopped. The move stops it.
+
+A plain `up` or `down` with this file keeps the old container.
+
+The move saves the old store to `chroma-data.tar`, which is also the backup, and
+puts it on the new volume while Chroma is stopped. If the new volume already
+holds a store, it stops and changes nothing. The old container keeps the old
+collections in every case. If the move fails, run it again before any `up`.
+`docker start` with the old container brings the old service back ([connect it
+first](#old-containers-after-a-down) if you ran `down`).
+
+```bash
+(
+  set -e
+  compose() { COMPOSE_REMOVE_ORPHANS=0 docker compose -f docker-compose.example.yml "$@"; }
+  compose up --no-start chroma-db
+  new=$(compose ps -aq chroma-db)
+  project=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$new")
+  old=$(docker ps -aq --filter "label=com.docker.compose.project=$project" \
+    --filter label=com.docker.compose.service=chroma)
+  [ -n "$old" ] || { echo "no old chroma container in project $project" >&2; exit 1; }
+  volume=$(docker inspect -f '{{range .Mounts}}{{.Name}}{{end}}' "$new")
+  image=$(docker inspect -f '{{.Config.Image}}' "$new")
+  check='
+    [ ! -e /data/chroma.sqlite3 ] || {
+      echo "the new volume already holds a store, so this run moved nothing" >&2; exit 1; }
+  '
+  docker run --rm -v "$volume":/data --entrypoint sh "$image" -c "$check"
+  compose stop chroma-db
+  docker stop "$old"
+  docker cp "$old":/data - > chroma-data.tar
+  tar -tf chroma-data.tar | grep -qxF data/chroma.sqlite3
+  docker run --rm -i -v "$volume":/data --entrypoint sh "$image" -c "$check"'
+    set -e
+    cd /data
+    rm -rf .restore
+    mkdir .restore
+    tar -x -C .restore --strip-components=1
+    find . -mindepth 1 -maxdepth 1 ! -name .restore -exec rm -rf {} +
+    find .restore -mindepth 1 -maxdepth 1 ! -name chroma.sqlite3 -exec mv {} . \;
+    mv .restore/chroma.sqlite3 .
+    rmdir .restore' < chroma-data.tar
+  compose up -d --wait --force-recreate chroma-db
+  echo "When Chroma serves the old collections, remove the old container: docker rm $old"
+)
+```
+
+Once Chroma serves the old collections again, remove the old container with the
+`docker rm` command that the move prints. `--remove-orphans` would also delete
+the old container of any other service that is not moved yet.
+
+**If the move says that the new volume already holds a store**, an earlier run
+may have finished, or the new Chroma was already in use. The old container still
+has all the old collections. Start the new Chroma and list its collections
+(`docker ps -a` shows the ID of the old container):
+
+```bash
+docker stop OLD_CONTAINER
+COMPOSE_REMOVE_ORPHANS=0 docker compose -f docker-compose.example.yml up -d --wait --force-recreate chroma-db
+curl --fail-with-body http://127.0.0.1:8000/api/v2/tenants/default_tenant/databases/default_database/collections
+```
+
+If the old collections are there, the move is done. If the list is empty (`[]`),
+delete the new, empty volume and run the move again: `docker compose -f
+docker-compose.example.yml rm -sf chroma-db`, then `docker volume rm` with the
+name of the `chroma-data` volume from `docker volume ls`. Otherwise both hold
+collections: keep both, and ingest the documents that are missing in the new one
+again. **Do not remove the old container until you have everything you need from
+it.**
+
+Weaviate keeps its objects on the `weaviate-data` named volume. Earlier versions
+of this file ran it as `weaviate`, with its objects in `/var/lib/weaviate`
+inside the container and no volume. The service is now `weaviate-db`, so a plain
+`up` on this file leaves the old `weaviate` container in place as an orphan,
+with its objects. Until the move, that `up` cannot start `weaviate-db`, because
+the old container still holds port 8081 (`port is already allocated`), and the
+old container keeps serving its objects.
+
+**You must move existing objects once.**
+
+**Before the move, do not run any of these: each deletes the old container and
+its objects.**
+
+- `up --remove-orphans`, or `down --remove-orphans`. Compose suggests
+  `--remove-orphans` when it sees the old container; ignore that until the move
+  is done.
+- `up` or `down` with `COMPOSE_REMOVE_ORPHANS=1` in the environment or in
+  `.env`.
+- `down` with the earlier version of this file.
+- `docker container prune` or `docker system prune` while the old container is
+  stopped. The move stops it.
+
+A plain `up` or `down` with this file keeps the old container.
+
+The move saves the old data to `weaviate-data.tar`, which is also the backup,
+and puts it on the new volume while Weaviate is stopped. If the new volume
+already holds data, it stops and changes nothing. The old container keeps the
+old objects in every case. If the move fails, run it again before any `up`.
+If you started `weaviate-db` after a failed move, copy the objects that it
+stored since before you run the move again: the move deletes them.
+`docker start` with the old container brings the old service back ([connect it
+first](#old-containers-after-a-down) if you ran `down`).
+
+```bash
+(
+  set -e
+  compose() { COMPOSE_REMOVE_ORPHANS=0 docker compose -f docker-compose.example.yml "$@"; }
+  compose up --no-start weaviate-db
+  new=$(compose ps -aq weaviate-db)
+  project=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$new")
+  old=$(docker ps -aq --filter "label=com.docker.compose.project=$project" \
+    --filter label=com.docker.compose.service=weaviate)
+  [ -n "$old" ] || { echo "no old weaviate container in project $project" >&2; exit 1; }
+  volume=$(docker inspect -f '{{range .Mounts}}{{.Name}}{{end}}' "$new")
+  image=$(docker inspect -f '{{.Config.Image}}' "$new")
+  check='
+    [ -e /data/.moving ] || [ -z "$(ls -A /data)" ] || {
+      echo "the new volume already holds data, so this run moved nothing" >&2; exit 1; }
+  '
+  docker run --rm -v "$volume":/data --entrypoint sh "$image" -c "$check"
+  compose stop weaviate-db
+  docker stop "$old"
+  docker cp "$old":/var/lib/weaviate - > weaviate-data.tar
+  tar -tf weaviate-data.tar | grep -qv '/$'
+  docker run --rm -i -v "$volume":/data --entrypoint sh "$image" -c "$check"'
+    set -e
+    cd /data
+    touch .moving
+    find . -mindepth 1 -maxdepth 1 ! -name .moving -exec rm -rf {} +
+    tar -x --strip-components=1
+    rm .moving' < weaviate-data.tar
+  compose up -d --wait --force-recreate weaviate-db
+  echo "When Weaviate serves the old objects, remove the old container: docker rm $old"
+)
+```
+
+Once Weaviate serves the old objects again, remove the old container with the
+`docker rm` command that the move prints. `--remove-orphans` would also delete
+the old container of any other service that is not moved yet.
+
+**If the move says that the new volume already holds data**, an earlier run may
+have finished, or the new Weaviate was already in use. The old container still
+has all the old objects. Start the new Weaviate and list its classes (`docker ps
+-a` shows the ID of the old container):
+
+```bash
+docker stop OLD_CONTAINER
+COMPOSE_REMOVE_ORPHANS=0 docker compose -f docker-compose.example.yml up -d --wait --force-recreate weaviate-db
+curl --fail-with-body http://127.0.0.1:8081/v1/schema
+```
+
+If the old classes are there, the move is done. If the list is empty
+(`{"classes":[]}`), delete the new, empty volume and run the move again: `docker
+compose -f docker-compose.example.yml rm -sf weaviate-db`, then `docker volume
+rm` with the name of the `weaviate-data` volume from `docker volume ls`.
+Otherwise both hold objects: keep both, and ingest the documents that are
+missing in the new one again. **Do not remove the old container until you have
+everything you need from it.**
+
 Milvus keeps its data on three named volumes: `milvus-etcd` (metadata),
 `milvus-objects` (segment objects), and `milvus-data`. Back up all three
 together.
@@ -703,7 +1018,8 @@ The move saves the old objects to a tar file, which is also the backup, and
 restores them into the new volume while its MinIO is stopped. A plain `up` may
 already have used that volume, so the move adds only files that are missing and
 replaces none. If the move fails, run it again before any `up`. `docker start`
-with the old container brings the old service back.
+with the old container brings the old service back ([connect it
+first](#old-containers-after-a-down) if you ran `down`).
 
 ```bash
 (
@@ -806,6 +1122,25 @@ Build API docs:
 
 ```bash
 cargo doc --features backends-all --no-deps --open
+```
+
+### Old containers after a `down`
+
+`down` deletes the network of the project. After it, `docker start` with an old
+container fails with `network ... not found`. The data is still in the
+container. These commands make the network again and start the old container in
+place of the new service. Set `old` to the ID of the old container, from `docker
+ps -a`, and `service` to the new service, for example `qdrant-db`:
+
+```bash
+old=
+service=
+docker compose -f docker-compose.example.yml up --no-start "$service"
+docker compose -f docker-compose.example.yml stop "$service"
+for network in $(docker inspect -f '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}' "$old"); do
+  docker network connect "$network" "$old"
+done
+docker start "$old"
 ```
 
 ## Security
