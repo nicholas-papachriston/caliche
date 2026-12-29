@@ -337,9 +337,10 @@ fn seatbelt_profile(
     {
         rules.push(allow_file_subpath("file-read*", root)?);
     }
-    // Checked git dirs outside the workspace (a linked worktree), as they
-    // are: a directory swapped for a link afterwards resolves outside them.
-    for root in &config.git_reads {
+    // Checked paths outside the workspace (a linked worktree's git dirs, for
+    // example), as they are: one swapped for a link afterwards resolves
+    // outside them.
+    for root in &config.read_only_paths {
         rules.push(format!(
             "(allow file-read* (subpath \"{}\"))",
             sbpl_string(&root.display().to_string())?

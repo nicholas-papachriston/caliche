@@ -11,8 +11,10 @@ Trait-based sandbox isolation for agent tool execution. Used by the CLI (`--sand
 | Landlock TCP deny | Linux, kernel 6.10+ (Landlock ABI 5) | `landlock-net` |
 | Windows Job Object | Windows | `sandbox-windows` |
 | Docker | cross-platform | `docker` |
-| Wasmtime WASM | cross-platform | `sandbox-wasm` |
+| Wasmtime WASM | macOS; Linux, kernel 6.10+ (Landlock ABI 5) | `sandbox-wasm` |
 | Noop | testing only | (always available) |
+
+A WASM module runs inside the macOS Seatbelt or Linux Landlock sandbox: it reads the workspace and writes only to its private temp directory and to configured writable roots that neither overlap the workspace nor hold git metadata, so a caller stores results in the workspace with `write_file`; a root that is too large to search for git metadata is read-only too; where that sandbox is missing (Windows, Linux kernels older than 6.10) no module runs, and `danger-full-access` runs one without a sandbox. On Linux, a module can still change the times of a workspace file, but not its content, its name or its permission bits. A command on Linux can change the times and the permission bits, because Landlock has no rule for them.
 
 `native_backend_for_platform()` selects Seatbelt, Landlock, or Windows Job for the current OS. Unsupported platforms return an error instead of silently falling back to Noop.
 

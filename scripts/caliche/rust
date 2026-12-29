@@ -436,6 +436,9 @@ LINUX_SENTINEL_TESTS=(
   a_directory_nobody_can_list_is_refused
   exec_cannot_change_the_workspace_git_dir
   read_only_root_denies_a_write_the_parent_can_make
+  a_module_changes_nothing_in_the_workspace
+  a_module_reads_nothing_beside_its_directories
+  a_module_has_no_network_under_any_policy
   landlock_allows_an_inside_write_and_denies_an_outside_write
   git_diff_refuses_a_repository_that_names_a_program
   git_status_reads_only_the_workspace_repository
@@ -551,7 +554,7 @@ WINDOWS_CFG_PATTERN='cfg(_attr)?\(.*(\bwindows\b|target_os *= *"windows")'
 
 # The Windows run: every crate with Windows code, whole, with no test filter.
 WINDOWS_TEST_COMMANDS=(
-  "cargo test --locked -p caliche_sandbox --features sandbox-windows"
+  "cargo test --locked -p caliche_sandbox --features sandbox-windows,sandbox-wasm"
   "cargo test --locked -p caliche_cli --lib"
   "cargo test --locked -p caliche_cli --test windows_server_registry"
   "cargo test --locked -p dripstone --lib"

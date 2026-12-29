@@ -22,7 +22,8 @@ sandbox-linux = ["dep:landlock"]
 landlock-net = ["sandbox-linux"]
 sandbox-macos = []
 sandbox-windows = []
-sandbox-wasm = ["dep:wasmtime", "dep:wasmtime-wasi"]
+# A module runs inside the native sandbox, so this turns those on.
+sandbox-wasm = ["dep:wasmtime", "dep:wasmtime-wasi", "sandbox-linux", "sandbox-macos"]
 code-mode = ["sandbox-wasm", "dep:reqwest"]
 
 [lints]

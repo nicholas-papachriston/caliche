@@ -58,19 +58,19 @@ pub(super) fn roots(config: &SandboxConfig, workspace: &Path) -> Result<Roots> {
 /// grants for everything except the targets and the directories leading to
 /// them, which stay read-only.
 ///
-/// `git_reads` are checked, canonical git dirs outside the workspace (a
-/// linked worktree), opened as they are, read-only.
+/// `read_only` are checked, canonical paths outside the workspace (a linked
+/// worktree's git dirs, for example), opened as they are.
 pub(super) fn prepare(
     roots: Roots,
     workspace: &Path,
     excluded: Option<&[PathBuf]>,
-    git_reads: &[PathBuf],
+    read_only: &[PathBuf],
 ) -> Result<Prepared> {
     let mut grants = Vec::new();
     add_system_dirs(&mut grants)?;
     add_required(&mut grants, workspace, false)?;
-    for dir in git_reads {
-        if let Some(fd) = open_frozen(dir, true)? {
+    for path in read_only {
+        if let Some(fd) = open_frozen(path, true)? {
             grants.push(Grant {
                 fd,
                 writable: false,
