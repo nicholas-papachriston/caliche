@@ -793,7 +793,7 @@ mod tests {
         );
     }
 
-    /// The index does not have the new metadata of the chunk yet.
+    /// Another process changed the chunk, so the index has its old metadata.
     #[tokio::test]
     async fn the_filter_is_checked_on_the_stored_chunk() {
         let backend = FullTextIndexedBackend::new(
@@ -814,7 +814,8 @@ mod tests {
         let found = backend.search_full_text(&guides).await.expect("search");
         assert_eq!(found.len(), 1);
 
-        backend.upsert(&[chunk("draft")]).await.expect("draft");
+        let changed = backend.inner.upsert(&[chunk("draft")]).await;
+        changed.expect("draft");
         let found = backend.search_full_text(&guides).await.expect("search");
         assert_eq!(found.len(), 0);
     }
