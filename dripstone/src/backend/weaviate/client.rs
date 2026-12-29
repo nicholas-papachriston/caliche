@@ -1,17 +1,22 @@
+use super::classes::{ClassNames, description};
 use super::convert::{
     CREATED_KEY, DEFAULT_BATCH_SIZE, DEFAULT_CLASS_PREFIX, UPDATED_KEY, build_weaviate_headers,
     encode_metadata, extract_record, generate_weaviate_uuid, similarity_metric_to_weaviate,
 };
+use parking_lot::Mutex;
 use serde_json::{Map as JsonMap, Value, json};
+use std::collections::HashMap;
 use std::time::Duration;
 
-use crate::backend::http::HttpClient;
+use crate::backend::http::{HttpClient, is_missing};
 use crate::embedding::{EmbeddingRecord, SimilarityMetric};
 use crate::errors::DripstoneError;
 
 pub struct WeaviateEmbeddingBackend {
     pub(crate) http: HttpClient,
-    pub(crate) class_prefix: String,
+    pub(crate) names: ClassNames,
+    /// The class each namespace was found in.
+    pub(crate) classes: Mutex<HashMap<String, String>>,
     pub(crate) vector_dimension: usize,
     pub(crate) batch_size: usize,
 }
@@ -75,48 +80,13 @@ impl WeaviateEmbeddingBackend {
         let batch_size = options.batch_size.unwrap_or(DEFAULT_BATCH_SIZE).max(1);
         let backend = Self {
             http,
-            class_prefix: prefix,
+            names: ClassNames::new(&prefix),
+            classes: Mutex::default(),
             vector_dimension: options.vector_dimension,
             batch_size,
         };
         backend.health_check().await?;
         Ok(backend)
-    }
-
-    pub(crate) fn class_name(&self, namespace: &str) -> String {
-        // Weaviate class names must start with uppercase and be CamelCase
-        let ns = namespace.trim();
-        if ns.is_empty() {
-            let prefix = self.normalized_class_prefix();
-            return format!("{prefix}Default");
-        }
-        // Convert namespace to CamelCase
-        let camel_case: String = ns
-            .split(|c: char| !c.is_alphanumeric())
-            .filter(|s| !s.is_empty())
-            .map(|s| {
-                let mut chars = s.chars();
-                chars.next().map_or_else(String::new, |first| {
-                    first.to_uppercase().collect::<String>() + &chars.as_str().to_lowercase()
-                })
-            })
-            .collect();
-        let prefix = self.normalized_class_prefix();
-        format!("{prefix}{camel_case}")
-    }
-
-    fn normalized_class_prefix(&self) -> String {
-        self.class_prefix.chars().next().map_or_else(
-            || self.class_prefix.clone(),
-            |first| {
-                if first.is_uppercase() {
-                    self.class_prefix.clone()
-                } else {
-                    first.to_uppercase().collect::<String>()
-                        + &self.class_prefix[first.len_utf8()..]
-                }
-            },
-        )
     }
 
     pub(crate) async fn health_check(&self) -> Result<(), DripstoneError> {
@@ -130,51 +100,31 @@ impl WeaviateEmbeddingBackend {
         )))
     }
 
-    pub(crate) async fn ensure_class(&self, namespace: &str) -> Result<(), DripstoneError> {
-        let class_name = self.class_name(namespace);
-        let schema_path = format!("/v1/schema/{class_name}");
-        let class_exists = match self.http.get(schema_path.as_str()).await {
-            Ok(response) => {
-                if response.status() == reqwest::StatusCode::OK {
-                    return Ok(());
-                }
-                if response.status() != reqwest::StatusCode::NOT_FOUND {
-                    return Err(DripstoneError::storage(format!(
-                        "failed to check weaviate class {}: status {}",
-                        class_name,
-                        response.status()
-                    )));
-                }
-                // 404 - class doesn't exist
-                false
-            }
-            Err(e) => {
-                // Check if the error is a 404 (class doesn't exist)
-                // The HTTP client wraps 404s as permanent errors
-                let error_msg = format!("{e}");
-                if error_msg.contains("404")
-                    || error_msg.contains("Not found")
-                    || error_msg.contains("doesn't exist")
-                {
-                    // Class doesn't exist
-                    false
-                } else {
-                    return Err(e);
-                }
-            }
-        };
-
-        if class_exists {
-            return Ok(());
+    /// The class of `namespace`, which is created if there is none.
+    pub(crate) async fn ensure_class(&self, namespace: &str) -> Result<String, DripstoneError> {
+        if let Some(class) = self.existing_class(namespace).await? {
+            return Ok(class);
         }
+        let class = self.names.own(namespace)?;
+        self.create_class(namespace, &class).await?;
+        self.classes
+            .lock()
+            .insert(namespace.to_string(), class.clone());
+        Ok(class)
+    }
 
+    pub(crate) async fn create_class(
+        &self,
+        namespace: &str,
+        class_name: &str,
+    ) -> Result<(), DripstoneError> {
         // Create the class schema
         // Note: 'id' is a reserved property in Weaviate, so we don't include it in properties
         // The object ID is set at the top level when creating objects
         // Metadata is stored as a JSON string since Weaviate requires nested properties for object types
         let payload = json!({
             "class": class_name,
-            "description": format!("Dripstone embedding class for namespace: {}", namespace),
+            "description": description(namespace),
             "vectorizer": "none",
             "properties": [
                 {
@@ -246,8 +196,7 @@ impl WeaviateEmbeddingBackend {
             return Ok(());
         }
 
-        self.ensure_class(namespace).await?;
-        let class_name = self.class_name(namespace);
+        let class_name = self.ensure_class(namespace).await?;
 
         // Weaviate batch API expects objects array
         let mut objects = Vec::with_capacity(records.len());
@@ -300,7 +249,11 @@ impl WeaviateEmbeddingBackend {
             }));
         }
 
-        // Use batch API for better performance
+        self.put_objects(&objects).await
+    }
+
+    /// Write `objects`, which name their class, in one batch.
+    pub(crate) async fn put_objects(&self, objects: &[Value]) -> Result<(), DripstoneError> {
         let payload = json!({ "objects": objects });
         let response = self.http.post_json("/v1/batch/objects", &payload).await?;
         let status = response.status();
@@ -345,7 +298,27 @@ impl WeaviateEmbeddingBackend {
         namespace: &str,
         id: &str,
     ) -> Result<Option<EmbeddingRecord>, DripstoneError> {
-        let class_name = self.class_name(namespace);
+        let cached = self.classes.lock().get(namespace).cloned();
+        if let Some(class) = &cached
+            && let Some(record) = self.get_from_class(class, namespace, id).await?
+        {
+            return Ok(Some(record));
+        }
+        // Another program can have replaced the class since.
+        match self.existing_class(namespace).await? {
+            Some(class) if Some(&class) != cached.as_ref() => {
+                self.get_from_class(&class, namespace, id).await
+            }
+            _ => Ok(None),
+        }
+    }
+
+    async fn get_from_class(
+        &self,
+        class_name: &str,
+        namespace: &str,
+        id: &str,
+    ) -> Result<Option<EmbeddingRecord>, DripstoneError> {
         // Convert record ID to Weaviate UUID format
         let uuid = generate_weaviate_uuid(namespace, id);
         // Include vector in the response
@@ -366,17 +339,8 @@ impl WeaviateEmbeddingBackend {
                 let body: Value = response.json().await.map_err(DripstoneError::from)?;
                 extract_record(namespace, &body)
             }
-            Err(e) => {
-                // Check if the error is a 404 (object or class doesn't exist)
-                let error_msg = format!("{e}");
-                if error_msg.contains("404")
-                    || error_msg.contains("Not found")
-                    || error_msg.contains("doesn't exist")
-                {
-                    return Ok(None);
-                }
-                Err(e)
-            }
+            Err(e) if is_missing(&e) => Ok(None),
+            Err(e) => Err(e),
         }
     }
 
@@ -385,8 +349,9 @@ impl WeaviateEmbeddingBackend {
         namespace: &str,
         id: &str,
     ) -> Result<(), DripstoneError> {
-        self.ensure_class(namespace).await?;
-        let class_name = self.class_name(namespace);
+        let Some(class_name) = self.existing_class(namespace).await? else {
+            return Ok(());
+        };
         // Convert record ID to Weaviate UUID format
         let uuid = generate_weaviate_uuid(namespace, id);
         let path = format!("/v1/objects/{class_name}/{uuid}");
@@ -413,9 +378,10 @@ impl WeaviateEmbeddingBackend {
         vector: &[f32],
         limit: usize,
         where_filter: Option<String>,
-    ) -> Result<Value, DripstoneError> {
-        self.ensure_class(namespace).await?;
-        let class_name = self.class_name(namespace);
+    ) -> Result<Vec<Value>, DripstoneError> {
+        let Some(class_name) = self.existing_class(namespace).await? else {
+            return Ok(Vec::new());
+        };
 
         // Build GraphQL query for similarity search
         let where_clause =
@@ -456,63 +422,45 @@ impl WeaviateEmbeddingBackend {
             }}"
         );
 
-        let payload = json!({ "query": query });
+        self.get_query(&query, &class_name).await
+    }
 
+    /// The objects of `class_name` in the answer to a GraphQL `Get` query.
+    pub(crate) async fn get_query(
+        &self,
+        query: &str,
+        class_name: &str,
+    ) -> Result<Vec<Value>, DripstoneError> {
+        let payload = json!({ "query": query });
         let response = self.http.post_json("/v1/graphql", &payload).await?;
         let status = response.status();
-
         if !status.is_success() {
             let body = response.text().await.unwrap_or_default();
-            // Check for GraphQL errors in response body
-            if let Ok(body_json) = serde_json::from_str::<Value>(&body)
-                && let Some(errors) = body_json.get("errors")
-            {
-                return Err(DripstoneError::storage(format!(
-                    "weaviate GraphQL query errors: {}",
-                    serde_json::to_string(errors).unwrap_or_default()
-                )));
-            }
             return Err(DripstoneError::storage(format!(
                 "failed to query weaviate class: status {status} body {body}"
             )));
         }
 
-        let body: Value = response.json().await.map_err(DripstoneError::from)?;
-
-        // Check for GraphQL errors even if HTTP status is 200
+        // A GraphQL error has the status 200.
+        let mut body: Value = response.json().await.map_err(DripstoneError::from)?;
         if let Some(errors) = body.get("errors") {
             return Err(DripstoneError::storage(format!(
-                "weaviate GraphQL query errors: {}",
-                serde_json::to_string(errors).unwrap_or_default()
+                "weaviate GraphQL query errors: {errors}"
             )));
         }
-
-        Ok(body)
+        let objects = body
+            .pointer_mut(&format!("/data/Get/{class_name}"))
+            .map(Value::take);
+        match objects {
+            Some(Value::Array(objects)) => Ok(objects),
+            _ => Ok(Vec::new()),
+        }
     }
 
     pub(crate) async fn count_class(&self, namespace: &str) -> Result<usize, DripstoneError> {
-        let class_name = self.class_name(namespace);
-
-        // Check if class exists first - if not, return 0
-        let schema_path = format!("/v1/schema/{class_name}");
-        let class_exists = match self.http.get(schema_path.as_str()).await {
-            Ok(response) => response.status() == reqwest::StatusCode::OK,
-            Err(e) => {
-                // Check if the error is a 404 (class doesn't exist)
-                let error_msg = format!("{e}");
-                if error_msg.contains("404")
-                    || error_msg.contains("Not found")
-                    || error_msg.contains("doesn't exist")
-                {
-                    return Ok(0);
-                }
-                return Err(e);
-            }
-        };
-
-        if !class_exists {
+        let Some(class_name) = self.existing_class(namespace).await? else {
             return Ok(0);
-        }
+        };
 
         // Use GraphQL aggregate query to count
         let query = format!(
@@ -581,35 +529,16 @@ impl WeaviateEmbeddingBackend {
             .and_then(Value::as_array)
             .unwrap_or(&empty_vec);
 
-        let mut namespaces = Vec::new();
-        for class in classes {
-            if let Some(class_name) = class.get("class").and_then(Value::as_str)
-                && let Some(stripped) = class_name.strip_prefix(&self.class_prefix)
-            {
-                // Convert CamelCase back to namespace
-                let namespace = stripped
-                    .chars()
-                    .enumerate()
-                    .flat_map(|(i, c)| {
-                        if i > 0 && c.is_uppercase() {
-                            vec!['_', c.to_lowercase().next().unwrap_or(c)]
-                        } else {
-                            vec![c.to_lowercase().next().unwrap_or(c)]
-                        }
-                    })
-                    .collect::<String>();
-                namespaces.push(namespace);
-            }
-        }
-        Ok(namespaces)
+        Ok(self.names.namespaces(classes))
     }
 
     pub(crate) async fn list_class_objects(
         &self,
         namespace: &str,
     ) -> Result<Vec<EmbeddingRecord>, DripstoneError> {
-        self.ensure_class(namespace).await?;
-        let class_name = self.class_name(namespace);
+        let Some(class_name) = self.existing_class(namespace).await? else {
+            return Ok(Vec::new());
+        };
 
         // Use GraphQL to list all objects
         let query = format!(
@@ -631,50 +560,13 @@ impl WeaviateEmbeddingBackend {
             }}"
         );
 
-        let payload = json!({ "query": query });
-        let response = self.http.post_json("/v1/graphql", &payload).await?;
-        let status_code = response.status().as_u16();
-
-        if !response.status().is_success() {
-            let body = response.text().await.unwrap_or_default();
-            return Err(DripstoneError::storage(format!(
-                "failed to list weaviate objects: status {status_code} body {body}"
-            )));
-        }
-
-        let body: Value = response.json().await.map_err(DripstoneError::from)?;
-        let empty_vec: Vec<Value> = Vec::new();
-        let objects = body
-            .get("data")
-            .and_then(|d| d.get("Get"))
-            .and_then(|g| g.get(class_name))
-            .and_then(Value::as_array)
-            .unwrap_or(&empty_vec);
-
+        let objects = self.get_query(&query, &class_name).await?;
         let mut records = Vec::new();
-        for obj in objects {
+        for obj in &objects {
             if let Ok(Some(record)) = extract_record(namespace, obj) {
                 records.push(record);
             }
         }
         Ok(records)
-    }
-}
-
-#[cfg(test)]
-mod class_name_tests {
-    use super::WeaviateEmbeddingBackend;
-    use crate::backend::http::HttpClient;
-
-    #[test]
-    fn class_name_upper_cases_a_multibyte_first_letter() {
-        let backend = WeaviateEmbeddingBackend {
-            http: HttpClient::with_config("http://127.0.0.1:1".to_string(), Default::default())
-                .expect("client"),
-            class_prefix: "élan".to_string(),
-            vector_dimension: 3,
-            batch_size: 1,
-        };
-        assert_eq!(backend.class_name("docs"), "ÉlanDocs");
     }
 }

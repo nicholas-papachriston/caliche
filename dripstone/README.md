@@ -227,6 +227,32 @@ This is a breaking change for these backends. Callers must change:
 - Qdrant (HTTP), S3 Vectors and DynamoDB: Euclidean scores were the raw distance (lower is better) and are now `1 / (1 + d)`. S3 Vectors cosine scores were clamped to [0, 1] and DynamoDB cosine scores to [-1, 1]; neither is clamped now.
 - Any caller that filtered these backends' Euclidean scores by a distance radius `r` keeps results with `score >= Metric::Euclidean.score(r)`.
 
+## Weaviate classes
+
+`WeaviateBackend` keeps each namespace in a class of its own. The name of the class is the class prefix, `_ns_` and the namespace, with every byte except lower-case letters and digits as `_` and two hex digits. A name of more than 255 characters is an error.
+
+Earlier versions used only the letters and digits of a namespace, so `user-1`, `user_1` and `User 1` had the same class. Such a class is handled as follows:
+
+- **It holds the chunks of one namespace:** it stays in use, and nothing has to be moved. The first call for the namespace reads the IDs of all objects in the class.
+- **It holds the chunks of several namespaces:** every call for one of them is an error that names the class. Copy the chunks to a class for each namespace, as follows.
+
+Stop every program that uses these namespaces. Then name all of them, after the class prefix (`Dripstone_` if you did not set one) and the vector dimension:
+
+```bash
+WEAVIATE_URL=http://127.0.0.1:8080 cargo run -p dripstone --features weaviate-backend \
+  --example weaviate_copy_shared_class_example -- Dripstone_ 1536 user-1 user_1 "User 1"
+```
+
+The copy keeps the vectors, so nothing is embedded again. It compares the chunks on both sides and prints how many each namespace has. It does not change the shared class. If it fails, run it again: chunks that are already copied stay as they are. If the class holds chunks of a namespace that you did not name, it copies nothing. In Rust, call `WeaviateBackend::copy_shared_class`.
+
+The namespaces work again when you delete the shared class. **This also deletes the only other copy of its chunks**, so check the numbers first:
+
+```bash
+curl --fail-with-body -X DELETE http://127.0.0.1:8080/v1/schema/Dripstone_User1
+```
+
+Do not let an earlier version write to the same Weaviate at the same time.
+
 ## Metadata filters
 
 A search with a filter returns the best results that match it. `NotEqual`, `NotIn` and `Not` also match a chunk that does not have the field.

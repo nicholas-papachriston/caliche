@@ -138,3 +138,68 @@ fn build_vector(seed: usize) -> Vec<f32> {
         .map(|offset| ((seed + offset) as f32 * 0.02) % 1.0)
         .collect()
 }
+
+/// Names that differ only in case or in their separators are three namespaces.
+#[ignore = "requires a Weaviate server at EMBEDDING_WEAVIATE_URL; run with --ignored"]
+#[tokio::test]
+async fn names_that_look_alike_are_separate_namespaces() -> Result<(), DripstoneError> {
+    let url = std::env::var("EMBEDDING_WEAVIATE_URL").map_err(|_| {
+        DripstoneError::configuration("set EMBEDDING_WEAVIATE_URL to run this test")
+    })?;
+    let mut options = WeaviateBackendOptions::new(url, 6);
+    options.class_prefix = Some(format!(
+        "Alike{}",
+        OffsetDateTime::now_utc().unix_timestamp_nanos()
+    ));
+    options.api_key = common::weaviate_api_key();
+    let backend = WeaviateBackend::with_options(options).await?;
+    let names = ["User 1", "user-1", "user_1"];
+    let chunk = |name: &str| {
+        let namespace = Some(name.to_string());
+        Chunk::new(name, 0, "", build_vector(0), 0, 0, 1, json!({}), namespace)
+    };
+    backend.upsert(&names.map(chunk)).await?;
+    assert_eq!(backend.namespaces().await?, names);
+
+    backend.delete_namespace("user-1").await?;
+    assert_eq!(backend.namespaces().await?, ["User 1", "user_1"]);
+    for (name, stored) in [("User 1", 1), ("user-1", 0), ("user_1", 1)] {
+        let query = SearchQuery::new(build_vector(0)).namespace(name).limit(9);
+        let found: Vec<String> = backend
+            .search(&query)
+            .await?
+            .into_iter()
+            .map(|hit| hit.chunk.doc_id)
+            .collect();
+        assert_eq!(found, vec![name; stored]);
+        assert_eq!(backend.count(Some(name)).await?, stored);
+    }
+    backend.delete_namespace("User 1").await?;
+    backend.delete_namespace("user_1").await
+}
+
+#[ignore = "requires a Weaviate server at EMBEDDING_WEAVIATE_URL; run with --ignored"]
+#[tokio::test]
+async fn a_document_is_deleted_by_its_exact_id() -> Result<(), DripstoneError> {
+    let url = std::env::var("EMBEDDING_WEAVIATE_URL").map_err(|_| {
+        DripstoneError::configuration("set EMBEDDING_WEAVIATE_URL to run this test")
+    })?;
+    let mut options = WeaviateBackendOptions::new(url, 6);
+    options.class_prefix = Some(format!(
+        "Document{}",
+        OffsetDateTime::now_utc().unix_timestamp_nanos()
+    ));
+    options.api_key = common::weaviate_api_key();
+    let backend = WeaviateBackend::with_options(options).await?;
+    let quoted = "say \"a\" \\ b";
+    let docs = [(0, "a*"), (1, "a*"), (0, "ab"), (0, quoted)];
+    let chunks = docs
+        .map(|(at, doc_id)| Chunk::new(doc_id, at, "", build_vector(0), 0, 0, 1, json!({}), None));
+    backend.upsert(&chunks).await?;
+    assert_eq!(backend.delete_document("a*", None).await?, 2);
+    assert_eq!(backend.delete_document(quoted, None).await?, 1);
+    let left = backend.list(None, None).await?;
+    let left: Vec<&str> = left.iter().map(|chunk| chunk.doc_id.as_str()).collect();
+    assert_eq!(left, ["ab"]);
+    backend.delete_namespace("default").await
+}
