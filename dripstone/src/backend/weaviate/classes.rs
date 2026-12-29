@@ -676,7 +676,8 @@ mod tests {
                     json!({})
                 }
                 ("POST", ["batch", "objects"]) => {
-                    for object in body["objects"].as_array().into_iter().flatten() {
+                    let sent = body["objects"].as_array().cloned().unwrap_or_default();
+                    for object in &sent {
                         let refused = format!("refuses writes to {}", text(&object["class"]));
                         if classes.contains_key(&refused) {
                             continue;
@@ -685,7 +686,10 @@ mod tests {
                         class.objects.retain(|old| old["id"] != object["id"]);
                         class.objects.push(object.clone());
                     }
-                    json!({})
+                    json!(vec![
+                        json!({ "result": { "status": "SUCCESS" } });
+                        sent.len()
+                    ])
                 }
                 ("GET", ["objects"]) => {
                     let limit = parameter("limit").and_then(|limit| limit.parse().ok());

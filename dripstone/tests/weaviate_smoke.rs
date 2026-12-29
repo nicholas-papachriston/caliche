@@ -178,6 +178,38 @@ async fn names_that_look_alike_are_separate_namespaces() -> Result<(), Dripstone
     backend.delete_namespace("user_1").await
 }
 
+/// Weaviate answers a batch with the status 200 and refuses a vector of
+/// another length than the class has.
+#[ignore = "requires a Weaviate server at EMBEDDING_WEAVIATE_URL; run with --ignored"]
+#[tokio::test]
+async fn a_chunk_that_weaviate_refuses_is_an_error() -> Result<(), DripstoneError> {
+    let url = std::env::var("EMBEDDING_WEAVIATE_URL").map_err(|_| {
+        DripstoneError::configuration("set EMBEDDING_WEAVIATE_URL to run this test")
+    })?;
+    let prefix = format!("Refuse{}", OffsetDateTime::now_utc().unix_timestamp_nanos());
+    let mut stored = Vec::new();
+    for dimension in [2, 3] {
+        let mut options = WeaviateBackendOptions::new(url.clone(), dimension);
+        options.class_prefix = Some(prefix.clone());
+        options.api_key = common::weaviate_api_key();
+        let backend = WeaviateBackend::with_options(options).await?;
+        let vector = vec![1.0; dimension];
+        let id = format!("of length {dimension}");
+        let chunk = Chunk::new(id, 0, "", vector, 0, 0, 1, json!({}), None);
+        stored.push((backend.upsert(&[chunk]).await, backend));
+    }
+    let errors: Vec<String> = stored
+        .iter()
+        .filter_map(|(result, _)| result.as_ref().err().map(ToString::to_string))
+        .collect();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(
+        errors[0].contains("weaviate refused 1 of 1 objects"),
+        "{errors:?}"
+    );
+    stored[0].1.delete_namespace("default").await
+}
+
 #[ignore = "requires a Weaviate server at EMBEDDING_WEAVIATE_URL; run with --ignored"]
 #[tokio::test]
 async fn a_document_is_deleted_by_its_exact_id() -> Result<(), DripstoneError> {
