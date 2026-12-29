@@ -250,9 +250,27 @@ pub fn terminate_process_group(process_group_id: u32) {
         return;
     };
     let Some(kill) = SystemBinary::Kill.path() else {
+        tracing::warn!(process_group_id, "no system kill; no signal sent");
         return;
     };
-    let _ = crate::policy::program_command(kill).args(args).status();
+    let result = crate::policy::program_command(kill).args(args).output();
+    if let Some(problem) = kill_problem(result) {
+        tracing::warn!(process_group_id, problem, "kill did not signal the group");
+    }
+}
+
+/// Why a run of `kill` failed, or `None` when it signalled its target.
+#[cfg(unix)]
+fn kill_problem(result: std::io::Result<std::process::Output>) -> Option<String> {
+    match result {
+        Ok(output) if output.status.success() => None,
+        Ok(output) => Some(format!(
+            "{}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        )),
+        Err(error) => Some(error.to_string()),
+    }
 }
 
 #[cfg(not(unix))]
@@ -469,5 +487,24 @@ mod tests {
                 ("succeeded", None)
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_kill_is_described_for_the_log() {
+        let run = |script: &str| {
+            crate::policy::program_command("/bin/sh")
+                .args(["-c", script])
+                .output()
+        };
+        assert_eq!(kill_problem(run("exit 0")), None);
+        assert_eq!(
+            kill_problem(run("echo 'No such process' >&2; exit 1")),
+            Some("exit status: 1: No such process".to_owned())
+        );
+        assert_eq!(
+            kill_problem(Err(std::io::Error::other("cannot start"))),
+            Some("cannot start".to_owned())
+        );
     }
 }
