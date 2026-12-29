@@ -171,8 +171,13 @@ async fn chroma_backend_replaces_a_stored_chunk() -> Result<(), DripstoneError> 
     assert_eq!(kept.metadata, json!(null));
     assert_eq!(backend.count(Some(namespace.as_str())).await?, 1);
 
-    let (store, _) = incremental::incremental(backend);
+    let (store, embedder) = incremental::incremental(backend);
     incremental::ingest(&store, &namespace, incremental::TEXTS).await?;
+    assert_eq!(
+        incremental::stored(&store, &namespace).await?,
+        incremental::all_stored()
+    );
+    assert_eq!(embedder.take(), incremental::TEXTS);
     let edited = [
         incremental::TEXTS[0],
         "The limit is 11 requests.",
@@ -183,6 +188,7 @@ async fn chroma_backend_replaces_a_stored_chunk() -> Result<(), DripstoneError> 
         incremental::stored(&store, &namespace).await?,
         edited.map(|text| Some(text.to_string()))
     );
+    assert_eq!(embedder.take(), [edited[1]]);
     store.delete_namespace(&namespace).await
 }
 
