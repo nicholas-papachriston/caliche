@@ -41,16 +41,24 @@ services:
       timeout: 3s
       retries: 20
 
-  postgres:
+  # Earlier versions of this file named postgres-db, age-db and neo4j-db
+  # postgres, age and neo4j, and kept their data on unnamed volumes, which the
+  # next container does not use. The new names make Compose leave the old
+  # containers in place as orphans, so a plain `up` does not replace them.
+  # The health checks use TCP: during its first start PostgreSQL runs a server
+  # without TCP that stops again.
+  postgres-db:
     image: pgvector/pgvector:pg16
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: dripstone_dev_pg
       POSTGRES_DB: embeddings
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
     ports:
       - "127.0.0.1:5433:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d embeddings"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d embeddings"]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -146,9 +154,10 @@ services:
       retries: 5
       start_period: 10s
 
+  # Named age in earlier versions of this file; see the note at postgres-db.
   # Applications connect as caliche_graph, a role that is not a superuser:
   # AGE_URL=postgres://caliche_graph:age_app@127.0.0.1:5455/age
-  age:
+  age-db:
     profiles: ["graph"]
     image: apache/age:release_PG16_1.5.0
     environment:
@@ -158,18 +167,33 @@ services:
       AGE_APP_USER: caliche_graph
       AGE_APP_PASSWORD: age_app
     volumes:
+      - age-data:/var/lib/postgresql/data
       - ./scripts/age-app-role.sh:/docker-entrypoint-initdb.d/10-age-app-role.sh:ro
     ports:
       - "127.0.0.1:5455:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d age"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
 
-  neo4j:
+  # Named neo4j in earlier versions of this file; see the note at postgres-db.
+  neo4j-db:
     profiles: ["graph"]
     image: neo4j:5.26-community
     environment:
       NEO4J_AUTH: neo4j/password
+    stop_grace_period: 2m
+    volumes:
+      - neo4j-data:/data
     ports:
       - "127.0.0.1:7474:7474"
       - "127.0.0.1:7687:7687"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:7474"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
 
   milvus-etcd:
     profiles: ["milvus"]
@@ -239,6 +263,9 @@ services:
 
 volumes:
   redis-data:
+  postgres-data:
+  age-data:
+  neo4j-data:
   objects:
   qdrant-data:
   chroma-data:

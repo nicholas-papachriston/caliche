@@ -449,7 +449,133 @@ keep. To go on with the new ones, leave it as it is. To read the old ones, run
 with the old container: it serves them on the same port. **Do not remove the old
 container until you have copied what you need.**
 
-Valkey has no named volume, so it starts empty after `down`.
+Valkey has no named volume, so it starts empty after `down`. Do not keep
+anything there that you cannot make again, such as durable event streams; use
+`redis-db` for that.
+
+PostgreSQL, Apache AGE and Neo4j keep their data on the `postgres-data`,
+`age-data` and `neo4j-data` named volumes. Earlier versions of this file ran
+them as `postgres`, `age` and `neo4j`, each on an unnamed volume. The services
+are now `postgres-db`, `age-db` and `neo4j-db`, so a plain `up` on this file
+leaves the old containers in place as orphans, with their data. Until the move,
+that `up` cannot start the new services, because the old containers still hold
+their ports (`port is already allocated`).
+
+**Your data may look lost after an earlier `down`. It is not:** `down` keeps the
+unnamed volume, but the next `up` starts with a new, empty one.
+
+**Until you have your data, do not delete volumes.** These commands delete
+unnamed ones: `docker volume prune`, `docker system prune --volumes`, `down -v`,
+and `docker rm -v`.
+
+**You must move existing data once**, one service at a time. Set `service` at
+the top of the block to `postgres`, `age` or `neo4j`, and leave `source` empty
+to take the data of the old container. The move saves the data to a tar file,
+which is also the backup, and puts it on the new volume while the service is
+stopped. It only reads the old volume. If the new volume already holds data, it
+stops and changes nothing. If the move fails, run it again before any `up`. If
+you started the new service after a failed move, copy the data that it stored
+since before you run the move again: the move deletes it.
+
+```bash
+(
+  set -e
+  service=postgres
+  source=
+  compose() { COMPOSE_REMOVE_ORPHANS=0 docker compose -f docker-compose.example.yml "$@"; }
+  case $service in
+    postgres | age) data=/var/lib/postgresql/data main=PG_VERSION ;;
+    neo4j) data=/data main=databases/system ;;
+    *) echo "unknown service $service" >&2; exit 1 ;;
+  esac
+  volume_at() {
+    docker inspect -f "{{range .Mounts}}{{if eq .Destination \"$data\"}}{{.Name}}{{end}}{{end}}" "$1"
+  }
+  compose up --no-start "$service-db"
+  new=$(compose ps -aq "$service-db")
+  project=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$new")
+  old=$(docker ps -aq --filter "label=com.docker.compose.project=$project" \
+    --filter "label=com.docker.compose.service=$service")
+  if [ -z "$source" ]; then
+    [ -n "$old" ] || { echo "no old $service container in project $project" >&2; exit 1; }
+    source=$(volume_at "$old")
+  fi
+  docker volume inspect "$source" > /dev/null
+  volume=$(volume_at "$new")
+  image=$(docker inspect -f '{{.Config.Image}}' "$new")
+  check='
+    [ -e /new/.moving ] || [ ! -e "/new/$1" ] || {
+      echo "the new volume already holds data, so this run moved nothing" >&2; exit 1; }
+  '
+  docker run --rm -v "$volume":/new --entrypoint sh "$image" -c "$check" sh "$main"
+  docker run --rm -v "$source":/old:ro --entrypoint sh "$image" -c '
+    [ -e "/old/$1" ] || { echo "the old volume holds no data of this service" >&2; exit 1; }
+    [ "$1" != PG_VERSION ] || [ "$(cat /old/PG_VERSION)" = "$PG_MAJOR" ] || {
+      echo "the old volume is of PostgreSQL $(cat /old/PG_VERSION), not $PG_MAJOR" >&2; exit 1; }
+  ' sh "$main"
+  compose stop "$service-db"
+  [ -z "$old" ] || docker stop -t 120 "$old"
+  [ -z "$(docker ps -q --filter "volume=$source")" ] || {
+    echo "a running container still uses $source" >&2; exit 1; }
+  docker run --rm -v "$source":/old:ro --entrypoint tar "$image" -C /old -c . > "$service-data.tar"
+  docker run --rm -i -v "$volume":/new --entrypoint sh "$image" -c "$check"'
+    set -e
+    cd /new
+    touch .moving
+    find . -mindepth 1 -maxdepth 1 ! -name .moving -exec rm -rf {} +
+    tar -x -p
+    rm .moving' sh "$main" < "$service-data.tar"
+  compose up -d --wait --force-recreate "$service-db"
+  echo "The old data is still on the volume $source"
+  [ -z "$old" ] || echo "When $service serves the old data, remove the old container: docker rm $old"
+)
+```
+
+Once the service has your data, remove the old container with the `docker rm`
+command that the move prints. Without `-v` it keeps the old volume, which you
+can delete later by its name. The tar file holds everything in the database, so
+delete it when you no longer need it as a backup.
+
+**To find data that an earlier `down` left behind**, list the volumes that no
+container uses and that hold a PostgreSQL or Neo4j database. The command only
+reads them, and it also lists volumes of other projects:
+
+```bash
+for volume in $(docker volume ls -q --filter dangling=true); do
+  docker run --rm -v "$volume":/old:ro alpine sh -c '
+    if [ -e /old/global/pg_control ]; then
+      kind="PostgreSQL $(cat /old/PG_VERSION)"
+      for name in embeddings age; do
+        if grep -qa "$name" /old/global/1262; then kind="$kind, database $name"; fi
+      done
+    elif [ -e /old/databases/system ]; then
+      kind=Neo4j
+    else
+      exit 0
+    fi
+    last=$(find /old -type f -exec stat -c %Y {} + | sort -n | tail -1)
+    echo "$1  $kind, $(du -sh /old | cut -f1), last written $(date -d "@$last" "+%F %R")"
+  ' sh "$volume"
+done
+```
+
+`embeddings` is the database of `postgres`, and `age` is the database of `age`.
+The size and the time of the last write help to tell your data from a new, empty
+database. To take one over, run the move with `source` set to its name. If the
+wrong data appears, or if the move says that the new volume already holds data
+that you do not need, delete the new volume and run the move with another
+`source`: `docker compose -f docker-compose.example.yml rm -sf postgres-db`,
+then `docker volume rm` with the name of the `postgres-data` volume from `docker
+volume ls`.
+
+If you need both the old and the new data, keep both volumes and start a second
+PostgreSQL on the old one. It listens on port 5499, and `pg_dump` can copy from
+it. Use the image of the service that wrote the volume:
+
+```bash
+docker run -d --name old-postgres -p 127.0.0.1:5499:5432 \
+  -v OLD_VOLUME:/var/lib/postgresql/data IMAGE
+```
 
 The default `objects` service is MinIO. It keeps its objects on the `objects`
 named volume.

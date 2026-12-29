@@ -8,7 +8,7 @@
 //! - Cleaning up graph data
 //!
 //! Prerequisites:
-//!   docker-compose up -d age neo4j
+//!   docker-compose up -d age-db neo4j-db
 //!
 //! Run with (set AGE_URL for Apache AGE, or NEO4J_URI and NEO4J_PASSWORD for Neo4j):
 //!   cargo run --example graph_agent --features "tools-graph,graph-age,graph-neo4j,openai"
