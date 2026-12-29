@@ -2,7 +2,8 @@
 //!
 //! Each request is answered with the JSON value that the test's `answer`
 //! function returns for its method, path and body, with status 200; a
-//! `null` answer is a 404 with an empty JSON object. The server runs on
+//! `null` answer is a 404 with an empty JSON object, and [`FORBIDDEN`] is a
+//! 403. The server runs on
 //! `127.0.0.1` with a thread per connection and keeps connections alive, as
 //! the backends' clients expect.
 
@@ -11,6 +12,9 @@ use serde_json::Value;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
+
+/// The answer that makes a request fail with status 403.
+pub(crate) const FORBIDDEN: Value = Value::Bool(false);
 
 /// The function that answers one request: `(method, path, body) -> JSON`.
 pub(crate) type Answer = dyn Fn(&str, &str, &str) -> Value + Send + Sync;
@@ -137,6 +141,8 @@ fn serve(answer: &Answer, stream: TcpStream) -> std::io::Result<()> {
         let reply = answer(&method, &path, &String::from_utf8_lossy(&body));
         let (status, reply) = if reply.is_null() {
             ("404 Not Found", "{}".to_string())
+        } else if reply == FORBIDDEN {
+            ("403 Forbidden", "{}".to_string())
         } else {
             ("200 OK", reply.to_string())
         };
