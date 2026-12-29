@@ -1,5 +1,7 @@
 use super::client::QdrantEmbeddingBackend;
-use super::helpers::{ORIGINAL_ID_KEY, ORIGINAL_NORM_KEY, parse_timestamp_field, parse_vector};
+use super::helpers::{
+    ORIGINAL_ID_KEY, ORIGINAL_NORM_KEY, parse_timestamp_field, parse_vector, point_uuid,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use time::OffsetDateTime;
@@ -33,10 +35,7 @@ pub fn encode_point_id(id: &str, namespace: &str) -> EncodedPointId {
             original_id: None,
         };
     }
-    // Stable per (namespace, logical id) so HTTP upserts replace the same Qdrant point instead of
-    // accumulating duplicates that share `ORIGINAL_ID_KEY` (which breaks scroll-by-original-id).
-    let material = format!("dripstone|qdrant|{namespace}|{id}");
-    let generated = Uuid::new_v5(&Uuid::NAMESPACE_URL, material.as_bytes()).to_string();
+    let generated = point_uuid(id, namespace);
     EncodedPointId {
         transport_id: Value::String(generated.clone()),
         path_fragment: generated,

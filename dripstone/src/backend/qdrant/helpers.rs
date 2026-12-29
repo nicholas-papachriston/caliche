@@ -22,6 +22,13 @@ pub const SCROLL_PAGE_SIZE: usize = 64;
 pub const ORIGINAL_ID_KEY: &str = "__dripstone_original_id";
 pub const ORIGINAL_NORM_KEY: &str = "__dripstone_vector_norm";
 
+/// The point ID of a chunk. It is the same each time, so storing the chunk
+/// again replaces its point.
+pub fn point_uuid(id: &str, namespace: &str) -> String {
+    let material = format!("dripstone|qdrant|{namespace}|{id}");
+    uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_URL, material.as_bytes()).to_string()
+}
+
 /// Qdrant has no Chebyshev distance, and any other distance would rank wrongly.
 pub fn chebyshev_unsupported() -> DripstoneError {
     DripstoneError::configuration(
