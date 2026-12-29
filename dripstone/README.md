@@ -380,7 +380,8 @@ The move stops the old Redis, which saves its keys, copies the saved file to
 the new Redis is stopped. If the new volume already holds keys, it copies
 nothing and leaves the new Redis stopped. The old container keeps the old keys
 in every case. If the move fails, run it again before any `up`. `docker start`
-with the old container brings the old service back.
+with the old container brings the old service back ([connect it
+first](#old-containers-after-a-down) if you ran `down`).
 
 ```bash
 (
@@ -464,9 +465,10 @@ move. Remove the old container with `docker rm` instead.**
 
 The move saves the old objects to a tar file, which is also the backup, and
 restores them into the new volume while its MinIO is stopped. If the new volume
-already holds objects, it stops and changes nothing. The old container keeps
-the old objects in every case. If the move fails, run it again before any `up`.
-`docker start` with the old container brings the old service back.
+already holds objects, it stops and changes nothing. The old container keeps the
+old objects in every case. If the move fails, run it again before any `up`.
+`docker start` with the old container brings the old service back ([connect it
+first](#old-containers-after-a-down) if you ran `down`).
 
 ```bash
 (
@@ -556,9 +558,10 @@ A plain `up` or `down` with this file keeps the old container.
 
 The move saves the old collections to a tar file, which is also the backup, and
 restores them into the new volume while Qdrant is stopped. If the new volume
-already holds collections, it stops and changes nothing. The old container
-keeps the old collections in every case. If the move fails, run it again before
-any `up`. `docker start` with the old container brings the old service back.
+already holds collections, it stops and changes nothing. The old container keeps
+the old collections in every case. If the move fails, run it again before any
+`up`. `docker start` with the old container brings the old service back
+([connect it first](#old-containers-after-a-down) if you ran `down`).
 
 ```bash
 (
@@ -687,7 +690,8 @@ The move saves the old store to `chroma-data.tar`, which is also the backup, and
 puts it on the new volume while Chroma is stopped. If the new volume already
 holds a store, it stops and changes nothing. The old container keeps the old
 collections in every case. If the move fails, run it again before any `up`.
-`docker start` with the old container brings the old service back.
+`docker start` with the old container brings the old service back ([connect it
+first](#old-containers-after-a-down) if you ran `down`).
 
 ```bash
 (
@@ -776,7 +780,8 @@ The move saves the old data to `weaviate-data.tar`, which is also the backup,
 and puts it on the new volume while Weaviate is stopped. If the new volume
 already holds data, it stops and changes nothing. The old container keeps the
 old objects in every case. If the move fails, run it again before any `up`.
-`docker start` with the old container brings the old service back.
+`docker start` with the old container brings the old service back ([connect it
+first](#old-containers-after-a-down) if you ran `down`).
 
 ```bash
 (
@@ -865,7 +870,8 @@ The move saves the old objects to a tar file, which is also the backup, and
 restores them into the new volume while its MinIO is stopped. A plain `up` may
 already have used that volume, so the move adds only files that are missing and
 replaces none. If the move fails, run it again before any `up`. `docker start`
-with the old container brings the old service back.
+with the old container brings the old service back ([connect it
+first](#old-containers-after-a-down) if you ran `down`).
 
 ```bash
 (
@@ -968,6 +974,23 @@ Build API docs:
 
 ```bash
 cargo doc --features backends-all --no-deps --open
+```
+
+### Old containers after a `down`
+
+`down` deletes the network of the project. After it, `docker start` with an old
+container fails with `network ... not found`. The data is still in the
+container. These commands make the network again and start the old container in
+place of the new service:
+
+```bash
+old=      # the ID of the old container, from docker ps -a
+service=  # the new service, for example qdrant-db
+docker compose -f docker-compose.example.yml up --no-start "$service"
+docker compose -f docker-compose.example.yml stop "$service"
+network=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}_default' "$old")
+docker network connect "$network" "$old"
+docker start "$old"
 ```
 
 ## Security
