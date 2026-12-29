@@ -12,6 +12,24 @@
 //!
 pub mod chunk_envelope;
 
+#[cfg(any(
+    feature = "chroma-backend",
+    feature = "pinecone-backend",
+    feature = "qdrant-grpc-backend",
+    feature = "s3-backend"
+))]
+mod filtered_search;
+
+#[cfg(all(
+    test,
+    any(
+        feature = "chroma-backend",
+        feature = "pinecone-backend",
+        feature = "s3-backend"
+    )
+))]
+mod filter_checks;
+
 #[cfg(feature = "redis-backend")]
 pub mod redis;
 
@@ -101,7 +119,8 @@ pub mod retry;
         feature = "chroma-backend",
         feature = "pinecone-backend",
         feature = "weaviate-backend",
-        feature = "milvus-backend"
+        feature = "milvus-backend",
+        feature = "s3-backend"
     )
 ))]
 pub(crate) mod fake_http;

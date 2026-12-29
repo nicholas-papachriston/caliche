@@ -227,6 +227,20 @@ This is a breaking change for these backends. Callers must change:
 - Qdrant (HTTP), S3 Vectors and DynamoDB: Euclidean scores were the raw distance (lower is better) and are now `1 / (1 + d)`. S3 Vectors cosine scores were clamped to [0, 1] and DynamoDB cosine scores to [-1, 1]; neither is clamped now.
 - Any caller that filtered these backends' Euclidean scores by a distance radius `r` keeps results with `score >= Metric::Euclidean.score(r)`.
 
+## Metadata filters
+
+A search with a filter returns the best results that match it. `NotEqual`, `NotIn` and `Not` also match a chunk that does not have the field.
+
+Earlier versions of five backends did not apply filters correctly: `QdrantBackend` (gRPC), `S3Backend` and `PineconeBackend` ignored every filter, `S3VectorBackend` ignored all but `Equal`, and `ChromaBackend` compared the filter with the wrong fields. They returned chunks that the filter excludes, or left out chunks that it selects. The stored chunks are correct, so there is nothing to ingest again. Search again if a result of an earlier filtered search matters.
+
+These backends now check each hit themselves. If too few hits match, they ask the service for more, until there are as many as `limit` or the namespace has no more.
+
+- A filter that few chunks match makes a search read more chunks and take longer. Keep chunks that are always searched apart in namespaces of their own.
+- Pinecone and S3 Vectors return at most 10,000 hits for one search. If too few of these match, the search fails with an error that says so, and does not return a short result.
+- S3 Vectors applies the part of a filter that it supports, and Dripstone checks the rest. S3 Vectors refuses a filter on a field that the index declares as non-filterable. On an index in `CLASSIC` mode it can miss matches when few vectors match, and Dripstone cannot see that. This is less likely on an index in `ENHANCED` mode.
+- A filter on `ChromaBackend` names a field of the chunk's metadata, as on the other backends. Fields that Dripstone stores next to it, such as `doc_id`, no longer match.
+- `search::filter_to_chroma` is gone. It wrote filters for fields that Dripstone does not store in Chroma.
+
 ### Chroma: store lost edits
 
 Earlier versions of `ChromaBackend` did not replace a chunk that was stored again. Chroma kept the old text and the old vector, and the ingest reported success. This version replaces the chunk. The lost edits do not come back by themselves. To repair an index, call `delete_document` for each document and ingest it again.
