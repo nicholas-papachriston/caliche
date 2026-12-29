@@ -1,5 +1,5 @@
 use super::client::{QdrantBackendOptions, QdrantEmbeddingBackend};
-use super::helpers::{SCROLL_PAGE_SIZE, check_query_metric, count_namespace, is_missing};
+use super::helpers::{SCROLL_PAGE_SIZE, check_query_metric, count_namespace};
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -7,6 +7,7 @@ use std::fmt;
 
 use crate::backend::chunk_envelope;
 use crate::backend::filtered_search::{first_request, search_matching};
+use crate::backend::http::is_missing;
 use crate::core::{Capabilities, Chunk, SearchQuery, SearchResult};
 use crate::embedding::{DEFAULT_NAMESPACE, SimilarityMetric};
 use crate::errors::DripstoneError;

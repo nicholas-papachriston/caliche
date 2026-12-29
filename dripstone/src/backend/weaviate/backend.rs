@@ -1,3 +1,4 @@
+use super::classes::CopiedNamespace;
 use super::client::{WeaviateBackendOptions, WeaviateEmbeddingBackend};
 use super::convert::extract_record;
 use async_trait::async_trait;
@@ -19,7 +20,7 @@ use crate::utils::numeric::{checked_f64_to_f32, usize_to_f32};
 impl fmt::Debug for WeaviateEmbeddingBackend {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("WeaviateBackend")
-            .field("class_prefix", &self.class_prefix)
+            .field("class_names", &self.names)
             .field("vector_dimension", &self.vector_dimension)
             .finish_non_exhaustive()
     }
@@ -40,6 +41,28 @@ impl WeaviateBackend {
     pub async fn with_options(options: WeaviateBackendOptions) -> Result<Self, DripstoneError> {
         let inner = WeaviateEmbeddingBackend::new(options).await?;
         Ok(Self { inner })
+    }
+
+    /// Copy the chunks of `namespaces` from the class they share to a class of
+    /// their own.
+    ///
+    /// Earlier versions gave one class to namespaces with the same letters and
+    /// digits, such as `user-1` and `user_1`. The copy keeps the vectors, so
+    /// nothing is embedded again. It leaves the shared class unchanged, and
+    /// calls for these namespaces are refused until you delete that class. A
+    /// copy can be repeated: a chunk that is already in the class of its
+    /// namespace stays as it is.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `namespaces` had different classes, when the class
+    /// holds chunks of a namespace that is not named, and when a chunk is
+    /// missing after the copy.
+    pub async fn copy_shared_class(
+        &self,
+        namespaces: &[&str],
+    ) -> Result<Vec<CopiedNamespace>, DripstoneError> {
+        self.inner.copy_shared_class(namespaces).await
     }
 }
 
@@ -112,53 +135,12 @@ impl Backend for WeaviateBackend {
         doc_id: &str,
         namespace: Option<&str>,
     ) -> Result<usize, DripstoneError> {
-        // Query for all chunks with this doc_id, then delete them
         let namespace = namespace.unwrap_or(DEFAULT_NAMESPACE);
-        // Metadata is stored as JSON text, and `Like` can match other documents
-        // too, so each object is checked before it is deleted.
-        let escaped = doc_id.replace('\\', "\\\\").replace('"', "\\\"");
-        let where_filter = Some(format!(
-            r#"path: ["metadata"], operator: Like, valueText: "*\"doc_id\":\"{escaped}\""#
-        ));
-
-        // Use query_class to find matching objects, then extract and delete
-        let query_result = self
-            .inner
-            .query_class(
-                namespace,
-                &vec![0.0; self.inner.vector_dimension],
-                10000,
-                where_filter,
-            )
-            .await?;
-        let class_name = self.inner.class_name(namespace);
-        let empty_vec: Vec<Value> = Vec::new();
-        let objects = query_result
-            .get("data")
-            .and_then(|d| d.get("Get"))
-            .and_then(|g| g.get(class_name))
-            .and_then(Value::as_array)
-            .unwrap_or(&empty_vec);
-
-        if objects.is_empty() {
-            return Ok(0);
+        let records = self.inner.records_of_document(namespace, doc_id).await?;
+        for record in &records {
+            self.inner.delete_object(namespace, record).await?;
         }
-
-        // Delete each object individually (Weaviate doesn't have batch delete by filter)
-        let mut deleted = 0;
-        for obj in objects {
-            if let Ok(Some(record)) = extract_record(namespace, obj)
-                && record
-                    .metadata
-                    .as_ref()
-                    .and_then(chunk_envelope::doc_id_from_envelope)
-                    == Some(doc_id)
-            {
-                self.inner.delete_object(namespace, &record.id).await?;
-                deleted += 1;
-            }
-        }
-        Ok(deleted)
+        Ok(records.len())
     }
 
     async fn search(&self, query: &SearchQuery) -> Result<Vec<SearchResult>, DripstoneError> {
@@ -188,20 +170,10 @@ impl Backend for WeaviateBackend {
             query.limit
         };
 
-        let query_result = self
+        let objects = self
             .inner
             .query_class(namespace, &query.vector, fetch_limit, where_filter)
             .await?;
-
-        // Extract records from GraphQL query result
-        let class_name = self.inner.class_name(namespace);
-        let empty_vec: Vec<Value> = Vec::new();
-        let objects = query_result
-            .get("data")
-            .and_then(|d| d.get("Get"))
-            .and_then(|g| g.get(class_name))
-            .and_then(Value::as_array)
-            .unwrap_or(&empty_vec);
 
         // Extract (record, optional Weaviate-returned distance/certainty) pairs
         // so the per-result score reflects Weaviate's scoring rather than a
@@ -210,7 +182,7 @@ impl Backend for WeaviateBackend {
         // `_additional.certainty`. If neither is present we keep a monotonic
         // placeholder but flag it as non-authoritative via `new_unscored`.
         let mut records_with_score: Vec<(EmbeddingRecord, Option<f32>)> = Vec::new();
-        for obj in objects {
+        for obj in &objects {
             if let Ok(Some(record)) = extract_record(namespace, obj) {
                 let additional = obj.get("_additional");
                 let distance = additional
@@ -277,18 +249,7 @@ impl Backend for WeaviateBackend {
     }
 
     async fn delete_namespace(&self, namespace: &str) -> Result<(), DripstoneError> {
-        // One Weaviate class per namespace; drop the class (and all objects).
-        let class = self.inner.class_name(namespace);
-        let path = format!("/v1/schema/{class}");
-        let response = self.inner.http.delete(path.as_str()).await?;
-        let status = response.status();
-        if !status.is_success() && status != reqwest::StatusCode::NOT_FOUND {
-            let body = response.text().await.unwrap_or_default();
-            return Err(DripstoneError::storage(format!(
-                "weaviate delete namespace failed: status {status} body {body}"
-            )));
-        }
-        Ok(())
+        self.inner.delete_class(namespace).await
     }
 
     async fn count(&self, namespace: Option<&str>) -> Result<usize, DripstoneError> {
@@ -421,30 +382,6 @@ mod score_tests {
         Ok(())
     }
 
-    /// `Like` takes `*` in the document ID as any text.
-    #[tokio::test]
-    async fn delete_document_leaves_other_documents() -> Result<(), DripstoneError> {
-        let stored = |id: &str, doc_id: &str| {
-            let mut object = object(id, json!({}));
-            object["metadata"] = json!(json!({ "doc_id": doc_id }).to_string());
-            object
-        };
-        let objects = json!([stored("a*#0", "a*"), stored("ab#0", "ab")]);
-        let base_url = fake_http::start(Arc::new(move |_method: &str, path: &str, body: &str| {
-            if path == "/v1/graphql" {
-                let mut get = serde_json::Map::new();
-                get.insert(queried_class(body), objects.clone());
-                json!({ "data": { "Get": get } })
-            } else {
-                json!({})
-            }
-        }))?;
-        let backend =
-            WeaviateBackend::with_options(WeaviateBackendOptions::new(base_url, 2)).await?;
-        assert_eq!(backend.delete_document("a*", None).await?, 1);
-        Ok(())
-    }
-
     #[tokio::test]
     async fn non_cosine_search_is_rejected() -> Result<(), DripstoneError> {
         for metric in [Metric::Euclidean, Metric::DotProduct, Metric::Manhattan] {
@@ -480,6 +417,8 @@ mod read_back_tests {
             fake_http::start_logged(Arc::new(|_method: &str, path: &str, _body: &str| {
                 if path.starts_with("/v1/objects/") {
                     Value::Null
+                } else if path == "/v1/batch/objects" {
+                    json!([{ "result": { "status": "SUCCESS" } }])
                 } else {
                     json!({})
                 }
@@ -502,6 +441,45 @@ mod read_back_tests {
                 .collect();
         assert_eq!(read_uuids, vec![ITEM_ONE_UUID]);
         assert_eq!(read.map(|chunk| chunk.id), None);
+        Ok(())
+    }
+
+    /// What `upsert` of two chunks says when Weaviate answers `answer`.
+    async fn upsert_error(answer: Value) -> Result<Option<String>, DripstoneError> {
+        let base_url =
+            fake_http::start(Arc::new(move |_method: &str, path: &str, _body: &str| {
+                if path == "/v1/batch/objects" {
+                    answer.clone()
+                } else {
+                    json!({})
+                }
+            }))?;
+        let backend =
+            WeaviateBackend::with_options(WeaviateBackendOptions::new(base_url, 2)).await?;
+        let chunks = [fake_http::item_one(), fake_http::item_one()];
+        let error = backend.upsert(&chunks).await.err();
+        Ok(error.map(|error| error.to_string()))
+    }
+
+    /// The answers have the shape that Weaviate 1.30 and 1.41 send.
+    #[tokio::test]
+    async fn an_object_that_weaviate_refuses_is_an_error() -> Result<(), DripstoneError> {
+        let stored = json!({ "id": "a", "result": { "status": "SUCCESS" } });
+        let refused = json!({
+            "id": "b",
+            "result": { "status": "FAILED", "errors": { "error": [{ "message": "no date" }] } },
+        });
+        assert_eq!(upsert_error(json!([stored, stored])).await?, None);
+        let error = upsert_error(json!([stored, refused]))
+            .await?
+            .unwrap_or_default();
+        let expected = "weaviate refused 1 of 2 objects; the first is \"b\": \
+                        {\"error\":[{\"message\":\"no date\"}]}";
+        assert!(error.contains(expected), "{error}");
+        for answer in [json!([stored]), json!({})] {
+            let error = upsert_error(answer).await?.unwrap_or_default();
+            assert!(error.contains("of 2 objects"), "{error}");
+        }
         Ok(())
     }
 }

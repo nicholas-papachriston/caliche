@@ -1,7 +1,6 @@
 use super::convert::{PointPayload, UpsertRequest};
 use super::helpers::{
-    ORIGINAL_ID_KEY, SCROLL_PAGE_SIZE, check_stored_distance, is_missing, normalize_prefix,
-    qdrant_distance,
+    ORIGINAL_ID_KEY, SCROLL_PAGE_SIZE, check_stored_distance, normalize_prefix, qdrant_distance,
 };
 use reqwest::header::{HeaderMap, HeaderValue};
 use serde_json::{Value, json};
@@ -9,7 +8,7 @@ use std::collections::HashSet;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
-use crate::backend::http::HttpClient;
+use crate::backend::http::{HttpClient, is_missing};
 use crate::embedding::{EmbeddingRecord, SimilarityMetric};
 use crate::errors::DripstoneError;
 

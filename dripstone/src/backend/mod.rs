@@ -122,7 +122,8 @@ pub mod retry;
         feature = "pinecone-backend",
         feature = "weaviate-backend",
         feature = "milvus-backend",
-        feature = "s3-backend"
+        feature = "s3-backend",
+        feature = "dynamodb-backend"
     )
 ))]
 pub(crate) mod fake_http;

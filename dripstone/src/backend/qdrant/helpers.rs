@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use time::OffsetDateTime;
 
 #[cfg(feature = "qdrant-backend")]
-use crate::backend::http::HttpClient;
+use crate::backend::http::{HttpClient, is_missing};
 #[cfg(feature = "qdrant-backend")]
 use crate::embedding::EmbeddingRecord;
 use crate::embedding::SimilarityMetric;
@@ -132,15 +132,6 @@ pub fn parse_timestamp_field(value: Option<&Value>) -> Result<OffsetDateTime, Dr
         Some(other) => EmbeddingRecord::parse_timestamp(other.to_string().as_str()),
         None => Ok(OffsetDateTime::now_utc()),
     }
-}
-
-/// True when Qdrant answered with status 404. The text of another answer can
-/// say "not found" too, such as a refused filter on a field without an index.
-#[cfg(feature = "qdrant-backend")]
-pub fn is_missing(error: &DripstoneError) -> bool {
-    // `HttpClient` puts the status in front of the text of the server.
-    matches!(error, DripstoneError::Storage { message, .. }
-        if message.starts_with("permanent error: HTTP 404:"))
 }
 
 #[cfg(feature = "qdrant-backend")]
