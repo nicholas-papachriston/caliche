@@ -11,6 +11,7 @@ use std::sync::Arc;
 use super::vectors::{
     QueryResult, S3VectorClient, VectorConfig, VectorData, VectorDistanceMetric, VectorInsert,
 };
+use crate::backend::filtered_search::{Service, matching_hits};
 use crate::core::{Capabilities, Chunk, Metric, SearchQuery, SearchResult};
 use crate::errors::DripstoneError;
 use crate::search::Filter;
@@ -18,6 +19,71 @@ use crate::traits::Backend;
 use crate::utils::build_composite_key;
 
 const INTERNAL_NAMESPACE_METADATA_KEY: &str = "__dripstone_namespace";
+
+/// The most hits S3 Vectors returns for one search.
+const MAX_TOP_K: usize = 10_000;
+
+/// The most values an index in `ENHANCED` mode takes in one filter.
+const MAX_FILTER_VALUES: usize = 100;
+
+/// What S3 Vectors can apply of `filter`. Every vector that `filter` matches
+/// passes it, and others can pass too, so each hit still needs
+/// [`Filter::matches`].
+///
+/// Negations are left out: S3 Vectors reads them differently for a list value
+/// and does not document them for a missing key.
+fn prefilter(filter: &Filter) -> Option<serde_json::Value> {
+    // A dot is a path to Dripstone and part of the key to S3 Vectors.
+    let key = |field: &str| !field.contains('.') && !field.starts_with('$');
+    let scalar =
+        |value: &serde_json::Value| value.is_string() || value.is_number() || value.is_boolean();
+    let compare = |field: &str, operator: &str, value: &serde_json::Value| {
+        (key(field) && value.is_number()).then(|| serde_json::json!({ field: { operator: value } }))
+    };
+    match filter {
+        Filter::Equal { field, value } if key(field) && scalar(value) => {
+            Some(serde_json::json!({ field: { "$eq": value } }))
+        }
+        Filter::In { field, values }
+            if key(field) && !values.is_empty() && values.iter().all(scalar) =>
+        {
+            Some(serde_json::json!({ field: { "$in": values } }))
+        }
+        Filter::GreaterThan { field, value } => compare(field, "$gt", value),
+        Filter::LessThan { field, value } => compare(field, "$lt", value),
+        Filter::GreaterThanOrEqual { field, value } => compare(field, "$gte", value),
+        Filter::LessThanOrEqual { field, value } => compare(field, "$lte", value),
+        Filter::And { left, right } => both(prefilter(left), prefilter(right)),
+        Filter::Or { left, right } => {
+            Some(serde_json::json!({ "$or": [prefilter(left)?, prefilter(right)?] }))
+        }
+        Filter::Equal { .. }
+        | Filter::NotEqual { .. }
+        | Filter::In { .. }
+        | Filter::NotIn { .. }
+        | Filter::Not { .. } => None,
+    }
+}
+
+/// The number of values in a filter for S3 Vectors.
+fn value_count(filter: &serde_json::Value) -> usize {
+    match filter {
+        serde_json::Value::Object(object) => object.values().map(value_count).sum(),
+        serde_json::Value::Array(array) => array.iter().map(value_count).sum(),
+        _ => 1,
+    }
+}
+
+/// Both filters, or the one that is there.
+fn both(
+    left: Option<serde_json::Value>,
+    right: Option<serde_json::Value>,
+) -> Option<serde_json::Value> {
+    match (left, right) {
+        (Some(left), Some(right)) => Some(serde_json::json!({ "$and": [left, right] })),
+        (left, right) => left.or(right),
+    }
+}
 
 /// Configuration for S3 Vector Backend
 #[derive(Debug, Clone)]
@@ -267,24 +333,22 @@ impl S3VectorBackend {
         serde_json::Value::Object(object)
     }
 
-    fn namespace_scoped_filter(query: &SearchQuery) -> Option<HashMap<String, serde_json::Value>> {
-        let mut filter = query
+    /// The filter to send with a search: the query's namespace, and what
+    /// S3 Vectors can apply of the query's filter.
+    fn search_filter(query: &SearchQuery) -> Option<HashMap<String, serde_json::Value>> {
+        let namespace = query
+            .namespace
+            .as_deref()
+            .map(|namespace| serde_json::json!({ INTERNAL_NAMESPACE_METADATA_KEY: namespace }));
+        // A longer filter is left to Dripstone; the namespace is one value.
+        let prefilter = query
             .filter
             .as_ref()
-            .and_then(Self::filter_to_s3_filter)
-            .unwrap_or_default();
-
-        if let Some(namespace) = query.namespace.as_deref() {
-            filter.insert(
-                INTERNAL_NAMESPACE_METADATA_KEY.to_string(),
-                serde_json::json!(Self::metadata_namespace(Some(namespace))),
-            );
-        }
-
-        if filter.is_empty() {
-            None
-        } else {
-            Some(filter)
+            .and_then(prefilter)
+            .filter(|prefilter| value_count(prefilter) < MAX_FILTER_VALUES);
+        match both(namespace, prefilter)? {
+            serde_json::Value::Object(filter) => Some(filter.into_iter().collect()),
+            _ => None,
         }
     }
 
@@ -431,19 +495,6 @@ impl S3VectorBackend {
             metadata,
             namespace,
         )
-    }
-
-    /// Convert Filter to S3 Vector filter format
-    fn filter_to_s3_filter(filter: &Filter) -> Option<HashMap<String, serde_json::Value>> {
-        match filter {
-            Filter::Equal { field, value } => {
-                let mut map = HashMap::new();
-                map.insert(field.clone(), value.clone());
-                Some(map)
-            }
-            // S3 Vectors may not support all filter types, so we return None for unsupported ones
-            _ => None,
-        }
     }
 
     /// Update namespace index after insert
@@ -604,14 +655,35 @@ impl Backend for S3VectorBackend {
         // Validate metric - S3 Vectors only supports Cosine and Euclidean
         let s3_metric = VectorDistanceMetric::try_from_core_metric(query.metric)?;
 
-        let s3_filter = Self::namespace_scoped_filter(query);
+        let s3_filter = Self::search_filter(query);
         let requested_candidates = self.requested_candidate_count(query.limit);
 
         // Query S3 Vectors - convert Arc<[f32]> to Vec<f32> for S3 API
-        let query_results = self
-            .client
-            .query_vectors(query.vector.to_vec(), requested_candidates, s3_filter)
-            .await?;
+        let fetch = |top_k| {
+            self.client
+                .query_vectors(query.vector.to_vec(), top_k, s3_filter.clone())
+        };
+        let query_results = match &query.filter {
+            None => fetch(requested_candidates).await?,
+            Some(filter) => {
+                let mut hits = matching_hits(
+                    query.limit,
+                    requested_candidates,
+                    // A filtered query can return fewer hits than there are.
+                    Service {
+                        max_request: MAX_TOP_K,
+                        short_answer_is_all: false,
+                    },
+                    fetch,
+                    |hit: &QueryResult| {
+                        filter.matches(&Self::metadata_from_s3(hit.metadata.as_ref()))
+                    },
+                )
+                .await?;
+                hits.truncate(requested_candidates);
+                hits
+            }
+        };
 
         let should_refine =
             self.config.search_refine_with_vectors && query_results.len() > query.limit;
@@ -856,5 +928,184 @@ mod score_tests {
             .map(|r| (r.chunk.doc_id.as_str(), r.score, r.rank))
             .collect();
         assert_eq!(ranked, vec![("near", 1.0, 0), ("mid", 0.5, 1)]);
+    }
+}
+
+#[cfg(test)]
+mod filter_tests {
+    use super::{S3VectorBackend, S3VectorBackendConfig, prefilter};
+    use crate::backend::fake_http::{self, sent};
+    use crate::backend::filter_checks::{Vectors, check_filters, elements};
+    use crate::core::SearchQuery;
+    use crate::errors::DripstoneError;
+    use crate::search::Filter;
+    use crate::traits::Backend;
+    use serde_json::{Value, json};
+    use std::sync::Arc;
+
+    /// Hits per answer of the fake service.
+    const PAGE: usize = 7;
+
+    /// Whether S3 Vectors finds a vector with `metadata` for `filter`.
+    fn passes(filter: &Value, metadata: &Value) -> bool {
+        let all = |filters: &Value| elements(filters, "").iter().all(|f| passes(f, metadata));
+        let any = |filters: &Value| elements(filters, "").iter().any(|f| passes(f, metadata));
+        filter.as_object().is_none_or(|filter| {
+            filter.iter().all(|(key, value)| match key.as_str() {
+                "$and" => all(value),
+                "$or" => any(value),
+                field => {
+                    let stored = &metadata[field];
+                    let (stored_number, number) = (stored.as_f64(), value["$lt"].as_f64());
+                    value.as_str().is_some_and(|value| stored == value)
+                        || value.get("$eq").is_some_and(|value| stored == value)
+                        || stored_number.zip(number).is_some_and(|(a, b)| a < b)
+                }
+            })
+        })
+    }
+
+    /// A fake S3 Vectors that answers in pages.
+    fn answer(stored: &Vectors, path: &str, body: &Value) -> Value {
+        match path {
+            "/PutVectors" => {
+                for vector in elements(body, "/vectors") {
+                    let values = &vector["data"]["float32"];
+                    stored.add(&vector["key"], values, &vector["metadata"]);
+                }
+                json!({})
+            }
+            "/QueryVectors" => {
+                let query = &body["queryVector"]["float32"];
+                let hits = stored.nearest(query, &body["topK"], |metadata| {
+                    passes(&body["filter"], metadata)
+                });
+                let start = body["nextToken"]
+                    .as_str()
+                    .and_then(|token| token.parse().ok())
+                    .unwrap_or(0);
+                let end = start + PAGE;
+                let page: Vec<Value> = hits
+                    .iter()
+                    .skip(start)
+                    .take(PAGE)
+                    .map(|(score, hit)| {
+                        json!({
+                            "key": hit.id,
+                            "distance": 1.0 - score,
+                            "metadata": hit.metadata,
+                        })
+                    })
+                    .collect();
+                if end < hits.len() {
+                    json!({ "vectors": page, "nextToken": end.to_string() })
+                } else {
+                    json!({ "vectors": page })
+                }
+            }
+            _ => json!({ "vectors": [] }),
+        }
+    }
+
+    async fn backend() -> Result<(S3VectorBackend, fake_http::Log), DripstoneError> {
+        let stored = Vectors::default();
+        let (endpoint, log) =
+            fake_http::start_logged(Arc::new(move |_method: &str, path: &str, body: &str| {
+                let body = serde_json::from_str(body).unwrap_or(Value::Null);
+                answer(&stored, path, &body)
+            }))?;
+        let config = S3VectorBackendConfig::new(
+            "bucket",
+            "index",
+            2,
+            Some("test-id".to_string()),
+            Some("test-secret".to_string()),
+            None,
+        )
+        .with_search_refine_with_vectors(false);
+        let mut backend = S3VectorBackend::new(config).await?;
+        let client = Arc::into_inner(backend.client)
+            .ok_or_else(|| DripstoneError::storage("the client is shared"))?;
+        backend.client = Arc::new(client.with_endpoint(endpoint));
+        Ok((backend, log))
+    }
+
+    #[tokio::test]
+    async fn a_search_returns_the_nearest_chunks_that_match() -> Result<(), DripstoneError> {
+        let (backend, _) = backend().await?;
+        check_filters(&backend, "filters").await?;
+        // Without a filter, all pages of an answer are read.
+        let query = SearchQuery::new(vec![1.0, 0.0])
+            .namespace("filters")
+            .limit(20);
+        assert_eq!(backend.search(&query).await?.len(), 20);
+        Ok(())
+    }
+
+    fn equal(field: &str, value: Value) -> Filter {
+        Filter::Equal {
+            field: field.to_string(),
+            value,
+        }
+    }
+
+    #[test]
+    fn the_prefilter_never_leaves_out_a_match() {
+        let group = || Box::new(equal("group", json!("a")));
+        let negated = || Box::new(Filter::Not { filter: group() });
+        assert_eq!(
+            prefilter(&group()),
+            Some(json!({ "group": { "$eq": "a" } }))
+        );
+        assert_eq!(prefilter(&negated()), None);
+        // One side of an `And` is enough to select a superset.
+        let and = Filter::And {
+            left: negated(),
+            right: group(),
+        };
+        assert_eq!(prefilter(&and), Some(json!({ "group": { "$eq": "a" } })));
+        // One side of an `Or` is not.
+        let or = Filter::Or {
+            left: negated(),
+            right: group(),
+        };
+        assert_eq!(prefilter(&or), None);
+        assert_eq!(prefilter(&equal("owner.name", json!("a"))), None);
+        assert_eq!(prefilter(&equal("group", json!(["a"]))), None);
+        // Text has an order in Dripstone and none in S3 Vectors.
+        let text_range = Filter::GreaterThan {
+            field: "group".to_string(),
+            value: json!("a"),
+        };
+        assert_eq!(prefilter(&text_range), None);
+    }
+
+    /// S3 Vectors takes 100 values, and the namespace is one of them.
+    #[tokio::test]
+    async fn a_filter_with_too_many_values_is_not_sent() -> Result<(), DripstoneError> {
+        let (backend, log) = backend().await?;
+        for count in [99, 100] {
+            let filter = Filter::In {
+                field: "ordinal".to_string(),
+                values: (0..count).map(Value::from).collect(),
+            };
+            let query = SearchQuery::new(vec![1.0, 0.0])
+                .namespace("filters")
+                .limit(1)
+                .filter(filter);
+            assert_eq!(backend.search(&query).await?.len(), 0);
+        }
+        let mut filters = sent(&log, |path| path == "/QueryVectors", "/filter");
+        filters.dedup();
+        let namespace = json!({ "__dripstone_namespace": "filters" });
+        let values: Vec<Value> = (0..99).map(Value::from).collect();
+        assert_eq!(
+            filters,
+            [
+                json!({ "$and": [namespace, { "ordinal": { "$in": values } }] }),
+                namespace,
+            ]
+        );
+        Ok(())
     }
 }

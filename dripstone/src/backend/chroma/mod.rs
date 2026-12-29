@@ -7,10 +7,11 @@ use time::OffsetDateTime;
 use crate::backend::http::HttpClient;
 use crate::embedding::{DEFAULT_NAMESPACE, EmbeddingRecord};
 use crate::errors::DripstoneError;
-use crate::search::filter_to_chroma::filter_to_chroma;
 use crate::utils::numeric::checked_f64_to_f32;
 use reqwest::header::{HeaderMap, HeaderValue};
 
+/// `n_results` is a 32-bit number in Chroma.
+const MAX_QUERY_RESULTS: usize = i32::MAX as usize;
 const DEFAULT_COLLECTION_PREFIX: &str = "dripstone_";
 const DEFAULT_BATCH_SIZE: usize = 500;
 const CREATED_KEY: &str = "_dripstone_created_at";
@@ -441,7 +442,6 @@ impl ChromaEmbeddingBackend {
         collection: &str,
         vector: &[f32],
         limit: usize,
-        filter: Option<Value>,
     ) -> Result<Value, DripstoneError> {
         let path = chroma_records_path(self.api, collection, "query");
         let include = match self.api {
@@ -452,7 +452,6 @@ impl ChromaEmbeddingBackend {
         let payload = json!({
             "query_embeddings": [vector],
             "n_results": limit,
-            "where": filter,
             "include": include,
         });
         let response = self.http.post_json(path.as_str(), &payload).await?;
@@ -631,6 +630,7 @@ fn build_chroma_headers(api_key: &str) -> Result<HeaderMap, DripstoneError> {
 // =============================================================================
 
 use crate::backend::chunk_envelope::{self, decode_chunk_from_envelope};
+use crate::backend::filtered_search::search_matching;
 use crate::core::{Capabilities, Chunk, Metric, SearchQuery, SearchResult};
 use crate::traits::Backend;
 use std::fmt;
@@ -659,6 +659,82 @@ impl ChromaBackend {
         let inner = ChromaEmbeddingBackend::new(options).await?;
         Ok(Self { inner })
     }
+
+    /// The `limit` nearest chunks of a collection, without a filter.
+    async fn nearest(
+        &self,
+        namespace: &str,
+        collection: &ChromaCollection,
+        vector: &[f32],
+        limit: usize,
+    ) -> Result<Vec<SearchResult>, DripstoneError> {
+        let query_result = self
+            .inner
+            .query_collection(&collection.key, vector, limit)
+            .await?;
+        let empty: Vec<Value> = Vec::new();
+        let distances = query_result
+            .get("distances")
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.first())
+            .and_then(Value::as_array)
+            .unwrap_or(&empty);
+
+        let ids = query_result
+            .get("ids")
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.first())
+            .and_then(Value::as_array)
+            .unwrap_or(&empty);
+
+        let embeddings = query_result
+            .get("embeddings")
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.first())
+            .and_then(Value::as_array)
+            .unwrap_or(&empty);
+
+        let metadatas = query_result
+            .get("metadatas")
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.first())
+            .and_then(Value::as_array)
+            .unwrap_or(&empty);
+
+        let mut results = Vec::new();
+        for (i, id_value) in ids.iter().enumerate() {
+            let id = stringify_identifier(id_value)?;
+            let distance = distances
+                .get(i)
+                .and_then(Value::as_f64)
+                .and_then(checked_f64_to_f32)
+                .ok_or_else(|| {
+                    DripstoneError::storage(format!(
+                        "chroma search hit {id} has no finite numeric distance"
+                    ))
+                })?;
+            let score = collection.space.score(distance);
+
+            let vector = embeddings
+                .get(i)
+                .map(parse_vector_value)
+                .transpose()?
+                .unwrap_or_default();
+
+            let metadata_value = metadatas.get(i).cloned().unwrap_or(Value::Null);
+            let (metadata, _, _) = decode_metadata(metadata_value)?;
+            let envelope = metadata.unwrap_or_else(|| serde_json::json!({}));
+            let chunk = decode_chunk_from_envelope(
+                id,
+                vector.into(),
+                &envelope,
+                Some(namespace.to_string()),
+            );
+            results.push(SearchResult::new(chunk, score, i));
+        }
+
+        Ok(results)
+    }
 }
 
 #[async_trait]
@@ -668,7 +744,7 @@ impl Backend for ChromaBackend {
             native_hybrid: false,
             native_full_text: false,
             native_hybrid_full_text: false,
-            native_filter: true,
+            native_filter: false,
             requires_exact_filter_pass: false,
             supports_namespaces: true,
             native_maxsim: false,
@@ -757,8 +833,6 @@ impl Backend for ChromaBackend {
     async fn search(&self, query: &SearchQuery) -> Result<Vec<SearchResult>, DripstoneError> {
         let namespace = query.namespace.as_deref().unwrap_or(DEFAULT_NAMESPACE);
 
-        let filter = query.filter.as_ref().map(filter_to_chroma).transpose()?;
-
         let collection = self.inner.ensure_collection(namespace).await?;
         if collection.space.metric() != query.metric {
             return Err(DripstoneError::Misconfiguration(format!(
@@ -768,73 +842,12 @@ impl Backend for ChromaBackend {
                 query.metric
             )));
         }
-        let query_result = self
-            .inner
-            .query_collection(&collection.key, &query.vector, query.limit, filter)
-            .await?;
-
-        let empty: Vec<Value> = Vec::new();
-        let distances = query_result
-            .get("distances")
-            .and_then(Value::as_array)
-            .and_then(|arr| arr.first())
-            .and_then(Value::as_array)
-            .unwrap_or(&empty);
-
-        let ids = query_result
-            .get("ids")
-            .and_then(Value::as_array)
-            .and_then(|arr| arr.first())
-            .and_then(Value::as_array)
-            .unwrap_or(&empty);
-
-        let embeddings = query_result
-            .get("embeddings")
-            .and_then(Value::as_array)
-            .and_then(|arr| arr.first())
-            .and_then(Value::as_array)
-            .unwrap_or(&empty);
-
-        let metadatas = query_result
-            .get("metadatas")
-            .and_then(Value::as_array)
-            .and_then(|arr| arr.first())
-            .and_then(Value::as_array)
-            .unwrap_or(&empty);
-
-        let mut results = Vec::new();
-        for (i, id_value) in ids.iter().enumerate() {
-            let id = stringify_identifier(id_value)?;
-            let distance = distances
-                .get(i)
-                .and_then(Value::as_f64)
-                .and_then(checked_f64_to_f32)
-                .ok_or_else(|| {
-                    DripstoneError::storage(format!(
-                        "chroma search hit {id} has no finite numeric distance"
-                    ))
-                })?;
-            let score = collection.space.score(distance);
-
-            let vector = embeddings
-                .get(i)
-                .map(parse_vector_value)
-                .transpose()?
-                .unwrap_or_default();
-
-            let metadata_value = metadatas.get(i).cloned().unwrap_or(Value::Null);
-            let (metadata, _, _) = decode_metadata(metadata_value)?;
-            let envelope = metadata.unwrap_or_else(|| serde_json::json!({}));
-            let chunk = decode_chunk_from_envelope(
-                id,
-                vector.into(),
-                &envelope,
-                Some(namespace.to_string()),
-            );
-            results.push(SearchResult::new(chunk, score, i));
-        }
-
-        Ok(results)
+        // The metadata of a chunk is one JSON text in Chroma, so a `where`
+        // clause cannot reach into it.
+        search_matching(query, MAX_QUERY_RESULTS, |limit| {
+            self.nearest(namespace, &collection, &query.vector, limit)
+        })
+        .await
     }
 
     async fn namespaces(&self) -> Result<Vec<String>, DripstoneError> {
@@ -1341,5 +1354,52 @@ mod replace_tests {
             [json!("null")]
         );
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod filter_tests {
+    use super::{ChromaBackend, ChromaBackendOptions};
+    use crate::backend::fake_http;
+    use crate::backend::filter_checks::{StoredVector, Vectors, check_filters, elements};
+    use crate::errors::DripstoneError;
+    use serde_json::{Value, json};
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn a_search_returns_the_nearest_chunks_that_match() -> Result<(), DripstoneError> {
+        let stored = Vectors::default();
+        let base_url = fake_http::start(Arc::new(move |_method: &str, path: &str, body: &str| {
+            let body: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+            if path.ends_with("/upsert") {
+                let rows = elements(&body, "/ids")
+                    .iter()
+                    .zip(elements(&body, "/embeddings"))
+                    .zip(elements(&body, "/metadatas"));
+                for ((id, values), metadata) in rows {
+                    stored.add(id, values, metadata);
+                }
+                json!({})
+            } else if path.ends_with("/query") {
+                let query = &body["query_embeddings"][0];
+                let hits = stored.nearest(query, &body["n_results"], |_| true);
+                let column = |of: fn(&(f64, StoredVector)) -> Value| -> Value {
+                    hits.iter().map(of).collect()
+                };
+                json!({
+                    "ids": [column(|(_, hit)| hit.id.clone())],
+                    "distances": [column(|(score, _)| json!(1.0 - score))],
+                    "embeddings": [column(|(_, hit)| hit.values.clone())],
+                    "metadatas": [column(|(_, hit)| hit.metadata.clone())],
+                })
+            } else {
+                json!({
+                    "id": "uuid-1",
+                    "configuration_json": { "hnsw": { "space": "cosine" } },
+                })
+            }
+        }))?;
+        let backend = ChromaBackend::with_options(ChromaBackendOptions::new(base_url)).await?;
+        check_filters(&backend, "filters").await
     }
 }
