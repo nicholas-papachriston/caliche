@@ -1,6 +1,7 @@
 //! What a module can reach. The `wasmtime` here is a script that runs the
 //! first module argument as a shell command, so the tests show the limits of
-//! the OS sandbox and not those of `wasmtime`.
+//! the OS sandbox and not those of `wasmtime`. On a Linux kernel older than
+//! 6.10 they check that no module runs.
 
 use super::*;
 use crate::config::{NamedPolicy, NetworkPolicy, policy_to_config};
@@ -49,16 +50,23 @@ impl Setup {
         Self { base, _dir: dir }
     }
 
-    async fn sandbox(&self, policy: NamedPolicy, roots: &[&str]) -> Box<dyn SandboxInstance> {
+    async fn sandbox(
+        &self,
+        policy: NamedPolicy,
+        roots: &[&str],
+    ) -> Option<Box<dyn SandboxInstance>> {
         self.sandbox_with(policy, roots, NetworkPolicy::None).await
     }
 
+    /// The sandbox, or `None` when it refuses a module as it must on an old
+    /// kernel. Any other refusal fails the test, and so does a module that
+    /// started all the same.
     async fn sandbox_with(
         &self,
         policy: NamedPolicy,
         roots: &[&str],
         network: NetworkPolicy,
-    ) -> Box<dyn SandboxInstance> {
+    ) -> Option<Box<dyn SandboxInstance>> {
         let workspace = self.base.join("ws");
         let kind = SandboxBackendType::WasmWasmtime {
             policy,
@@ -71,7 +79,22 @@ impl Setup {
         config.network = network;
         let mut backend = WasmtimeBackend::new().expect("backend");
         backend.search_path = Some(self.base.join("bin").into_os_string());
-        backend.create(&config, &workspace).await.expect("instance")
+        let sandbox = backend.create(&config, &workspace).await.expect("instance");
+        let probe = ["guest.wasm", "echo new > started"];
+        let limit = Duration::from_secs(20);
+        let Err(error) = sandbox.exec(&probe, None, None, limit).await else {
+            return Some(sandbox);
+        };
+        assert!(
+            old_kernel() && policy != NamedPolicy::DangerFullAccess,
+            "{policy:?} must run a module here: {error:#}"
+        );
+        assert!(
+            error.to_string().starts_with(guest::NO_MODULE_SANDBOX),
+            "{error:#}"
+        );
+        assert!(!workspace.join("started").exists(), "the module started");
+        None
     }
 
     /// Path, mode, change time, content or link target of all below `ws`.
@@ -101,6 +124,20 @@ impl Setup {
         state.sort();
         state
     }
+}
+
+/// Whether this is a Linux kernel older than 6.10. The kernel says so and not
+/// the backend, so a fault in the backend stays red.
+#[expect(clippy::expect_used, reason = "test helper panics with context")]
+fn old_kernel() -> bool {
+    if !cfg!(target_os = "linux") {
+        return false;
+    }
+    let release = std::fs::read_to_string("/proc/sys/kernel/osrelease").expect("osrelease");
+    let mut parts = release.split(|c: char| !c.is_ascii_digit());
+    let mut part = || parts.next().and_then(|part| part.parse().ok());
+    let version: (u32, u32) = part().zip(part()).expect("a kernel version");
+    version < (6, 10)
 }
 
 #[expect(clippy::expect_used, reason = "test helper panics with context")]
@@ -145,7 +182,9 @@ async fn a_module_changes_nothing_in_the_workspace() {
     for policy in [NamedPolicy::ReadOnly, NamedPolicy::WorkspaceWrite] {
         for roots in roots {
             let setup = Setup::new();
-            let sandbox = setup.sandbox(policy, roots).await;
+            let Some(sandbox) = setup.sandbox(policy, roots).await else {
+                return;
+            };
             let before = setup.workspace_state();
             for change in CHANGES.iter().chain(&["echo new > sub/new"]) {
                 run(&*sandbox, change).await;
@@ -162,7 +201,9 @@ async fn a_module_changes_nothing_in_the_workspace() {
 #[tokio::test]
 async fn a_module_reads_the_workspace_and_writes_to_its_temp_directory() {
     let setup = Setup::new();
-    let sandbox = setup.sandbox(NamedPolicy::WorkspaceWrite, &[]).await;
+    let Some(sandbox) = setup.sandbox(NamedPolicy::WorkspaceWrite, &[]).await else {
+        return;
+    };
     let ran = run(
         &*sandbox,
         "cat file && mkdir $TMPDIR/a && echo -new > $TMPDIR/a/b && cat $TMPDIR/a/b",
@@ -174,7 +215,9 @@ async fn a_module_reads_the_workspace_and_writes_to_its_temp_directory() {
 #[tokio::test]
 async fn a_module_of_a_read_only_policy_gets_no_temp_directory() {
     let setup = Setup::new();
-    let sandbox = setup.sandbox(NamedPolicy::ReadOnly, &[]).await;
+    let Some(sandbox) = setup.sandbox(NamedPolicy::ReadOnly, &[]).await else {
+        return;
+    };
     let ran = run(&*sandbox, "cat file; echo \"[$TMPDIR]\"").await;
     assert_eq!(ran.stdout, "old[]\n");
 }
@@ -182,7 +225,9 @@ async fn a_module_of_a_read_only_policy_gets_no_temp_directory() {
 #[tokio::test]
 async fn a_module_reads_nothing_beside_its_directories() {
     let setup = Setup::new();
-    let sandbox = setup.sandbox(NamedPolicy::WorkspaceWrite, &[]).await;
+    let Some(sandbox) = setup.sandbox(NamedPolicy::WorkspaceWrite, &[]).await else {
+        return;
+    };
     let ran = run(&*sandbox, "cat ../home/secret; ls ../home; ls ../bin").await;
     assert_eq!(ran.stdout, "");
     assert_ne!(ran.exit_code, 0);
@@ -192,7 +237,9 @@ async fn a_module_reads_nothing_beside_its_directories() {
 #[tokio::test]
 async fn wasmtime_runs_without_its_compile_cache() {
     let setup = Setup::new();
-    let sandbox = setup.sandbox(NamedPolicy::WorkspaceWrite, &[]).await;
+    let Some(sandbox) = setup.sandbox(NamedPolicy::WorkspaceWrite, &[]).await else {
+        return;
+    };
     let ran = run(&*sandbox, "echo \"$options\"").await;
     assert!(
         ran.stdout.starts_with("run -C cache=n --dir "),
@@ -213,7 +260,9 @@ async fn a_module_has_no_network_under_any_policy() {
         (NamedPolicy::WorkspaceWrite, ""),
         (NamedPolicy::DangerFullAccess, "connected\n"),
     ] {
-        let sandbox = setup.sandbox_with(policy, &[], NetworkPolicy::Full).await;
+        let Some(sandbox) = setup.sandbox_with(policy, &[], NetworkPolicy::Full).await else {
+            continue;
+        };
         assert_eq!(run(&*sandbox, &connect).await.stdout, stdout, "{policy:?}");
     }
 }
@@ -221,9 +270,12 @@ async fn a_module_has_no_network_under_any_policy() {
 #[tokio::test]
 async fn a_configured_root_without_git_metadata_is_writable() {
     let setup = Setup::new();
-    let sandbox = setup
+    let Some(sandbox) = setup
         .sandbox(NamedPolicy::WorkspaceWrite, &["outside"])
-        .await;
+        .await
+    else {
+        return;
+    };
     let ran = run(&*sandbox, "echo new > ../outside/new").await;
     assert_eq!(ran.exit_code, 0, "{}", ran.stderr);
     assert_eq!(
@@ -239,7 +291,9 @@ async fn a_configured_root_with_git_metadata_is_read_only() {
     crate::git_targets::tests::real_git_dir(config.parent().expect("parent"));
     std::fs::write(&config, "old").expect("write");
     for root in ["outside", "outside/repo", "outside/repo/.git"] {
-        let sandbox = setup.sandbox(NamedPolicy::WorkspaceWrite, &[root]).await;
+        let Some(sandbox) = setup.sandbox(NamedPolicy::WorkspaceWrite, &[root]).await else {
+            return;
+        };
         let ran = run(
             &*sandbox,
             "cat ../outside/repo/.git/config; cd ../outside/repo; echo new > .git/config; echo new > new",
@@ -254,7 +308,9 @@ async fn a_configured_root_with_git_metadata_is_read_only() {
 #[tokio::test]
 async fn full_access_runs_a_module_without_the_sandbox() {
     let setup = Setup::new();
-    let sandbox = setup.sandbox(NamedPolicy::DangerFullAccess, &[]).await;
+    let Some(sandbox) = setup.sandbox(NamedPolicy::DangerFullAccess, &[]).await else {
+        return;
+    };
     let ran = run(&*sandbox, "echo new > file").await;
     assert_eq!(ran.exit_code, 0, "{}", ran.stderr);
     assert_eq!(
@@ -266,7 +322,9 @@ async fn full_access_runs_a_module_without_the_sandbox() {
 #[tokio::test]
 async fn a_module_keeps_its_exit_code_output_and_output_limit() {
     let setup = Setup::new();
-    let sandbox = setup.sandbox(NamedPolicy::WorkspaceWrite, &[]).await;
+    let Some(sandbox) = setup.sandbox(NamedPolicy::WorkspaceWrite, &[]).await else {
+        return;
+    };
     let ran = run(&*sandbox, "echo out; echo err >&2; exit 7").await;
     assert_eq!(
         (ran.exit_code, ran.stdout.as_str(), ran.stderr.as_str()),
@@ -287,7 +345,9 @@ async fn the_time_limit_ends_a_module() {
         .status()
         .expect("mkfifo");
     assert!(made.success());
-    let sandbox = setup.sandbox(NamedPolicy::WorkspaceWrite, &[]).await;
+    let Some(sandbox) = setup.sandbox(NamedPolicy::WorkspaceWrite, &[]).await else {
+        return;
+    };
     for script in ["while :; do :; done", "sleep 60", "cat pipe"] {
         let started = Instant::now();
         let error = sandbox
