@@ -418,8 +418,8 @@ run_workspace_tests() {
 # selects the image's installed toolchain, the channel rust-toolchain.toml
 # pins, so a missing image, toolchain or component fails the stage instead
 # of being downloaded.
-# rust:1.100.1, by digest.
-LINUX_TEST_IMAGE="rust@sha256:197e079cca950a0a98a9f397bc58ba4a2f5880904437a92cd43c02bf42245401"
+# rust:1.101.0, by digest.
+LINUX_TEST_IMAGE="rust@sha256:5acc77a1b13f4770295cabb9bec92ad15fea1f773af2e468a26af954b2fb31be"
 # One test from each Linux-only area: Landlock with TCP rules, the git
 # guard, hardening, fork safety, and the two /proc parsers. Also every
 # test that runs git inside Landlock, the refusal of git write ops, and the
