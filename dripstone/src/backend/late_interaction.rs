@@ -133,7 +133,7 @@ impl<B: Backend> Backend for LateInteractionIndexedBackend<B> {
 
     async fn delete(&self, id: &str, namespace: Option<&str>) -> Result<(), DripstoneError> {
         self.inner.delete(id, namespace).await?;
-        self.index.remove_chunk(id);
+        self.index.remove_chunk(id, namespace);
         self.dirty_count
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Ok(())
@@ -147,8 +147,12 @@ impl<B: Backend> Backend for LateInteractionIndexedBackend<B> {
         let chunks = self.inner.list(namespace, None).await?;
         let prefix = format!("{doc_id}#");
         for chunk in &chunks {
-            if chunk.id.starts_with(&prefix) || chunk.id == doc_id {
-                self.index.remove_chunk(&chunk.id);
+            // Without a namespace, `list` covers all of them and the delete only
+            // the default one.
+            let in_namespace =
+                chunk.namespace.as_deref().unwrap_or("default") == namespace.unwrap_or("default");
+            if in_namespace && (chunk.id.starts_with(&prefix) || chunk.id == doc_id) {
+                self.index.remove_chunk(&chunk.id, namespace);
             }
         }
         let deleted = self.inner.delete_document(doc_id, namespace).await?;

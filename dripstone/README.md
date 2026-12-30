@@ -193,6 +193,20 @@ Earlier versions of `QdrantBackend` did not replace a chunk that was stored agai
 
 See [backends](docs/backends.md) and [indexing](docs/indexing.md) for usage details.
 
+### SQLite: one chunk ID in two namespaces
+
+In earlier versions, storing a chunk in a SQLite file replaced the chunk with the same ID in another namespace. The key of the table is now the namespace and the ID.
+
+`SqliteBackend::new` changes an existing file once, with `ensure_schema: true`:
+
+- Every row is kept, and nothing is embedded again. The change is one transaction. After a stop, an error or a full disk the file is as it was, and the next open tries again.
+- It needs free disk space of about twice the size of the table. Without that space the store does not open and the error says so, but nothing is lost: free the space and open it again.
+- The file stays larger afterwards, and SQLite uses the free part again.
+- An earlier version can read a changed file but not write to it, so make a copy of the file first if you may need to go back: that copy is the only way.
+- When another table has a foreign key to the chunk ID alone, the store does not open and the file is not changed. The error names that table.
+
+A chunk that was replaced before cannot be brought back. A file is affected when you stored documents with the same ID in two or more namespaces. Then only the namespace that was stored last still has the shared chunks: `count` for the others is lower than expected, or `get` returns nothing. Ingest those documents again in each namespace.
+
 ### SQLite: restore chunks of similar documents
 
 In earlier versions, `SqliteBackend::delete_document` also deleted the chunks of documents with a similar ID in the same namespace: `_` stood for any character, `%` for any text, case was ignored, and deleting `a` also deleted `a#b`. To repair an index, ingest again the documents whose IDs are similar to one that was deleted.

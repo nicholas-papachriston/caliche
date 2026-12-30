@@ -417,6 +417,23 @@ async fn search_builder_client_maxsim_fallback_ranks_aligned_doc() {
 }
 
 #[test]
+fn plaid_remove_chunk_leaves_the_same_id_in_another_namespace() {
+    let tokens = || multi_vectors_from_owned(vec![vec![1.0, 0.0]]);
+    let index = PlaidIndex::new(PlaidConfig::default());
+    let chunk = |namespace| make_multi_chunk("same", vec![vec![1.0, 0.0]], Some(namespace));
+    index.rebuild(&[chunk("a"), chunk("b")]).expect("rebuild");
+    index.remove_chunk("same#0", Some("a"));
+
+    let found = ["a", "b"].map(|namespace| {
+        let query = SearchQuery::new(vec![1.0, 0.0])
+            .namespace(namespace)
+            .with_multi_vectors(tokens());
+        index.search(&query).expect("search").len()
+    });
+    assert_eq!(found, [0, 1]);
+}
+
+#[test]
 fn plaid_remove_chunk_excludes_document_from_search() {
     let index = PlaidIndex::new(PlaidConfig {
         num_centroids: 8,
@@ -429,7 +446,7 @@ fn plaid_remove_chunk_excludes_document_from_search() {
         make_multi_chunk("drop", vec![vec![1.0, 0.0], vec![0.0, 1.0]], Some("ns")),
     ];
     index.rebuild(&chunks).expect("rebuild");
-    index.remove_chunk("drop#0");
+    index.remove_chunk("drop#0", Some("ns"));
 
     let q = multi_vectors_from_owned(vec![vec![1.0, 0.0], vec![0.0, 1.0]]);
     let query = SearchQuery::new(pooled_vector_from_multi(&q))

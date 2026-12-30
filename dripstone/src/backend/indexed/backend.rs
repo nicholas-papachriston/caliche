@@ -6,6 +6,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 
 use super::config::{DeferredIndexState, IndexUpdateMode, IndexedBackendConfig};
+use super::namespaced::{NamespacedIndex, index_key};
 use crate::core::{Capabilities, Chunk, SearchQuery, SearchResult};
 use crate::embedding::{EmbeddingRecord, SimilarityMetric};
 use crate::errors::DripstoneError;
@@ -20,7 +21,7 @@ use crate::traits::Backend;
 /// subsequent searches use ANN rather than brute-force scan.
 pub struct IndexedBackend<B: Backend> {
     pub(super) inner: B,
-    index: Arc<dyn VectorIndex>,
+    index: Arc<NamespacedIndex>,
     config: IndexedBackendConfig,
     dirty_count: Arc<std::sync::atomic::AtomicUsize>,
     deferred: Option<Arc<DeferredIndexState>>,
@@ -69,8 +70,8 @@ impl<B: Backend> fmt::Debug for IndexedBackend<B> {
     }
 }
 
-/// Merges index and tail results by chunk id, keeping the best contract
-/// score (higher is better) per id, and returns the top `limit` ranked.
+/// Merges index and tail results by chunk, keeping the best contract
+/// score (higher is better) per chunk, and returns the top `limit` ranked.
 fn merge_search_results(
     mut index_results: Vec<SearchResult>,
     tail_results: Vec<SearchResult>,
@@ -81,7 +82,10 @@ fn merge_search_results(
     let mut best: HashMap<String, SearchResult> =
         HashMap::with_capacity(index_results.len().saturating_add(tail_results.len()));
     for result in index_results.drain(..).chain(tail_results) {
-        match best.entry(result.chunk.id.clone()) {
+        match best.entry(index_key(
+            &result.chunk.id,
+            result.chunk.namespace.as_deref(),
+        )) {
             std::collections::hash_map::Entry::Vacant(slot) => {
                 slot.insert(result);
             }
@@ -109,7 +113,7 @@ fn merge_search_results(
 impl<B: Backend> IndexedBackend<B> {
     fn from_parts(
         inner: B,
-        index: Arc<dyn VectorIndex>,
+        index: Arc<NamespacedIndex>,
         config: IndexedBackendConfig,
         dirty_count: Arc<std::sync::atomic::AtomicUsize>,
         deferred: Option<Arc<DeferredIndexState>>,
@@ -145,7 +149,7 @@ impl<B: Backend> IndexedBackend<B> {
         });
         Self::from_parts(
             inner,
-            Arc::from(index),
+            Arc::new(NamespacedIndex(Arc::from(index))),
             config,
             Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             deferred,
@@ -202,7 +206,10 @@ impl<B: Backend> IndexedBackend<B> {
             let mut pending = state.pending.write().await;
             for chunk in chunks {
                 let record = EmbeddingRecord::from(chunk);
-                pending.retain(|existing| existing.id != record.id);
+                let key = index_key(&chunk.id, chunk.namespace.as_deref());
+                pending.retain(|existing| {
+                    index_key(&existing.id, existing.namespace.as_deref()) != key
+                });
                 pending.push(record);
             }
             let threshold = self.config.deferred_flush_threshold;
@@ -214,16 +221,16 @@ impl<B: Backend> IndexedBackend<B> {
         Ok(())
     }
 
-    async fn remove_deferred_ids<'a, I: IntoIterator<Item = &'a str>>(
-        &self,
-        ids: I,
-    ) -> Result<(), DripstoneError> {
-        let Some(state) = self.deferred_state() else {
-            return Ok(());
-        };
-        let mut pending = state.pending.write().await;
-        for id in ids {
-            pending.retain(|record| record.id.as_ref() != id);
+    /// Remove chunks, given by [`index_key`], from the records that wait for
+    /// the index and from the index.
+    async fn remove_from_index(&self, keys: &[String]) -> Result<(), DripstoneError> {
+        if let Some(state) = self.deferred_state() {
+            state.pending.write().await.retain(|record| {
+                !keys.contains(&index_key(&record.id, record.namespace.as_deref()))
+            });
+        }
+        for key in keys {
+            self.index.0.remove(key).await?;
         }
         Ok(())
     }
@@ -315,7 +322,7 @@ impl<B: Backend> IndexedBackend<B> {
         self,
     ) -> (
         B,
-        Arc<dyn VectorIndex>,
+        Arc<NamespacedIndex>,
         IndexedBackendConfig,
         Arc<std::sync::atomic::AtomicUsize>,
         Option<Arc<DeferredIndexState>>,
@@ -332,7 +339,7 @@ impl<B: Backend> IndexedBackend<B> {
 
     /// Shared reference to the wrapped index (for pipeline stages or external use).
     pub fn index(&self) -> Arc<dyn VectorIndex> {
-        Arc::clone(&self.index)
+        self.index.clone()
     }
 
     /// Rebuild the ANN index with a different index type while reusing the same
@@ -354,7 +361,7 @@ impl<B: Backend> IndexedBackend<B> {
             }
         };
 
-        let new_index: Arc<dyn VectorIndex> = Arc::from(new_index);
+        let new_index = Arc::new(NamespacedIndex(Arc::from(new_index)));
         if let Err(source) = new_index.build(&records).await {
             return Err(ReindexError {
                 backend: Self::from_parts(inner, old_index, config, dirty_count, deferred),
@@ -429,9 +436,7 @@ impl<B: Backend> Backend for IndexedBackend<B> {
 
     async fn delete(&self, id: &str, namespace: Option<&str>) -> Result<(), DripstoneError> {
         self.inner.delete(id, namespace).await?;
-        self.remove_deferred_ids([id]).await?;
-        self.index.remove(id).await?;
-        Ok(())
+        self.remove_from_index(&[index_key(id, namespace)]).await
     }
 
     async fn delete_document(
@@ -441,19 +446,19 @@ impl<B: Backend> Backend for IndexedBackend<B> {
     ) -> Result<usize, DripstoneError> {
         let chunks = self.inner.list(namespace, None).await?;
         let prefix = format!("{doc_id}#");
-        let matching_ids: Vec<&str> = chunks
+        // Without a namespace, `list` covers all of them and the delete only
+        // the default one.
+        let keys: Vec<String> = chunks
             .iter()
-            .filter(|c| c.id.starts_with(&prefix))
-            .map(|c| c.id.as_str())
+            .filter(|c| {
+                c.id.starts_with(&prefix)
+                    && c.namespace.as_deref().unwrap_or("default") == namespace.unwrap_or("default")
+            })
+            .map(|c| index_key(&c.id, namespace))
             .collect();
 
         let count = self.inner.delete_document(doc_id, namespace).await?;
-
-        self.remove_deferred_ids(matching_ids.iter().copied())
-            .await?;
-        for id in &matching_ids {
-            self.index.remove(id).await?;
-        }
+        self.remove_from_index(&keys).await?;
         Ok(count)
     }
 
@@ -541,11 +546,11 @@ impl<B: Backend> Backend for IndexedBackend<B> {
         let chunks = self.inner.list(Some(namespace), None).await?;
         self.inner.delete_namespace(namespace).await?;
 
-        self.remove_deferred_ids(chunks.iter().map(|chunk| chunk.id.as_str()))
-            .await?;
-        for chunk in &chunks {
-            self.index.remove(&chunk.id).await?;
-        }
+        let keys: Vec<String> = chunks
+            .iter()
+            .map(|chunk| index_key(&chunk.id, Some(namespace)))
+            .collect();
+        self.remove_from_index(&keys).await?;
         Ok(())
     }
 

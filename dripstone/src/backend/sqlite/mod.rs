@@ -27,6 +27,8 @@
 //! let backend = SqliteBackend::new(config).await?;
 //! ```
 
+mod namespace_key;
+
 use async_trait::async_trait;
 use dashmap::DashMap;
 use futures::stream::BoxStream;
@@ -206,7 +208,7 @@ impl SqliteBackend {
             .max_connections(config.max_connections)
             .min_connections(0)
             .idle_timeout(Duration::from_secs(30))
-            .connect_with(connect_opts)
+            .connect_with(connect_opts.clone())
             .await
             .map_err(|e| DripstoneError::storage(format!("Failed to connect to SQLite: {e}")))?;
 
@@ -215,6 +217,21 @@ impl SqliteBackend {
             cache: Arc::new(DashMap::new()),
             config,
         };
+
+        let table_name = &backend.config.table_name;
+        let mut connection =
+            backend.pool.acquire().await.map_err(|e| {
+                DripstoneError::storage(format!("Failed to connect to SQLite: {e}"))
+            })?;
+        let is_id_alone = namespace_key::is_id_alone(&mut connection, table_name).await?;
+        drop(connection);
+        if is_id_alone {
+            if !backend.config.ensure_schema {
+                return Err(namespace_key::not_allowed(table_name));
+            }
+            info!("Changing the key of SQLite table {table_name} to (namespace, id)");
+            namespace_key::change(&connect_opts, table_name).await?;
+        }
 
         // Initialize schema if requested
         if backend.config.ensure_schema {
@@ -273,10 +290,11 @@ impl SqliteBackend {
         let create_table = format!(
             r"
             CREATE TABLE IF NOT EXISTS {table_name} (
-                id TEXT PRIMARY KEY,
+                id TEXT NOT NULL,
                 chunk_data BLOB NOT NULL,
                 created_at INTEGER NOT NULL,
-                namespace TEXT NOT NULL DEFAULT 'default'
+                namespace TEXT NOT NULL DEFAULT 'default',
+                PRIMARY KEY (namespace, id)
             )
             "
         );
@@ -422,10 +440,9 @@ impl SqliteBackend {
             r"
             INSERT INTO {table_name} (id, chunk_data, created_at, namespace)
             VALUES (?, ?, ?, ?)
-            ON CONFLICT(id) DO UPDATE SET
+            ON CONFLICT(namespace, id) DO UPDATE SET
                 chunk_data = excluded.chunk_data,
-                created_at = excluded.created_at,
-                namespace = excluded.namespace
+                created_at = excluded.created_at
             "
         );
 
