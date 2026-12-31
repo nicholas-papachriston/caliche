@@ -38,7 +38,7 @@ use futures::stream::BoxStream;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::backend::shared::ChunkKey;
+use crate::backend::shared::{ChunkKey, belongs_to_document};
 use crate::core::{Capabilities, Chunk, SearchQuery, SearchResult};
 use crate::errors::DripstoneError;
 use crate::traits::Backend;
@@ -226,16 +226,12 @@ impl Backend for MemoryBackend {
         doc_id: &str,
         namespace: Option<&str>,
     ) -> Result<usize, DripstoneError> {
-        let prefix = format!("{doc_id}#");
         let ns = namespace.unwrap_or("default");
         let mut count = 0;
-        self.store.retain(|key, _| {
-            if key.namespace == ns && (key.id.starts_with(&prefix) || key.id == doc_id) {
-                count += 1;
-                false
-            } else {
-                true
-            }
+        self.store.retain(|key, entry| {
+            let deleted = key.namespace == ns && belongs_to_document(&entry.chunk, doc_id);
+            count += usize::from(deleted);
+            !deleted
         });
         Ok(count)
     }

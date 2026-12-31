@@ -56,7 +56,7 @@ async fn redis_backend_smoke() -> Result<(), DripstoneError> {
     Ok(())
 }
 
-/// `*` and `[1]` in the name of a namespace are not a pattern.
+/// `*`, `?` and `[1]` in the name of a namespace are not a pattern.
 #[ignore = "requires a Redis server at REDIS_URL; run with --ignored"]
 #[tokio::test]
 async fn a_namespace_name_is_not_a_pattern() -> Result<(), DripstoneError> {
@@ -67,7 +67,7 @@ async fn a_namespace_name_is_not_a_pattern() -> Result<(), DripstoneError> {
         OffsetDateTime::now_utc().unix_timestamp_nanos()
     );
     let backend = RedisBackend::with_prefix(&url, &prefix).await?;
-    let names = ["team*", "team1", "team[1]"];
+    let names = ["team*", "team1", "team?", "team[1]"];
     for name in names {
         let chunk = build_chunk(format!("doc of {name}"), name, 1, 6);
         backend.upsert(&[chunk]).await?;
@@ -84,8 +84,12 @@ async fn a_namespace_name_is_not_a_pattern() -> Result<(), DripstoneError> {
         assert_eq!(backend.count(Some(name)).await?, 1);
     }
     backend.delete_namespace("team*").await?;
+    backend.delete_namespace("team?").await?;
     backend.delete_namespace("team[1]").await?;
     assert_eq!(backend.namespaces().await?, ["team1"]);
+    // The list of the chunks of a document is a key of its own.
+    let document = "doc of team1";
+    assert_eq!(backend.delete_document(document, Some("team1")).await?, 1);
     backend.delete_namespace("team1").await
 }
 

@@ -211,6 +211,12 @@ A chunk that was replaced before cannot be brought back. A file is affected when
 
 In earlier versions, `SqliteBackend::delete_document` also deleted the chunks of documents with a similar ID in the same namespace: `_` stood for any character, `%` for any text, case was ignored, and deleting `a` also deleted `a#b`. To repair an index, ingest again the documents whose IDs are similar to one that was deleted.
 
+### Other stores: restore missing chunks
+
+Deleting a document now deletes only chunks with that document ID, in the in-memory backend, in a store that `Dripstone::open` made and on S3 Vectors. In earlier versions it could also delete chunks of a document with a similar ID. If chunks of a document are missing, ingest the document again.
+
+On S3 Vectors, set `sidecar_s3_bucket`: without it, the list of the keys is lost at a restart, and a delete of a document then finds nothing. A delete also stops with an error at a record of an earlier version that does not say which document it belongs to. This happens only for chunks with an ID that is not `<document>#<number>`. Delete such a chunk by its ID, or store it again with its document ID. A record of an earlier version whose ID ends in `#<number>` counts as a chunk of the text before it.
+
 ## Search scores
 
 `SearchResult::score` is always higher-is-better, and results come back in descending score order. For `Metric::Cosine` the score is the cosine similarity, in [-1, 1]. For `Metric::DotProduct` it is the raw dot product. For `Metric::Euclidean` and `Metric::Manhattan` it is `1 / (1 + d)` of the plain distance `d`, so an exact match scores 1.0. `Metric::score` applies this mapping to a raw value from `Metric::compute`.

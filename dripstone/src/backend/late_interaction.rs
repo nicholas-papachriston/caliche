@@ -6,6 +6,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use parking_lot::RwLock;
 
+use crate::backend::shared::belongs_to_document;
 use crate::core::{Capabilities, Chunk, FullTextQuery, SearchQuery, SearchResult};
 use crate::errors::DripstoneError;
 use crate::index::plaid::{PlaidConfig, PlaidIndex};
@@ -145,13 +146,12 @@ impl<B: Backend> Backend for LateInteractionIndexedBackend<B> {
         namespace: Option<&str>,
     ) -> Result<usize, DripstoneError> {
         let chunks = self.inner.list(namespace, None).await?;
-        let prefix = format!("{doc_id}#");
         for chunk in &chunks {
             // Without a namespace, `list` covers all of them and the delete only
             // the default one.
             let in_namespace =
                 chunk.namespace.as_deref().unwrap_or("default") == namespace.unwrap_or("default");
-            if in_namespace && (chunk.id.starts_with(&prefix) || chunk.id == doc_id) {
+            if in_namespace && belongs_to_document(chunk, doc_id) {
                 self.index.remove_chunk(&chunk.id, namespace);
             }
         }
