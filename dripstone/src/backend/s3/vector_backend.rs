@@ -297,7 +297,7 @@ impl S3VectorBackend {
     }
 
     /// The keys of `namespace` that a delete of the document `doc_id` deletes,
-    /// and the listed keys that could be its own and have no record any more.
+    /// and the listed keys without a record whose ID names no other document.
     ///
     /// # Errors
     ///
@@ -321,11 +321,13 @@ impl S3VectorBackend {
             let records = self.records(batch).await?;
             for key in batch {
                 // Without a record, a stopped delete left the key in the list.
+                let id = key.strip_prefix(prefix.as_str()).unwrap_or(key);
                 let Some(metadata) = records.get(key) else {
-                    keys.push(key.clone());
+                    if document_of(id, None).is_none_or(|owner| owner == doc_id) {
+                        keys.push(key.clone());
+                    }
                     continue;
                 };
-                let id = key.strip_prefix(prefix.as_str()).unwrap_or(key);
                 match document_of(id, metadata.as_ref()) {
                     Some(owner) if owner == doc_id => keys.push(key.clone()),
                     Some(_) => {}
@@ -1434,14 +1436,18 @@ mod delete_tests {
                     chunk("a", 0, "team"),
                     chunk("a", 1, "team"),
                     with_id("a#intro", "a", "team"),
+                    chunk("a#b", 0, "team"),
                     chunk("b", 0, "team"),
                 ])
                 .await?;
-            for gone in ["team:a#1", "team:a#intro"] {
+            for gone in ["team:a#1", "team:a#intro", "team:a#b#0"] {
                 records.lock().remove(gone);
             }
-            backend.delete_document("a", Some("team")).await?;
+            assert_eq!(backend.delete_document("a", Some("team")).await?, 3);
             assert_eq!(keys(&records), ["team:b#0"]);
+            // The key of `a#b` waits for a delete of `a#b`.
+            assert_eq!(backend.count(Some("team")).await?, 2);
+            assert_eq!(backend.delete_document("a#b", Some("team")).await?, 1);
             assert_eq!(backend.count(Some("team")).await?, 1);
         }
         Ok(())
