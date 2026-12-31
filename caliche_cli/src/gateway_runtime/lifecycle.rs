@@ -632,13 +632,8 @@ mod tests {
     }
 
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn a_mistyped_llm_setting_fails_naming_the_column() {
-        let home = tempfile::tempdir().expect("tempdir");
-        #[expect(unsafe_code, reason = "takes the process env guard; see SAFETY")]
-        // SAFETY: this test is serial and starts no thread that reads the environment while the guard lives.
-        let mut env = unsafe { EnvGuard::acquire() };
-        env.set("HOME", home.path());
+        let _home = super::super::registry::TestHome::new();
         let pool = runtime_db_pool().await.expect("runtime db");
         sqlx::query(
             "INSERT INTO gateway_runtime_settings (cwd, provider, model, updated_at)

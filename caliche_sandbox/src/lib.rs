@@ -20,7 +20,8 @@ pub mod handle;
 pub mod landlock_net;
 #[cfg(any(
     feature = "docker",
-    all(feature = "sandbox-linux", target_os = "linux")
+    all(feature = "sandbox-linux", target_os = "linux"),
+    all(feature = "sandbox-wasm", target_os = "macos")
 ))]
 mod nested_git;
 pub mod ops;

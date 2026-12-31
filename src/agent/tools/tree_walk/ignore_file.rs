@@ -230,9 +230,19 @@ fn relative_bytes(base: &Path, path: &Path) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     use super::{Fold, IgnoreFile};
+
+    /// `path`, where one that starts with `/` gets a drive on Windows,
+    /// since a path without one is not absolute there.
+    fn native(path: &str) -> PathBuf {
+        if cfg!(windows) && path.starts_with('/') {
+            PathBuf::from(format!("C:{path}"))
+        } else {
+            PathBuf::from(path)
+        }
+    }
 
     /// A file of twenty thousand patterns is read and decides paths in
     /// time linear in its size, with no pattern's cost growing with the
@@ -245,9 +255,9 @@ mod tests {
         }
         bytes.extend(b"*.secret\n");
         let start = std::time::Instant::now();
-        let file = IgnoreFile::parse(Path::new("/r"), &bytes);
+        let file = IgnoreFile::parse(&native("/r"), &bytes);
         let decided = ["/r/a.secret", "/r/d7/ok.rs", "/r/d7/axzyq"]
-            .map(|path| file.decide(Path::new(path), false, Fold::Off));
+            .map(|path| file.decide(&native(path), false, Fold::Off));
         assert_eq!(decided, [Some(true), None, Some(true)]);
         assert!(start.elapsed() < std::time::Duration::from_secs(10));
     }
@@ -260,9 +270,8 @@ mod tests {
     /// show the git reading reads each relative form.
     #[test]
     fn paths_are_read_below_the_file_directory() {
-        let base = Path::new("/r");
-        let file = IgnoreFile::parse(base, b"*.secret\n!keep.secret\n");
-        let decide = |path: &str| file.decide(Path::new(path), false, Fold::Off);
+        let file = IgnoreFile::parse(&native("/r"), b"*.secret\n!keep.secret\n");
+        let decide = |path: &str| file.decide(&native(path), false, Fold::Off);
         assert_eq!(
             [
                 "/r/a.secret",
@@ -322,10 +331,7 @@ mod tests {
     /// `!a[/]b` does not un-hide `a/b`, though the crate reading's does.
     #[test]
     fn a_bracket_expression_never_matches_a_slash() {
-        let file = IgnoreFile::parse(Path::new("/r"), b"*\n!a[/]b\n");
-        assert_eq!(
-            file.decide(Path::new("/r/a/b"), false, Fold::Off),
-            Some(true)
-        );
+        let file = IgnoreFile::parse(&native("/r"), b"*\n!a[/]b\n");
+        assert_eq!(file.decide(&native("/r/a/b"), false, Fold::Off), Some(true));
     }
 }

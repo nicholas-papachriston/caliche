@@ -1,5 +1,5 @@
 //! Nested `.git` entries under the writable roots, for the Linux and
-//! Docker backends.
+//! Docker backends, and for the roots of a WASM module.
 //!
 //! Host `git` run inside a nested repository reads that repository's
 //! `.git`, so a sandboxed write there (for example a hook) would run later
@@ -15,6 +15,11 @@
 //! bounded in entries, depth and time; a bound hit, or a directory it
 //! cannot list, refuses the instance, so sandboxed tools fail closed.
 
+#[cfg(any(
+    feature = "docker",
+    all(feature = "sandbox-linux", target_os = "linux"),
+    test
+))]
 use crate::git_targets::index_targets;
 use crate::paths::git_refusal;
 use anyhow::Result;
@@ -43,10 +48,20 @@ const BOUNDS: Bounds = Bounds {
 /// [`index_targets`] plus every `.git` the scan finds in the workspace
 /// when a writable root reaches it. `workspace` and `writable` are
 /// canonical.
+#[cfg(any(
+    feature = "docker",
+    all(feature = "sandbox-linux", target_os = "linux"),
+    test
+))]
 pub(crate) fn guarded_targets(workspace: &Path, writable: &[PathBuf]) -> Result<Vec<PathBuf>> {
     guarded_targets_within(workspace, writable, BOUNDS)
 }
 
+#[cfg(any(
+    feature = "docker",
+    all(feature = "sandbox-linux", target_os = "linux"),
+    test
+))]
 fn guarded_targets_within(
     workspace: &Path,
     writable: &[PathBuf],

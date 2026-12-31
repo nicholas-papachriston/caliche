@@ -62,11 +62,11 @@ pub struct SandboxConfig {
     /// in a git dir by file name.
     #[serde(skip)]
     pub(crate) git_writes: Option<GitWriteGrant>,
-    /// Checked, canonical git dirs outside the workspace that git may read:
-    /// a linked worktree's git dir and common dir. Only
-    /// [`git_run`](crate::git_run) sets them, never a config file.
+    /// Checked, canonical paths outside the workspace that a command may read
+    /// but not write: a linked worktree's git dir and common dir, or what a
+    /// WASM module needs. Set in this crate only, never by a config file.
     #[serde(skip)]
-    pub(crate) git_reads: Vec<PathBuf>,
+    pub(crate) read_only_paths: Vec<PathBuf>,
 }
 
 /// The shared system temp directory, as written and as macOS resolves it.
@@ -362,7 +362,7 @@ pub fn policy_to_config(
         tmp_write,
         policy_name,
         git_writes: None,
-        git_reads: Vec::new(),
+        read_only_paths: Vec::new(),
     }
 }
 

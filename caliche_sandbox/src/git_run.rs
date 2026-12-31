@@ -133,7 +133,7 @@ impl CheckedRepository {
             policy_to_config(NamedPolicy::ReadOnly, workspace, None, backend_type.clone());
         let writes = git_writes.is_some();
         config.git_writes = git_writes;
-        config.git_reads = self.git_dirs_outside(workspace);
+        config.read_only_paths = self.git_dirs_outside(workspace);
         let backend = crate::create_backend(&config)
             .await
             .map_err(|err| anyhow::anyhow!("{NO_GIT_SANDBOX}: {err}"))?;

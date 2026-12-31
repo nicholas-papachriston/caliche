@@ -15,13 +15,62 @@ pub(super) fn normalize_cwd(cwd: Option<&Path>) -> Result<String> {
     Ok(canonical.display().to_string())
 }
 
+/// The directory that holds `.caliche`.
+#[cfg(not(test))]
+fn runtime_home() -> Result<PathBuf> {
+    dirs::home_dir().context("failed to resolve home directory")
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The temporary home this test thread's gateway files live in.
+    static TEST_HOME: std::cell::RefCell<Option<tempfile::TempDir>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// This test thread's temporary home. A unit test without one panics here,
+/// before anything is opened. `HOME` is not used, since `dirs::home_dir`
+/// does not read it on Windows.
+#[cfg(test)]
+fn runtime_home() -> Result<PathBuf> {
+    TEST_HOME.with(|home| {
+        let home = home.borrow();
+        let home = home
+            .as_ref()
+            .expect("a test must hold a TestHome before it opens gateway files");
+        Ok(home.path().to_path_buf())
+    })
+}
+
+/// Gives this test thread a new temporary home until it drops. It takes no
+/// path, so a test cannot point the gateway files at another directory.
+#[cfg(test)]
+#[must_use = "the temporary home is removed when the guard drops"]
+pub(super) struct TestHome(());
+
+#[cfg(test)]
+impl TestHome {
+    pub(super) fn new() -> Self {
+        let dir = tempfile::tempdir().expect("gateway home");
+        TEST_HOME.with(|home| *home.borrow_mut() = Some(dir));
+        Self(())
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestHome {
+    fn drop(&mut self) {
+        TEST_HOME.with(|home| *home.borrow_mut() = None);
+    }
+}
+
 fn runtime_db_path() -> Result<PathBuf> {
-    let home = dirs::home_dir().context("failed to resolve home directory")?;
+    let home = runtime_home()?;
     Ok(home.join(".caliche").join("gateway-cluster.db"))
 }
 
 pub(super) fn logs_dir() -> Result<PathBuf> {
-    let home = dirs::home_dir().context("failed to resolve home directory")?;
+    let home = runtime_home()?;
     Ok(home.join(".caliche").join("logs").join("gateway"))
 }
 
@@ -230,16 +279,18 @@ async fn upsert_runtime_entry(pool: &SqlitePool, entry: &GatewayRuntimeEntry) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use caliche_test_env::EnvGuard;
+
+    /// Without a [`TestHome`] a unit test cannot open the database: the
+    /// call panics, and does not fall back to the user's home.
+    #[tokio::test]
+    #[should_panic(expected = "a test must hold a TestHome before it opens gateway files")]
+    async fn a_test_without_a_temporary_home_opens_no_database() {
+        let _ = runtime_db_pool().await;
+    }
 
     #[tokio::test]
-    #[serial_test::serial(env)]
     async fn a_mistyped_column_fails_the_load_naming_it() {
-        let home = tempfile::tempdir().expect("tempdir");
-        #[expect(unsafe_code, reason = "takes the process env guard; see SAFETY")]
-        // SAFETY: this test is serial and starts no thread that reads the environment while the guard lives.
-        let mut env = unsafe { EnvGuard::acquire() };
-        env.set("HOME", home.path());
+        let _home = TestHome::new();
         let pool = runtime_db_pool().await.expect("runtime db");
         sqlx::query(
             "INSERT INTO gateway_runtime_entries (cwd, agent_id, pid, port, role, started_at, log_path)

@@ -1336,8 +1336,9 @@ mod tests {
         let mut names: Vec<String> = result
             .content
             .lines()
-            .filter_map(|line| line.strip_suffix(".rs"))
-            .map(|stem| format!("{}.rs", stem.rsplit('/').next().unwrap_or(stem)))
+            .filter(|line| line.ends_with(".rs"))
+            .filter_map(|line| std::path::Path::new(line).file_name())
+            .map(|name| name.to_string_lossy().into_owned())
             .collect();
         names.sort();
 

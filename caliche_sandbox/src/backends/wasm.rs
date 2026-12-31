@@ -1,18 +1,21 @@
 //! Wasmtime/WASI sandbox backend.
 //!
-//! This backend executes `.wasm` binaries via the `wasmtime` runtime and applies
-//! filesystem policy checks from `SandboxConfig` for read/write tool operations.
+//! This backend executes `.wasm` binaries via the `wasmtime` program, inside the
+//! native OS sandbox (see [`guest`]), and applies filesystem policy checks from
+//! `SandboxConfig` for read/write tool operations.
+
+mod guest;
 
 use crate::config::{SandboxBackendType, SandboxConfig};
 use crate::traits::{ExecResult, SandboxBackend, SandboxCapabilities, SandboxInstance};
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use std::collections::{BTreeSet, HashMap};
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+use tokio::sync::OnceCell;
 
 const WASMTIME_FILE: &str = if cfg!(windows) {
     "wasmtime.exe"
@@ -36,8 +39,29 @@ fn resolve_wasmtime(path_var: &OsStr, workspace: &Path) -> Result<PathBuf> {
         .context("wasmtime is not installed outside the workspace")
 }
 
+/// Refuse a binary that is not a valid core module. Every proposal is
+/// allowed here: `wasmtime` itself decides which ones it runs, and it also
+/// checks the text format.
+fn validate_module(path: &Path) -> Result<()> {
+    let bytes =
+        std::fs::read(path).with_context(|| format!("failed to read {}", path.display()))?;
+    if !bytes.starts_with(b"\0asm") {
+        return Ok(());
+    }
+    anyhow::ensure!(
+        wasmparser::Parser::is_core_wasm(&bytes),
+        "Invalid WASM module '{}': not a core module",
+        path.display()
+    );
+    wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all())
+        .validate_all(&bytes)
+        .map_err(|err| anyhow::anyhow!("Invalid WASM module '{}': {err}", path.display()))?;
+    Ok(())
+}
+
 pub struct WasmtimeBackend {
-    engine: Arc<wasmtime::Engine>,
+    /// Where `wasmtime` is looked up; the agent's own `PATH` when `None`.
+    search_path: Option<OsString>,
 }
 
 impl std::fmt::Debug for WasmtimeBackend {
@@ -48,12 +72,7 @@ impl std::fmt::Debug for WasmtimeBackend {
 
 impl WasmtimeBackend {
     pub fn new() -> Result<Self> {
-        let engine = wasmtime::Engine::default();
-        // Ensure the WASI dependency is initialized/linked for this backend.
-        let _wasi_ctx = wasmtime_wasi::WasiCtxBuilder::new().build();
-        Ok(Self {
-            engine: Arc::new(engine),
-        })
+        Ok(Self { search_path: None })
     }
 }
 
@@ -97,10 +116,11 @@ impl SandboxBackend for WasmtimeBackend {
         Ok(Box::new(WasmtimeSandboxInstance {
             id: uuid::Uuid::now_v7().to_string(),
             config: config.clone(),
+            guest: OnceCell::new(),
+            search_path: self.search_path.clone(),
             private_temp,
             workspace: normalize_path(workspace),
             modules,
-            engine: Arc::clone(&self.engine),
             alive: AtomicBool::new(true),
         }))
     }
@@ -109,12 +129,15 @@ impl SandboxBackend for WasmtimeBackend {
 struct WasmtimeSandboxInstance {
     id: String,
     config: SandboxConfig,
+    /// The sandbox of the modules, made for the first one. Declared before
+    /// `private_temp` so that it drops first.
+    guest: OnceCell<guest::Guest>,
+    search_path: Option<OsString>,
     /// The instance's own temp dir, in place of the shared `/tmp` that
     /// other programs and sessions use; removed when the instance drops.
     private_temp: Option<tempfile::TempDir>,
     workspace: PathBuf,
     modules: HashMap<String, PathBuf>,
-    engine: Arc<wasmtime::Engine>,
     alive: AtomicBool,
 }
 
@@ -217,6 +240,75 @@ impl WasmtimeSandboxInstance {
             || Path::new(raw).is_absolute()
     }
 
+    fn wasmtime_program(&self) -> Result<PathBuf> {
+        let path_var = self
+            .search_path
+            .clone()
+            .or_else(|| std::env::var_os("PATH"))
+            .unwrap_or_default();
+        resolve_wasmtime(&path_var, &self.workspace)
+    }
+
+    /// The native sandbox for this instance's modules. What a module may
+    /// write is fixed here, when the first one starts.
+    async fn confine(&self) -> Result<guest::Guest> {
+        let (kind, backend) = guest::native_backend().await?;
+        let program = self.wasmtime_program()?;
+        let workspace = self.workspace.clone();
+        let roots: Vec<PathBuf> = self
+            .config
+            .writable_roots
+            .iter()
+            .filter(|root| !crate::config::covers_shared_temp(root))
+            .cloned()
+            .collect();
+        let temp = self
+            .private_temp
+            .as_ref()
+            .map(|dir| dir.path().to_path_buf());
+        let folders = tokio::task::spawn_blocking(move || {
+            guest::Folders::sort(&workspace, &roots, temp.as_deref())
+        })
+        .await
+        .context("spawn_blocking join")??;
+        let config = guest::config(kind, &self.workspace, &program, folders);
+        let sandbox = backend.create(&config, &self.workspace).await?;
+        Ok(guest::Guest { program, sandbox })
+    }
+
+    /// Run a module without the native sandbox, for `danger-full-access`.
+    async fn run_unconfined(
+        &self,
+        module: PathBuf,
+        args: Vec<String>,
+        cwd: PathBuf,
+        env: HashMap<String, String>,
+        timeout: Duration,
+    ) -> Result<ExecResult> {
+        let mut cmd = caliche_policy::program_command(self.wasmtime_program()?);
+        cmd.arg("run");
+        for preopen in self.preopened_dirs() {
+            cmd.arg("--dir").arg(preopen);
+        }
+        cmd.arg(module);
+        cmd.args(args);
+        cmd.current_dir(cwd);
+        cmd.env_clear();
+        cmd.envs(env);
+        cmd.stdin(std::process::Stdio::null());
+        cmd.stdout(std::process::Stdio::piped());
+        cmd.stderr(std::process::Stdio::piped());
+
+        tokio::task::spawn_blocking(move || {
+            let started = Instant::now();
+            let child = cmd.spawn().context("failed to execute wasmtime process")?;
+            // A WASI guest cannot spawn processes, so killing wasmtime is enough.
+            super::child_output::collect(child, started, timeout, |_| {})
+        })
+        .await
+        .context("spawn_blocking join")?
+    }
+
     fn preopened_dirs(&self) -> Vec<PathBuf> {
         let mut seen = BTreeSet::new();
         seen.insert(self.workspace.clone());
@@ -245,9 +337,7 @@ impl SandboxInstance for WasmtimeSandboxInstance {
         }
 
         let (module_path, module_args) = self.resolve_module_from_command(command)?;
-        wasmtime::Module::from_file(self.engine.as_ref(), &module_path).map_err(|err| {
-            anyhow::anyhow!("Invalid WASM module '{}': {}", module_path.display(), err)
-        })?;
+        validate_module(&module_path)?;
 
         let cwd = working_dir
             .map(|wd| self.resolve_user_path(wd))
@@ -262,32 +352,30 @@ impl SandboxInstance for WasmtimeSandboxInstance {
             merged_env.insert("TMPDIR".to_string(), temp.path().display().to_string());
         }
 
-        let wasmtime = resolve_wasmtime(
-            &std::env::var_os("PATH").unwrap_or_default(),
-            &self.workspace,
-        )?;
-        let mut cmd = caliche_policy::program_command(wasmtime);
-        cmd.arg("run");
-        for preopen in self.preopened_dirs() {
-            cmd.arg("--dir").arg(preopen);
+        if self.is_full_access() {
+            return self
+                .run_unconfined(module_path, module_args, cwd, merged_env, timeout)
+                .await;
         }
-        cmd.arg(module_path);
-        cmd.args(module_args);
-        cmd.current_dir(cwd);
-        cmd.env_clear();
-        cmd.envs(merged_env);
-        cmd.stdin(std::process::Stdio::null());
-        cmd.stdout(std::process::Stdio::piped());
-        cmd.stderr(std::process::Stdio::piped());
-
-        tokio::task::spawn_blocking(move || {
-            let started = Instant::now();
-            let child = cmd.spawn().context("failed to execute wasmtime process")?;
-            // A WASI guest cannot spawn processes, so killing wasmtime is enough.
-            super::child_output::collect(child, started, timeout, |_| {})
-        })
-        .await
-        .context("spawn_blocking join")?
+        let guest = self.guest.get_or_try_init(|| self.confine()).await?;
+        let program = guest.program.to_string_lossy().into_owned();
+        // The compile cache lies in the home directory, which no module gets.
+        let mut argv = vec![program, "run".into(), "-C".into(), "cache=n".into()];
+        for dir in self.preopened_dirs() {
+            argv.extend(["--dir".into(), dir.to_string_lossy().into_owned()]);
+        }
+        argv.push(module_path.to_string_lossy().into_owned());
+        argv.extend(module_args);
+        let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+        guest
+            .sandbox
+            .exec(
+                &argv,
+                Some(&cwd.to_string_lossy()),
+                Some(&merged_env),
+                timeout,
+            )
+            .await
     }
 
     async fn read_file(&self, path: &str) -> Result<Vec<u8>> {
@@ -408,9 +496,13 @@ fn normalize_path<P: AsRef<Path>>(path: P) -> PathBuf {
     normalized
 }
 
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+mod guest_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     fn touch(path: &Path) {
         std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
@@ -517,6 +609,35 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_binary_must_be_a_valid_core_module() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("guest.wasm");
+        let check = |bytes: &[u8]| {
+            std::fs::write(&path, bytes).expect("module");
+            validate_module(&path).map_err(|error| error.to_string())
+        };
+        let shown = path.display();
+
+        assert_eq!(check(b"\0asm\x01\0\0\0"), Ok(()));
+        // A 64-bit memory, which not every WebAssembly runtime has.
+        assert_eq!(check(b"\0asm\x01\0\0\0\x05\x03\x01\x04\x01"), Ok(()));
+        // The text format is left to `wasmtime`.
+        assert_eq!(check(b"(module)"), Ok(()));
+        // A function without a body.
+        assert_eq!(
+            check(b"\0asm\x01\0\0\0\x01\x04\x01\x60\0\0\x03\x02\x01\0"),
+            Err(format!(
+                "Invalid WASM module '{shown}': function section has non-zero count but code section is absent (at offset 0x12)"
+            ))
+        );
+        // An empty component.
+        assert_eq!(
+            check(b"\0asm\x0d\0\x01\0"),
+            Err(format!("Invalid WASM module '{shown}': not a core module"))
+        );
+    }
+
     #[tokio::test]
     async fn a_write_makes_directories_in_the_private_temp_directory() {
         let workspace = tempfile::tempdir().expect("workspace");
@@ -534,10 +655,11 @@ mod tests {
                     modules: HashMap::new(),
                 },
             ),
+            guest: OnceCell::new(),
+            search_path: None,
             private_temp: Some(private_temp),
             workspace: workspace.path().to_path_buf(),
             modules: HashMap::new(),
-            engine: Arc::clone(&WasmtimeBackend::new().expect("backend").engine),
             alive: AtomicBool::new(true),
         };
         sandbox

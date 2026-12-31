@@ -107,13 +107,15 @@ async fn a_stale_worktree_record_is_refused() {
         (stale, touched),
         (
             Err(format!(
-                "{ws}/.git names the worktree record {main}/.git/worktrees/ws, which is older \
+                "{dot_git} names the worktree record {record}, which is older \
                  than it, so git did not run; a record left by a deleted worktree looks the \
                  same. For the user: only if {ws} is your own worktree of that repository, \
-                 restored or copied, run `touch {main}/.git/worktrees/ws/gitdir` yourself to \
+                 restored or copied, run `touch {gitdir}` yourself to \
                  accept it",
                 ws = ws.display(),
-                main = main.display()
+                dot_git = ws.join(".git").display(),
+                record = main.join(".git/worktrees/ws").display(),
+                gitdir = main.join(".git/worktrees/ws/gitdir").display()
             )),
             Ok(CheckedRepository {
                 work_tree: ws.clone(),
@@ -1104,12 +1106,13 @@ fn nested_alternates_and_commondir_are_refused() {
         (alternates, commondir),
         (
             Err(format!(
-                "{}/.git/modules/sub/objects/info/alternates points git at another object store",
-                ws.display()
+                "{} points git at another object store",
+                ws.join(".git/modules/sub/objects/info/alternates")
+                    .display()
             )),
             Err(format!(
-                "{}/.git/modules/sub/commondir points git at another git dir",
-                ws.display()
+                "{} points git at another git dir",
+                ws.join(".git/modules/sub/commondir").display()
             )),
         )
     );
