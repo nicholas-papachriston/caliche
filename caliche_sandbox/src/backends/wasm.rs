@@ -737,6 +737,16 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_module_gets_the_time_that_its_check_left() {
+        let dir = tempfile::tempdir().expect("workspace");
+        let module = dir.path().join("empty.wasm");
+        std::fs::write(&module, b"\0asm\x01\0\0\0").expect("module");
+        let hour = Duration::from_secs(3600);
+        let left = check_module(&module, hour).await.expect("a valid module");
+        assert!(left < hour && left > Duration::ZERO, "{left:?}");
+    }
+
+    #[tokio::test]
     async fn a_write_makes_directories_in_the_private_temp_directory() {
         let workspace = tempfile::tempdir().expect("workspace");
         let private_temp = tempfile::tempdir().expect("private temp");
