@@ -73,18 +73,29 @@ async fn check_module(path: &Path, timeout: Duration) -> Result<Duration> {
     let check = tokio::task::spawn_blocking(move || validate_module(&path));
     match tokio::time::timeout(timeout, check).await {
         Ok(checked) => checked.context("spawn_blocking join")??,
-        Err(_) => {
-            return Err(ExecTimeout {
-                timeout,
-                stdout: String::new(),
-                stderr: String::new(),
-                stdout_truncated: false,
-                stderr_truncated: false,
-            }
-            .into());
-        }
+        Err(_) => return Err(ended_in_check(timeout)),
     }
-    Ok(timeout.saturating_sub(started.elapsed()))
+    time_left(timeout, started.elapsed())
+}
+
+/// The time that is left after `elapsed`. A check that is done can still have
+/// used up all of it.
+fn time_left(timeout: Duration, elapsed: Duration) -> Result<Duration> {
+    match timeout.saturating_sub(elapsed) {
+        Duration::ZERO => Err(ended_in_check(timeout)),
+        left => Ok(left),
+    }
+}
+
+fn ended_in_check(timeout: Duration) -> anyhow::Error {
+    ExecTimeout {
+        timeout,
+        stdout: String::new(),
+        stderr: String::new(),
+        stdout_truncated: false,
+        stderr_truncated: false,
+    }
+    .into()
 }
 
 /// Name the caller's `timeout` in a timeout of the time that was left.
@@ -734,6 +745,21 @@ mod tests {
             .expect_err("the time is over");
         let ended = error.downcast_ref::<ExecTimeout>().expect("a timeout");
         assert_eq!(ended.timeout, Duration::ZERO);
+    }
+
+    #[test]
+    fn no_time_is_left_after_a_check_that_took_all_of_it() {
+        let second = Duration::from_secs(1);
+        let left = |elapsed| {
+            time_left(second, elapsed)
+                .map_err(|error| error.downcast_ref::<ExecTimeout>().map(|e| e.timeout))
+        };
+        assert_eq!(
+            left(Duration::from_millis(999)),
+            Ok(Duration::from_millis(1))
+        );
+        assert_eq!(left(second), Err(Some(second)));
+        assert_eq!(left(second * 2), Err(Some(second)));
     }
 
     #[tokio::test]
