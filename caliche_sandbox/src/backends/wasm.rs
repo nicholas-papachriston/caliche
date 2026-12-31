@@ -7,7 +7,9 @@
 mod guest;
 
 use crate::config::{SandboxBackendType, SandboxConfig};
-use crate::traits::{ExecResult, SandboxBackend, SandboxCapabilities, SandboxInstance};
+use crate::traits::{
+    ExecResult, ExecTimeout, SandboxBackend, SandboxCapabilities, SandboxInstance,
+};
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use std::collections::{BTreeSet, HashMap};
@@ -41,8 +43,13 @@ fn resolve_wasmtime(path_var: &OsStr, workspace: &Path) -> Result<PathBuf> {
 
 /// Refuse a binary that is not a valid core module. Every proposal is
 /// allowed here: `wasmtime` itself decides which ones it runs, and it also
-/// checks the text format.
+/// checks the text format. Only a regular file is read: a pipe could block.
 fn validate_module(path: &Path) -> Result<()> {
+    anyhow::ensure!(
+        path.is_file(),
+        "WASM module is not a regular file: {}",
+        path.display()
+    );
     let bytes =
         std::fs::read(path).with_context(|| format!("failed to read {}", path.display()))?;
     if !bytes.starts_with(b"\0asm") {
@@ -57,6 +64,46 @@ fn validate_module(path: &Path) -> Result<()> {
         .validate_all(&bytes)
         .map_err(|err| anyhow::anyhow!("Invalid WASM module '{}': {err}", path.display()))?;
     Ok(())
+}
+
+/// [`validate_module`] within `timeout`; returns the time that is left.
+async fn check_module(path: &Path, timeout: Duration) -> Result<Duration> {
+    let started = Instant::now();
+    let path = path.to_path_buf();
+    let check = tokio::task::spawn_blocking(move || validate_module(&path));
+    match tokio::time::timeout(timeout, check).await {
+        Ok(checked) => checked.context("spawn_blocking join")??,
+        Err(_) => return Err(ended_in_check(timeout)),
+    }
+    time_left(timeout, started.elapsed())
+}
+
+/// The time that is left after `elapsed`. A check that is done can still have
+/// used up all of it.
+fn time_left(timeout: Duration, elapsed: Duration) -> Result<Duration> {
+    match timeout.saturating_sub(elapsed) {
+        Duration::ZERO => Err(ended_in_check(timeout)),
+        left => Ok(left),
+    }
+}
+
+fn ended_in_check(timeout: Duration) -> anyhow::Error {
+    ExecTimeout {
+        timeout,
+        stdout: String::new(),
+        stderr: String::new(),
+        stdout_truncated: false,
+        stderr_truncated: false,
+    }
+    .into()
+}
+
+/// Name the caller's `timeout` in a timeout of the time that was left.
+fn with_full_timeout(error: anyhow::Error, timeout: Duration) -> anyhow::Error {
+    match error.downcast::<ExecTimeout>() {
+        Ok(ended) => ExecTimeout { timeout, ..ended }.into(),
+        Err(error) => error,
+    }
 }
 
 pub struct WasmtimeBackend {
@@ -337,7 +384,7 @@ impl SandboxInstance for WasmtimeSandboxInstance {
         }
 
         let (module_path, module_args) = self.resolve_module_from_command(command)?;
-        validate_module(&module_path)?;
+        let left = check_module(&module_path, timeout).await?;
 
         let cwd = working_dir
             .map(|wd| self.resolve_user_path(wd))
@@ -354,9 +401,11 @@ impl SandboxInstance for WasmtimeSandboxInstance {
 
         if self.is_full_access() {
             return self
-                .run_unconfined(module_path, module_args, cwd, merged_env, timeout)
-                .await;
+                .run_unconfined(module_path, module_args, cwd, merged_env, left)
+                .await
+                .map_err(|error| with_full_timeout(error, timeout));
         }
+        // Made once per instance and, as for a command, outside the time limit.
         let guest = self.guest.get_or_try_init(|| self.confine()).await?;
         let program = guest.program.to_string_lossy().into_owned();
         // The compile cache lies in the home directory, which no module gets.
@@ -369,13 +418,9 @@ impl SandboxInstance for WasmtimeSandboxInstance {
         let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
         guest
             .sandbox
-            .exec(
-                &argv,
-                Some(&cwd.to_string_lossy()),
-                Some(&merged_env),
-                timeout,
-            )
+            .exec(&argv, Some(&cwd.to_string_lossy()), Some(&merged_env), left)
             .await
+            .map_err(|error| with_full_timeout(error, timeout))
     }
 
     async fn read_file(&self, path: &str) -> Result<Vec<u8>> {
@@ -636,6 +681,110 @@ mod tests {
             check(b"\0asm\x0d\0\x01\0"),
             Err(format!("Invalid WASM module '{shown}': not a core module"))
         );
+    }
+
+    /// The call runs on a thread of its own, so a blocked read fails the test
+    /// and does not hang it.
+    #[cfg(unix)]
+    #[test]
+    fn a_module_that_is_no_regular_file_is_refused_at_once() {
+        let dir = tempfile::tempdir().expect("workspace");
+        let workspace = dir.path().canonicalize().expect("canonical");
+        let made = caliche_policy::program_command("/usr/bin/mkfifo")
+            .arg(workspace.join("pipe.wasm"))
+            .status()
+            .expect("mkfifo");
+        assert!(made.success());
+        std::fs::create_dir(workspace.join("dir.wasm")).expect("mkdir");
+        for name in ["pipe.wasm", "dir.wasm"] {
+            let (done, answer) = std::sync::mpsc::channel();
+            let root = workspace.clone();
+            std::thread::spawn(move || {
+                let runtime = tokio::runtime::Runtime::new().expect("runtime");
+                let error = runtime.block_on(async {
+                    let sandbox = instance(&root).await;
+                    let limit = Duration::from_secs(60);
+                    sandbox.exec(&[name], None, None, limit).await
+                });
+                done.send(error.map(|_| ()).map_err(|error| error.to_string()))
+                    .expect("send");
+            });
+            assert_eq!(
+                answer.recv_timeout(Duration::from_secs(20)),
+                Ok(Err(format!(
+                    "WASM module is not a regular file: {}",
+                    workspace.join(name).display()
+                )))
+            );
+        }
+    }
+
+    /// No `wasmtime` is installed here, so only the check of the module can
+    /// use up the time.
+    #[tokio::test]
+    async fn the_check_of_a_module_counts_against_the_time_limit() {
+        let dir = tempfile::tempdir().expect("workspace");
+        std::fs::write(dir.path().join("large.wasm"), vec![b' '; 32 << 20]).expect("module");
+        let policy = crate::config::NamedPolicy::WorkspaceWrite;
+        let config = crate::config::policy_to_config(
+            policy,
+            dir.path(),
+            None,
+            SandboxBackendType::WasmWasmtime {
+                policy,
+                modules: HashMap::new(),
+            },
+        );
+        let backend = WasmtimeBackend {
+            search_path: Some(OsString::new()),
+        };
+        let sandbox = backend.create(&config, dir.path()).await.expect("instance");
+        let error = sandbox
+            .exec(&["large.wasm"], None, None, Duration::ZERO)
+            .await
+            .expect_err("the time is over");
+        let ended = error.downcast_ref::<ExecTimeout>().expect("a timeout");
+        assert_eq!(ended.timeout, Duration::ZERO);
+    }
+
+    #[test]
+    fn no_time_is_left_after_a_check_that_took_all_of_it() {
+        let second = Duration::from_secs(1);
+        let left = |elapsed| {
+            time_left(second, elapsed)
+                .map_err(|error| error.downcast_ref::<ExecTimeout>().map(|e| e.timeout))
+        };
+        assert_eq!(
+            left(Duration::from_millis(999)),
+            Ok(Duration::from_millis(1))
+        );
+        assert_eq!(left(second), Err(Some(second)));
+        assert_eq!(left(second * 2), Err(Some(second)));
+    }
+
+    /// The check of this module is mostly done before the time limit is looked
+    /// at.
+    #[tokio::test]
+    async fn a_check_that_ends_at_once_still_needs_time() {
+        let dir = tempfile::tempdir().expect("workspace");
+        let module = dir.path().join("empty.wasm");
+        std::fs::write(&module, b"\0asm\x01\0\0\0").expect("module");
+        for _ in 0..100 {
+            let error = check_module(&module, Duration::ZERO)
+                .await
+                .expect_err("no time is left");
+            assert!(error.is::<ExecTimeout>(), "{error}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_module_gets_the_time_that_its_check_left() {
+        let dir = tempfile::tempdir().expect("workspace");
+        let module = dir.path().join("empty.wasm");
+        std::fs::write(&module, b"\0asm\x01\0\0\0").expect("module");
+        let hour = Duration::from_secs(3600);
+        let left = check_module(&module, hour).await.expect("a valid module");
+        assert!(left < hour && left > Duration::ZERO, "{left:?}");
     }
 
     #[tokio::test]
