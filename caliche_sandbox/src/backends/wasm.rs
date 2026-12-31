@@ -762,6 +762,21 @@ mod tests {
         assert_eq!(left(second * 2), Err(Some(second)));
     }
 
+    /// The check of this module is mostly done before the time limit is looked
+    /// at.
+    #[tokio::test]
+    async fn a_check_that_ends_at_once_still_needs_time() {
+        let dir = tempfile::tempdir().expect("workspace");
+        let module = dir.path().join("empty.wasm");
+        std::fs::write(&module, b"\0asm\x01\0\0\0").expect("module");
+        for _ in 0..100 {
+            let error = check_module(&module, Duration::ZERO)
+                .await
+                .expect_err("no time is left");
+            assert!(error.is::<ExecTimeout>(), "{error}");
+        }
+    }
+
     #[tokio::test]
     async fn a_module_gets_the_time_that_its_check_left() {
         let dir = tempfile::tempdir().expect("workspace");
