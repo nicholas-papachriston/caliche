@@ -87,6 +87,9 @@ async fn a_namespace_name_is_not_a_pattern() -> Result<(), DripstoneError> {
     backend.delete_namespace("team?").await?;
     backend.delete_namespace("team[1]").await?;
     assert_eq!(backend.namespaces().await?, ["team1"]);
+    // The list of the chunks of a document is a key of its own.
+    let document = "doc of team1";
+    assert_eq!(backend.delete_document(document, Some("team1")).await?, 1);
     backend.delete_namespace("team1").await
 }
 
