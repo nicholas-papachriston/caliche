@@ -286,6 +286,16 @@ impl S3VectorBackend {
         }
     }
 
+    /// The keys that a delete of the document `doc_id` deletes.
+    fn keys_of_document(keys: Vec<String>, doc_id: &str) -> Vec<String> {
+        keys.into_iter()
+            .filter(|key| {
+                let (_, id) = Self::parse_key(key);
+                id == doc_id || document_and_index(&id).0 == doc_id
+            })
+            .collect()
+    }
+
     fn metadata_namespace(namespace: Option<&str>) -> &str {
         namespace.unwrap_or("default")
     }
@@ -609,13 +619,7 @@ impl Backend for S3VectorBackend {
     ) -> Result<usize, DripstoneError> {
         // Get all chunks for this document from namespace index
         let keys = self.get_namespace_keys(namespace).await?;
-        let doc_keys: Vec<String> = keys
-            .into_iter()
-            .filter(|k| {
-                let (_, id) = Self::parse_key(k);
-                id == doc_id || document_and_index(&id).0 == doc_id
-            })
-            .collect();
+        let doc_keys = Self::keys_of_document(keys, doc_id);
 
         if !doc_keys.is_empty() {
             // Delete in batches
@@ -769,11 +773,12 @@ impl Backend for S3VectorBackend {
 }
 
 /// The document ID and index in a chunk ID (`<doc_id>#<index>`). S3 Vectors
-/// stores nothing else to tell them apart. The document ID can contain `#`.
+/// stores nothing else to tell them apart. The document ID can contain `#`, so
+/// only a number after the last `#` is an index.
 fn document_and_index(id: &str) -> (&str, usize) {
-    id.rsplit_once('#').map_or((id, 0), |(doc_id, index)| {
-        (doc_id, index.parse().unwrap_or(0))
-    })
+    id.rsplit_once('#')
+        .and_then(|(doc_id, index)| Some((doc_id, index.parse().ok()?)))
+        .unwrap_or((id, 0))
 }
 
 /// A missing vector key is `Ok(None)`. A missing index or bucket stays an error.
@@ -790,7 +795,7 @@ fn absent_vector_key(err: &DripstoneError) -> bool {
 
 #[cfg(test)]
 mod absent_key_tests {
-    use super::{absent_vector_key, document_and_index};
+    use super::{S3VectorBackend, absent_vector_key, document_and_index};
     use crate::errors::DripstoneError;
 
     #[test]
@@ -798,6 +803,24 @@ mod absent_key_tests {
         assert_eq!(document_and_index("a#3"), ("a", 3));
         assert_eq!(document_and_index("a#b#3"), ("a#b", 3));
         assert_eq!(document_and_index("a"), ("a", 0));
+        assert_eq!(document_and_index("a#intro"), ("a#intro", 0));
+    }
+
+    #[test]
+    fn a_delete_takes_only_the_keys_of_its_document() {
+        let of = |doc_id| {
+            let keys = [
+                "team:a#0",
+                "team:a#12",
+                "team:a",
+                "team:a#b#0",
+                "team:a#b",
+                "team:ab#0",
+            ];
+            S3VectorBackend::keys_of_document(keys.map(str::to_string).to_vec(), doc_id)
+        };
+        assert_eq!(of("a"), ["team:a#0", "team:a#12", "team:a"]);
+        assert_eq!(of("a#b"), ["team:a#b#0", "team:a#b"]);
     }
 
     #[test]
