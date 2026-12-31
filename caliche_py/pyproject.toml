@@ -253,6 +253,21 @@ dev = [
     "langchain-anthropic>=1.5; python_version >= '3.10'",
 ]
 
+[tool.uv]
+# The tools that build the workspace packages, and what those tools need. Keep
+# maturin at the version in uv.lock; `./caliche py` stops when they differ.
+build-constraint-dependencies = [
+    "editables==0.6",
+    "hatchling==1.33.0",
+    "maturin==1.17.0",
+    "packaging==26.4",
+    "pathspec==1.1.1",
+    "pluggy==1.7.0",
+    "tomli==2.4.0",
+    "tomlkit==0.15.3",
+    "trove-classifiers==2026.9.21.13",
+]
+
 [tool.uv.workspace]
 members = [
     "packages/contracts",

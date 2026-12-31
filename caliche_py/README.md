@@ -104,8 +104,8 @@ uv run examples/mcp_server.py
 Run these commands in `caliche_py`:
 
 ```bash
-uv sync --group dev --all-packages
-cd packages/runtime && uvx --from maturin maturin develop --profile dev && cd ../..
+uv sync --locked --group dev --all-packages
+cd packages/runtime && uv run --no-sync maturin develop --profile dev && cd ../..
 uv run pytest
 uv run ruff check python/ packages/*/python tests/
 ```
@@ -115,21 +115,21 @@ The native module is built in `packages/runtime`, because the root `caliche` pac
 For an optimized build of the native module, use the `release-bindings` profile:
 
 ```bash
-uv sync --group dev --all-packages
-cd packages/runtime && uvx --from maturin maturin develop --profile release-bindings && cd ../..
+uv sync --locked --group dev --all-packages
+cd packages/runtime && uv run --no-sync maturin develop --profile release-bindings && cd ../..
 ```
 
 To install the optional extras:
 
 ```bash
-uv sync --group dev --all-packages --extra mcp
-uv sync --group dev --all-packages --extra langchain
+uv sync --locked --group dev --all-packages --extra mcp
+uv sync --locked --group dev --all-packages --extra langchain
 ```
 
 | Command | What it does |
 | --- | --- |
-| `uv sync --group dev --all-packages` | Installs the project, the workspace packages, and the development tools. |
-| `cd packages/runtime && uvx --from maturin maturin develop --profile dev` | Builds the native module and installs it in editable mode. |
+| `uv sync --locked --group dev --all-packages` | Installs the project, the workspace packages, and the development tools. |
+| `cd packages/runtime && uv run --no-sync maturin develop --profile dev` | Builds the native module and installs it in editable mode. |
 | `uv run pytest` | Runs the tests. |
 | `uv run ruff check` and `uv run ruff format` | Lint and format the code. |
 | `uv run mypy` and `uv run ty check` | Type-check the code. |

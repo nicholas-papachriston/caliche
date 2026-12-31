@@ -22,15 +22,15 @@ Build the packages from a checkout. From the repository root, run:
 ./caliche py build-dev
 ```
 
-This runs `uv sync --group dev --all-packages` in `caliche_py`, then builds the native module with `maturin develop --profile dev --features panic-probe` in `caliche_py/packages/runtime`, which installs it as `caliche_runtime._caliche_py`. `panic-probe` adds a test-only function that `tests/test_panic_unwind.py` calls. For an optimized build of the native module, run `./caliche py build` instead, which uses the `release-bindings` profile and leaves `panic-probe` off. It then imports `caliche_runtime._caliche_py` and fails if the module does not load.
+This runs `uv sync --locked --group dev --all-packages` in `caliche_py`, then builds the native module with `maturin develop --profile dev --features panic-probe` in `caliche_py/packages/runtime`, which installs it as `caliche_runtime._caliche_py`. `panic-probe` adds a test-only function that `tests/test_panic_unwind.py` calls. For an optimized build of the native module, run `./caliche py build` instead, which uses the `release-bindings` profile and leaves `panic-probe` off. It then imports `caliche_runtime._caliche_py` and fails if the module does not load.
 
 To run the same steps by hand:
 
 ```bash
 cd caliche_py
-uv sync --group dev --all-packages
+uv sync --locked --group dev --all-packages
 cd packages/runtime
-uvx --from maturin maturin develop --profile dev
+uv run --no-sync maturin develop --profile dev
 ```
 
 The `caliche` package is pure Python and builds with hatchling. It imports the native module from `caliche-runtime` and declares `caliche-runtime` as a dependency, so installing `caliche` also installs the native module. Release builds of `caliche-runtime` use the `release-bindings` Cargo profile, so a Rust panic raises `PanicException` in Python and does not end the process. `./caliche py build-composable` imports the native module from the built wheel and fails if it does not load.

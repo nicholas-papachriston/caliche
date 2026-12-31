@@ -2,6 +2,19 @@
 set -euo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 
+# Stop unless the project environment has maturin in the version that uv.lock
+# names. `uv run --no-sync maturin` then runs it and downloads nothing.
+require_locked_maturin() {
+  local locked installed pinned
+  locked="$(awk '/^name = "maturin"$/ { getline; gsub(/version = |"/, ""); print; exit }' "${PY_DIR}/uv.lock")"
+  pinned="$(sed -n 's/^    "maturin==\(.*\)",$/\1/p' "${PY_DIR}/pyproject.toml")"
+  [[ -n "$locked" && "$pinned" == "$locked" ]] ||
+    die "pyproject.toml builds with maturin ${pinned:-(no version)}, but uv.lock names ${locked:-no version}"
+  installed="$("${PY_DIR}/.venv/bin/maturin" --version 2>/dev/null || true)"
+  [[ "$installed" == "maturin ${locked}" ]] ||
+    die "the build needs maturin ${locked} from uv.lock, but found ${installed:-none}. Run: ./caliche py install"
+}
+
 usage() {
   cat <<'EOF'
 Usage: ./caliche py <subcommand>
@@ -33,7 +46,7 @@ case "$cmd" in
     step "Installing Python dependencies with uv"
     (
       cd "$PY_DIR"
-      uv sync --group dev --all-packages
+      uv sync --locked --group dev --all-packages
     )
     ok "Python dependencies installed"
     ;;
@@ -41,11 +54,12 @@ case "$cmd" in
     step "Building Python SDK with maturin"
     (
       cd "$PY_DIR"
-      uv sync --group dev --all-packages
+      uv sync --locked --group dev --all-packages
     )
     (
       cd "${PY_DIR}/packages/runtime"
-      run_py_cargo uvx --from maturin maturin develop --profile release-bindings
+      require_locked_maturin
+      run_py_cargo uv run --no-sync maturin develop --profile release-bindings
     )
     step "Checking that the native module loads"
     "${PY_DIR}/.venv/bin/python" "${PY_DIR}/scripts/check_native_load.py"
@@ -64,35 +78,36 @@ case "$cmd" in
     step "Building Python composable runtime wheel (release)"
     (
       cd "${PY_DIR}/packages/runtime"
-      uvx --from maturin maturin build --profile release-bindings --out dist
+      require_locked_maturin
+      uv run --no-sync maturin build --profile release-bindings --out dist
       step "Checking that the runtime wheel's native module loads"
       "${PY_DIR}/.venv/bin/python" "${PY_DIR}/scripts/check_native_load.py" dist/caliche_runtime-*.whl
     )
     step "Building Python composable wheels"
     (
       cd "${PY_DIR}/packages/contracts"
-      uvx --from build python -m build
+      uv build --out-dir dist
     )
     (
       cd "${PY_DIR}/packages/core"
-      uvx --from build python -m build
+      uv build --out-dir dist
     )
     (
       cd "${PY_DIR}/packages/mcp"
-      uvx --from build python -m build
+      uv build --out-dir dist
     )
     (
       cd "${PY_DIR}/packages/hooks"
-      uvx --from build python -m build
+      uv build --out-dir dist
     )
     (
       cd "${PY_DIR}/packages/integrations-langchain"
-      uvx --from build python -m build
+      uv build --out-dir dist
     )
     step "Building the caliche wheel (pure Python; native code ships in caliche-runtime)"
     (
       cd "$PY_DIR"
-      uvx --from build python -m build
+      uv build --out-dir dist
     )
     ok "Python composable release build complete"
     ;;
@@ -100,11 +115,12 @@ case "$cmd" in
     step "Building Python SDK (dev mode, debug maturin)"
     (
       cd "$PY_DIR"
-      uv sync --group dev --all-packages
+      uv sync --locked --group dev --all-packages
     )
     (
       cd "${PY_DIR}/packages/runtime"
-      run_py_cargo uvx --from maturin maturin develop --profile dev --features panic-probe
+      require_locked_maturin
+      run_py_cargo uv run --no-sync maturin develop --profile dev --features panic-probe
     )
     rm -f "${PY_DIR}/python/caliche/_caliche_py"*.so
     step "Fixing ONNX Runtime library paths"
