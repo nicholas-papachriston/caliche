@@ -26,6 +26,8 @@ const INTERNAL_DOCUMENT_METADATA_KEY: &str = "__dripstone_doc_id";
 /// The most vectors S3 Vectors returns for one `GetVectors`.
 const MAX_GET_KEYS: usize = 100;
 
+type Metadata = Option<HashMap<String, serde_json::Value>>;
+
 /// The most hits S3 Vectors returns for one search.
 const MAX_TOP_K: usize = 10_000;
 
@@ -294,7 +296,8 @@ impl S3VectorBackend {
         }
     }
 
-    /// The keys of `namespace` that a delete of the document `doc_id` deletes.
+    /// The keys of `namespace` that a delete of the document `doc_id` deletes,
+    /// and the listed keys that could be its own and have no record any more.
     ///
     /// # Errors
     ///
@@ -307,27 +310,29 @@ impl S3VectorBackend {
     ) -> Result<Vec<String>, DripstoneError> {
         // The namespace and the ID can both contain `:`.
         let prefix = Self::namespaced_key("", namespace);
-        let id_of = |key: &str| key.strip_prefix(prefix.as_str()).map(str::to_string);
         let mut candidates = self.get_namespace_keys(namespace).await?;
-        candidates
-            .retain(|key| id_of(key).is_some_and(|id| id == doc_id || in_document(&id, doc_id)));
+        candidates.retain(|key| {
+            key.strip_prefix(prefix.as_str())
+                .and_then(|id| id.strip_prefix(doc_id))
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('#'))
+        });
         let mut keys = Vec::with_capacity(candidates.len());
         for batch in candidates.chunks(self.config.batch_size.clamp(1, MAX_GET_KEYS)) {
-            let records = self.client.get_vectors(batch.to_vec()).await?;
-            let metadata: HashMap<&str, _> = records
-                .iter()
-                .map(|record| (record.key.as_str(), record.metadata.as_ref()))
-                .collect();
+            let records = self.records(batch).await?;
             for key in batch {
-                let id = id_of(key).unwrap_or_default();
-                let metadata = metadata.get(key.as_str()).copied().flatten();
-                match document_of(&id, metadata) {
+                // Without a record, a stopped delete left the key in the list.
+                let Some(metadata) = records.get(key) else {
+                    keys.push(key.clone());
+                    continue;
+                };
+                let id = key.strip_prefix(prefix.as_str()).unwrap_or(key);
+                match document_of(id, metadata.as_ref()) {
                     Some(owner) if owner == doc_id => keys.push(key.clone()),
                     Some(_) => {}
                     None => {
                         return Err(DripstoneError::storage(format!(
                             "the record '{key}' does not say which document it belongs to; \
-                             delete it by its chunk ID or store it again, \
+                             delete it by its chunk ID or store it again with its document ID, \
                              then delete the document '{doc_id}'"
                         )));
                     }
@@ -335,6 +340,28 @@ impl S3VectorBackend {
             }
         }
         Ok(keys)
+    }
+
+    /// The metadata of each of `keys` that has a record.
+    async fn records(&self, keys: &[String]) -> Result<HashMap<String, Metadata>, DripstoneError> {
+        let read = match self.client.get_vectors(keys.to_vec()).await {
+            Err(error) if absent_vector_key(&error) => {
+                let mut read = Vec::new();
+                // One missing key can fail the whole request.
+                for key in keys.iter().filter(|_| keys.len() > 1) {
+                    match self.client.get_vectors(vec![key.clone()]).await {
+                        Err(error) if absent_vector_key(&error) => {}
+                        found => read.append(&mut found?),
+                    }
+                }
+                read
+            }
+            read => read?,
+        };
+        Ok(read
+            .into_iter()
+            .map(|record| (record.key, record.metadata))
+            .collect())
     }
 
     fn metadata_namespace(namespace: Option<&str>) -> &str {
@@ -363,6 +390,8 @@ impl S3VectorBackend {
             INTERNAL_NAMESPACE_METADATA_KEY.to_string(),
             serde_json::json!(Self::metadata_namespace(chunk.namespace.as_deref())),
         );
+        // The caller's metadata must not name another document.
+        metadata.remove(INTERNAL_DOCUMENT_METADATA_KEY);
         if document_of(&chunk.id, None) != Some(chunk.doc_id.as_str()) {
             metadata.insert(
                 INTERNAL_DOCUMENT_METADATA_KEY.to_string(),
@@ -842,18 +871,6 @@ fn document_of<'a>(
         .or_else(|| Some(document_and_index(id)?.0))
 }
 
-/// Whether the ID alone makes `id` a possible chunk of `doc_id`: its number, or
-/// other text, follows the document ID and `#`.
-fn in_document(id: &str, doc_id: &str) -> bool {
-    document_and_index(id).map_or_else(
-        || {
-            id.strip_prefix(doc_id)
-                .is_some_and(|rest| rest.starts_with('#'))
-        },
-        |(owner, _)| owner == doc_id,
-    )
-}
-
 /// A missing vector key is `Ok(None)`. A missing index or bucket stays an error.
 fn absent_vector_key(err: &DripstoneError) -> bool {
     if !err.is_not_found() {
@@ -1217,8 +1234,9 @@ mod delete_tests {
 
     type Records = Arc<Mutex<BTreeMap<String, Value>>>;
 
-    /// Keeps, returns and deletes records as they were sent.
-    fn answer(records: &Records, path: &str, body: &Value) -> Value {
+    /// Keeps, returns and deletes records as they were sent. A missing key fails
+    /// the whole `GetVectors` when `missing_fails`, and is left out otherwise.
+    fn answer(records: &Records, missing_fails: bool, path: &str, body: &Value) -> Value {
         let mut records = records.lock();
         let list = |field: &str| body[field].as_array().cloned().unwrap_or_default();
         let key = |key: &Value| key.as_str().unwrap_or_default().to_string();
@@ -1236,10 +1254,17 @@ mod delete_tests {
                 }
             }
             "/GetVectors" => {
+                let wanted = list("keys").len();
+                if wanted > 100 {
+                    return fake_http::FORBIDDEN;
+                }
                 let found: Vec<Value> = list("keys")
                     .iter()
                     .filter_map(|wanted| records.get(&key(wanted)).cloned())
                     .collect();
+                if missing_fails && found.len() < wanted {
+                    return Value::Null;
+                }
                 return json!({ "vectors": found });
             }
             _ => {
@@ -1254,18 +1279,27 @@ mod delete_tests {
     }
 
     async fn backend() -> Result<(S3VectorBackend, Records), DripstoneError> {
+        backend_with(false, 100).await
+    }
+
+    async fn backend_with(
+        missing_fails: bool,
+        batch_size: usize,
+    ) -> Result<(S3VectorBackend, Records), DripstoneError> {
         let records = Records::default();
         let served = Arc::clone(&records);
         let endpoint = fake_http::start(Arc::new(move |_method: &str, path: &str, body: &str| {
             answer(
                 &served,
+                missing_fails,
                 path,
                 &serde_json::from_str(body).unwrap_or(Value::Null),
             )
         }))?;
         let id = Some("test-id".to_string());
         let secret = Some("test-secret".to_string());
-        let config = S3VectorBackendConfig::new("bucket", "index", 2, id, secret, None);
+        let config = S3VectorBackendConfig::new("bucket", "index", 2, id, secret, None)
+            .with_batch_size(batch_size);
         let mut backend = S3VectorBackend::new(config).await?;
         let client = Arc::into_inner(backend.client)
             .ok_or_else(|| DripstoneError::storage("the client is shared"))?;
@@ -1324,6 +1358,7 @@ mod delete_tests {
             .upsert(&[
                 with_id("a", "a", "team"),
                 with_id("a#intro", "a", "team"),
+                with_id("a#intro#3", "a", "team"),
                 with_id("a#1", "b", "team"),
             ])
             .await?;
@@ -1337,9 +1372,17 @@ mod delete_tests {
             .map(|hit| (hit.chunk.id.as_str(), hit.chunk.doc_id.as_str()))
             .collect();
         found.sort_unstable();
-        assert_eq!(found, [("a", "a"), ("a#1", "b"), ("a#intro", "a")]);
+        assert_eq!(
+            found,
+            [
+                ("a", "a"),
+                ("a#1", "b"),
+                ("a#intro", "a"),
+                ("a#intro#3", "a")
+            ]
+        );
 
-        assert_eq!(backend.delete_document("a", Some("team")).await?, 2);
+        assert_eq!(backend.delete_document("a", Some("team")).await?, 3);
         assert_eq!(keys(&records), ["team:a#1"]);
         Ok(())
     }
@@ -1377,6 +1420,51 @@ mod delete_tests {
         assert_eq!(keys(&records), ["team:x:a#0"]);
         assert_eq!(backend.delete_document("x:a", Some("team:x")).await?, 0);
         assert_eq!(backend.delete_document("a", Some("team:x")).await?, 1);
+        assert_eq!(keys(&records), Vec::<String>::new());
+        Ok(())
+    }
+    /// A delete that stopped after the records were gone left their keys in the
+    /// list.
+    #[tokio::test]
+    async fn a_stopped_delete_can_be_repeated() -> Result<(), DripstoneError> {
+        for missing_fails in [false, true] {
+            let (backend, records) = backend_with(missing_fails, 100).await?;
+            backend
+                .upsert(&[
+                    chunk("a", 0, "team"),
+                    chunk("a", 1, "team"),
+                    with_id("a#intro", "a", "team"),
+                    chunk("b", 0, "team"),
+                ])
+                .await?;
+            for gone in ["team:a#1", "team:a#intro"] {
+                records.lock().remove(gone);
+            }
+            backend.delete_document("a", Some("team")).await?;
+            assert_eq!(keys(&records), ["team:b#0"]);
+            assert_eq!(backend.count(Some("team")).await?, 1);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_metadata_of_a_caller_does_not_set_the_document() -> Result<(), DripstoneError> {
+        let (backend, records) = backend().await?;
+        let mut named = chunk("a", 0, "team");
+        named.metadata = json!({ "__dripstone_doc_id": "z" });
+        backend.upsert(&[named]).await?;
+        assert_eq!(backend.delete_document("a", Some("team")).await?, 1);
+        assert_eq!(keys(&records), Vec::<String>::new());
+        Ok(())
+    }
+
+    /// S3 Vectors returns at most 100 records for one request.
+    #[tokio::test]
+    async fn a_delete_reads_many_records_in_parts() -> Result<(), DripstoneError> {
+        let (backend, records) = backend_with(false, 250).await?;
+        let chunks: Vec<Chunk> = (0..150).map(|index| chunk("a", index, "team")).collect();
+        backend.upsert(&chunks).await?;
+        assert_eq!(backend.delete_document("a", Some("team")).await?, 150);
         assert_eq!(keys(&records), Vec::<String>::new());
         Ok(())
     }

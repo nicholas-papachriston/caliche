@@ -215,7 +215,7 @@ In earlier versions, `SqliteBackend::delete_document` also deleted the chunks of
 
 Deleting a document now deletes only chunks with that document ID, in the in-memory backend, in a store that `Dripstone::open` made and on S3 Vectors. In earlier versions it could also delete chunks of a document with a similar ID. If chunks of a document are missing, ingest the document again.
 
-On S3 Vectors, set `sidecar_s3_bucket`: without it, the list of the keys is lost at a restart, and a delete of a document then finds nothing. A delete also stops with an error at a record of an earlier version that does not say which document it belongs to. This happens only for chunks with an ID that is not `<document>#<number>`. Delete such a chunk by its ID, or store it again.
+On S3 Vectors, set `sidecar_s3_bucket`: without it, the list of the keys is lost at a restart, and a delete of a document then finds nothing. A delete also stops with an error at a record of an earlier version that does not say which document it belongs to. This happens only for chunks with an ID that is not `<document>#<number>`. Delete such a chunk by its ID, or store it again with its document ID. A record of an earlier version whose ID ends in `#<number>` counts as a chunk of the text before it.
 
 ## Search scores
 
