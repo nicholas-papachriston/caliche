@@ -71,6 +71,9 @@ async fn a_null_column_in_the_cluster_db_is_a_500_naming_it() {
     // router reads HOME on this thread while the guard lives.
     let mut env = unsafe { caliche_test_env::EnvGuard::acquire() };
     env.set("HOME", home.path());
+    // The handler opens the database below this directory, so stop here if
+    // it is not the temporary one.
+    assert_eq!(dirs::home_dir().as_deref(), Some(home.path()));
     let app = harness::mock_router().await;
 
     let nodes = get(app.clone(), "/api/gateway/cluster/nodes").await;

@@ -788,9 +788,14 @@ mod tests {
         ));
     }
 
+    /// Keeps the user's own ignore file, which git reads even with no
+    /// global config, from hiding a file a test adds.
+    const NO_USER_EXCLUDES: [&str; 2] = ["-c", "core.excludesFile="];
+
     /// The output of `git args` in `repo`, trimmed.
     fn git_output(repo: &Path, args: &[&str]) -> String {
         let output = crate::policy::program_command("git")
+            .args(NO_USER_EXCLUDES)
             .args(["-C"])
             .arg(repo)
             .args(args)
@@ -820,7 +825,8 @@ mod tests {
             return;
         }
         let dir = tempfile::tempdir().expect("root");
-        let root = dir.path().canonicalize().expect("canonical");
+        // Not canonical: `git clone` cannot read a Windows `\\?\` path.
+        let root = dir.path();
         let source = root.join("source");
         fs::create_dir(&source).expect("source");
         fs::write(source.join("skill.txt"), "skill").expect("skill");
@@ -858,6 +864,7 @@ mod tests {
             .expect("git init");
         assert!(init.success());
         let add = crate::policy::program_command("git")
+            .args(NO_USER_EXCLUDES)
             .args(["-C"])
             .arg(repo)
             .args(["add", "."])

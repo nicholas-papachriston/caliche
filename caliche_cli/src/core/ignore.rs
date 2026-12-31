@@ -308,15 +308,52 @@ mod tests {
         over: Vec<String>,
     }
 
+    /// Whether Windows can store a file called `name` as spelled: no
+    /// control character, no `\` (a separator there), and no space at the
+    /// end.
+    fn windows_holds(name: &str) -> bool {
+        !name.ends_with(' ') && !name.chars().any(|ch| ch.is_control() || ch == '\\')
+    }
+
+    /// The cases a Windows run leaves out, so no other one is lost there.
+    #[test]
+    fn windows_leaves_out_only_the_cases_it_cannot_store() {
+        let left_out: Vec<&str> = CASES
+            .iter()
+            .filter(|(_, _, extra)| !extra.iter().all(|name| windows_holds(name)))
+            .map(|(case, _, _)| *case)
+            .collect();
+        assert_eq!(
+            left_out,
+            [
+                "space-crlf",
+                "tab",
+                "esc-tab",
+                "space-esc-space",
+                "negated-tab",
+                "negation-esc-close",
+                "negation-trail-space",
+                "negation-crlf",
+                "negation-brace-tab",
+            ]
+        );
+    }
+
     /// For each case, with `content` as the `.caliche_ignore`: the files a
     /// reference hides that `should_ignore_file` keeps, and the files it
     /// hides that no reference hides. git never reads `.caliche_ignore`, so
     /// a file is hidden by the references when git hides it with the same
     /// content as a `.gitignore`, or when the `ignore` crate's own reader
     /// of the file hides it.
+    ///
+    /// Windows cannot store the names of some cases, so it leaves those
+    /// out ([`windows_holds`]).
     fn differences() -> Vec<Difference> {
         let mut rows = Vec::new();
         for (case, content, extra) in CASES {
+            if cfg!(windows) && !extra.iter().all(|name| windows_holds(name)) {
+                continue;
+            }
             let mut files = vec!["a.secret", "ok.rs"];
             files.extend(extra);
             let git_dir = tempfile::tempdir().expect("git dir");

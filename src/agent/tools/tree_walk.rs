@@ -1402,6 +1402,9 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod every_platform_tests;
+
 #[cfg(all(test, unix))]
 mod parity_tests;
 

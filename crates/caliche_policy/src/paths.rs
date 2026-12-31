@@ -184,20 +184,19 @@ mod tests {
         std::fs::write(root.join("file"), "x").expect("file");
         #[cfg(unix)]
         std::os::unix::fs::symlink(root.join("real"), root.join("lnk")).expect("link");
+        #[cfg(unix)]
         let through_link = format!("{}/lnk/..", root.display());
+        let given = |name: &str| root.join(name).display().to_string();
 
         assert_eq!(
             [
                 caller_workspace_root("relative/ws"),
-                caller_workspace_root(&format!("{}/file", root.display())),
-                caller_workspace_root(&format!("{}/real", root.display())),
+                caller_workspace_root(&given("file")),
+                caller_workspace_root(&given("real")),
             ],
             [
                 Err("workspace must be an absolute path: relative/ws".to_string()),
-                Err(format!(
-                    "workspace is not a directory: {}/file",
-                    root.display()
-                )),
+                Err(format!("workspace is not a directory: {}", given("file"))),
                 Ok(root.join("real")),
             ]
         );

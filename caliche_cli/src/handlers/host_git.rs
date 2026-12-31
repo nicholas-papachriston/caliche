@@ -850,7 +850,9 @@ mod tests {
 
         let err = HostGit::open(&repo).await.err().expect("refused");
 
-        assert_eq!(err.to_string(), outside_work_tree(&repo, &tree));
+        // git prints the work tree with forward slashes on Windows too.
+        let reported = PathBuf::from(tree.to_string_lossy().replace('\\', "/"));
+        assert_eq!(err.to_string(), outside_work_tree(&repo, &reported));
     }
 
     /// `GIT_CEILING_DIRECTORIES` fences off a repository above the working

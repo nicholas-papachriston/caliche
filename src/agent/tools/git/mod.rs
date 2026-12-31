@@ -143,17 +143,43 @@ pub(crate) fn workspace_tool_repository(
 #[cfg(feature = "tools-git")]
 mod tests {
     use super::{GitBranchTool, GitDiffTool, GitLogTool, GitStatusTool, GitTool};
-    use crate::agent::tools::Tool;
     use crate::agent::tools::common::set_tool_workspace_root;
+    use crate::agent::tools::{Tool, ToolResult};
+    use caliche_sandbox::external_tool_path;
+    use caliche_sandbox::git_run::NO_GIT_SANDBOX;
     use serde_json::json;
     use std::path::Path;
 
-    /// Host `git args` in `dir`, for setting up a test repository.
+    /// The parent of a repository outside the workspace: `/tmp`, or the
+    /// temporary directory on Windows, which has no `/tmp`.
+    fn outside_parent() -> std::path::PathBuf {
+        if cfg!(windows) {
+            std::env::temp_dir()
+        } else {
+            "/tmp".into()
+        }
+    }
+
+    /// Whether `result` is the refusal of a git tool with no sandbox that
+    /// confines git's reads, as on Windows: no content, and the reason.
+    fn refused_without_a_sandbox(result: &ToolResult) -> bool {
+        !result.success
+            && result.content.is_empty()
+            && result
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains(NO_GIT_SANDBOX))
+    }
+
+    /// Host `git args` in `dir`, for setting up a test repository. The
+    /// user's own ignore file, which git reads even with no global config,
+    /// is off, so it cannot hide a file a test adds.
     fn git_in(dir: &Path, args: &[&str]) -> String {
         let output = crate::policy::git_command()
             .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(["-c", "core.excludesFile="])
             .args(args)
-            .current_dir(dir)
+            .current_dir(external_tool_path(dir))
             .output()
             .expect("git");
         assert!(output.status.success(), "git {args:?}: {output:?}");
@@ -203,12 +229,13 @@ mod tests {
     /// git_diff does not read a repository outside the workspace through a
     /// submodule: not through a gitfile naming it with `diff.submodule`
     /// set, and not through alternates in the submodule's git dir under
-    /// `modules/`.
+    /// `modules/`. On Windows the first is refused before git reads the
+    /// config, since no git tool runs there.
     #[tokio::test]
     async fn git_diff_does_not_read_the_outside_through_a_submodule() {
         let (_ws_dir, ws) = canonical_dir();
         let (_ws2_dir, ws2) = canonical_dir();
-        let victim_dir = tempfile::tempdir_in("/tmp").expect("victim");
+        let victim_dir = tempfile::tempdir_in(outside_parent()).expect("victim");
         let victim = victim_dir.path().canonicalize().expect("canonical");
         submodule_workspace(
             &ws,
@@ -216,14 +243,15 @@ mod tests {
             &format!("gitdir: {}\n", victim.join(".git").display()),
         );
         git_in(&ws, &["config", "diff.submodule", "diff"]);
-        let victim2_dir = tempfile::tempdir_in("/tmp").expect("victim");
+        let victim2_dir = tempfile::tempdir_in(outside_parent()).expect("victim");
         let victim2 = victim2_dir.path().canonicalize().expect("canonical");
         submodule_workspace(&ws2, &victim2, "gitdir: ../.git/modules/sub\n");
         let module = ws2.join(".git/modules/sub");
         caliche_policy::write_loose_git_dir(&module).expect("module");
         std::fs::create_dir_all(module.join("objects/info")).expect("info");
+        let alternates = module.join("objects/info/alternates");
         std::fs::write(
-            module.join("objects/info/alternates"),
+            &alternates,
             format!("{}\n", victim2.join(".git/objects").display()),
         )
         .expect("alternates");
@@ -241,25 +269,26 @@ mod tests {
             seen.push((result.success, result.content, result.error));
         }
 
+        let config_refusal = if cfg!(windows) {
+            format!("Failed to get git diff: {NO_GIT_SANDBOX}")
+        } else {
+            format!(
+                "Failed to get git diff: {}/.git config names programs git would run \
+                 or submodules it would read: diff.submodule",
+                ws.display()
+            )
+        };
         assert_eq!(
             seen,
             vec![
+                (false, String::new(), Some(config_refusal)),
                 (
                     false,
                     String::new(),
                     Some(format!(
-                        "Failed to get git diff: {}/.git config names programs git would run \
-                         or submodules it would read: diff.submodule",
-                        ws.display()
-                    ))
-                ),
-                (
-                    false,
-                    String::new(),
-                    Some(format!(
-                        "Failed to open git repository at '.': {}/.git/modules/sub/objects/info/\
-                         alternates points git at another object store",
-                        ws2.display()
+                        "Failed to open git repository at '.': {} points git at another \
+                         object store",
+                        alternates.display()
                     ))
                 ),
             ]
@@ -269,7 +298,8 @@ mod tests {
     /// A git tool opens only the workspace's own repository: a committed
     /// git link to another repository, an outside path and a relative path
     /// read against the process directory are all refused or resolved in
-    /// the workspace.
+    /// the workspace. On Windows the workspace's own repository is refused
+    /// too, since no git tool runs there.
     #[tokio::test]
     async fn a_git_tool_reads_only_the_workspace_repository() {
         let (_ws_dir, ws) = canonical_dir();
@@ -290,7 +320,7 @@ mod tests {
                 "-q",
                 "-b",
                 "linked",
-                &ws.join("linked").to_string_lossy(),
+                &external_tool_path(&ws).join("linked").to_string_lossy(),
             ],
         );
         set_tool_workspace_root(Some(ws.clone()));
@@ -362,6 +392,11 @@ mod tests {
                 )
             )
         );
+        if cfg!(windows) {
+            assert!(refused_without_a_sandbox(&own_log), "{own_log:?}");
+            assert!(refused_without_a_sandbox(&linked_log), "{linked_log:?}");
+            return;
+        }
         assert!(own_log.content.contains("INSIDE-COMMIT"), "{own_log:?}");
         assert!(
             linked_log.content.contains("INSIDE-COMMIT"),
@@ -370,20 +405,12 @@ mod tests {
     }
 
     /// The git tools print a repository's log, status, staged diff and
-    /// branches, read by git inside the sandbox.
+    /// branches, read by git inside the sandbox. On Windows, which has no
+    /// sandbox that confines git's reads, each one refuses.
     #[tokio::test]
     async fn the_git_tools_report_the_workspace_repository() {
         let (_ws_dir, ws) = canonical_dir();
-        let git = |args: &[&str]| {
-            let output = crate::policy::git_command()
-                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
-                .args(args)
-                .current_dir(&ws)
-                .output()
-                .expect("git");
-            assert!(output.status.success(), "git {args:?}: {output:?}");
-            String::from_utf8(output.stdout).expect("utf-8")
-        };
+        let git = |args: &[&str]| git_in(&ws, args);
         git(&["init", "-q", "-b", "main"]);
         std::fs::write(ws.join("file.txt"), "one\n").expect("file");
         git(&["add", "file.txt"]);
@@ -403,11 +430,17 @@ mod tests {
         let branches = GitBranchTool.execute(json!({}), &permit).await;
         set_tool_workspace_root(None);
 
+        if cfg!(windows) {
+            for result in [&log, &status, &staged, &branches] {
+                assert!(refused_without_a_sandbox(result), "{result:?}");
+            }
+            return;
+        }
         assert_eq!(
             log.content,
             format!(
                 "Git Log:\n========\n\n{} t <t@example.com>\n  INSIDE-COMMIT\n\n",
-                head.trim()
+                head
             )
         );
         assert_eq!(
@@ -506,11 +539,12 @@ mod tests {
     /// git_commit with nothing staged does not run a commit, which would
     /// read a submodule a committed `.gitmodules` sets to `ignore = none`
     /// (here one whose gitfile names a repository outside the workspace).
+    /// On Windows it is refused before that, when it lists what is staged.
     #[tokio::test]
     async fn git_commit_with_nothing_staged_does_not_enter_a_submodule() {
         use super::GitCommitTool;
         let (_ws_dir, ws) = canonical_dir();
-        let victim_dir = tempfile::tempdir_in("/tmp").expect("victim");
+        let victim_dir = tempfile::tempdir_in(outside_parent()).expect("victim");
         let victim = victim_dir.path().canonicalize().expect("canonical");
         let head = repo_with_commit(&victim, "VICTIM");
         repo_with_commit(&ws, "INSIDE");
@@ -546,15 +580,12 @@ mod tests {
             .await;
         set_tool_workspace_root(None);
 
-        assert_eq!(
-            (result.success, result.error),
-            (
-                false,
-                Some(
-                    "No staged changes to commit. Use 'git add' to stage files first.".to_string()
-                )
-            )
-        );
+        let refusal = if cfg!(windows) {
+            format!("Failed to get index: {NO_GIT_SANDBOX}")
+        } else {
+            "No staged changes to commit. Use 'git add' to stage files first.".to_string()
+        };
+        assert_eq!((result.success, result.error), (false, Some(refusal)));
         assert_eq!(git_in(&ws, &["log", "-1", "--format=%s"]), "sub");
     }
 

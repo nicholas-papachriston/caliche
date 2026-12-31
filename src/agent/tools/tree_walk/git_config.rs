@@ -1058,10 +1058,11 @@ mod tests {
 
     /// The fold the system and global configs `vars` name give, with
     /// `files` written under a new directory, `{dir}` in a value standing
-    /// for it.
+    /// for it. The directory is not canonical, as in a user's environment:
+    /// a Windows `\\?\` path cannot hold the `/` a value adds.
     fn user(vars: &[(&'static str, &str)], files: &[(&str, &[u8])]) -> Fold {
-        let (_tmp, dir) = tree(files);
-        let base = dir.to_str().expect("utf-8");
+        let (tmp, _) = tree(files);
+        let base = tmp.path().to_str().expect("utf-8");
         let vars: Vec<(&'static str, String)> = vars
             .iter()
             .map(|(name, value)| (*name, value.replace("{dir}", base)))
