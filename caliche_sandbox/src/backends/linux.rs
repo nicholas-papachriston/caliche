@@ -315,7 +315,6 @@ mod tests {
     use super::*;
     use crate::config::{NamedPolicy, SandboxBackendType, policy_to_config};
     use landlock::Access as _;
-    use std::sync::{Mutex, MutexGuard};
 
     #[test]
     fn zero_and_unset_do_not_require_landlock() {
@@ -437,18 +436,12 @@ mod tests {
         assert!(backend.capabilities().filesystem_isolation);
     }
 
-    fn serialize_exec() -> MutexGuard<'static, ()> {
-        static LOCK: Mutex<()> = Mutex::new(());
-        LOCK.lock().unwrap_or_else(|err| err.into_inner())
+    fn asks_for(fault: &str) -> HashMap<String, String> {
+        HashMap::from([(fault.to_string(), "1".to_string())])
     }
 
     #[tokio::test]
-    #[expect(
-        clippy::await_holding_lock,
-        reason = "serializes execs that share the process-wide fault flag"
-    )]
     async fn exec_echo_ok() {
-        let _guard = serialize_exec();
         if !kernel_handles(required_rights()) {
             require_landlock();
             return;
@@ -473,12 +466,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[expect(
-        clippy::await_holding_lock,
-        reason = "serializes execs that share the process-wide fault flag"
-    )]
     async fn restrict_self_fault_does_not_run_the_command() {
-        let _guard = serialize_exec();
         if !kernel_handles(required_rights()) {
             require_landlock();
             return;
@@ -499,17 +487,18 @@ mod tests {
             .create(&config, workspace.path())
             .await
             .expect("create");
-        super::fault::FAULT_RULESET_FD.store(true, std::sync::atomic::Ordering::Relaxed);
-        let _reset = FaultReset;
+        let fault = asks_for(super::fault::FAULT_RULESET_FD);
         let script = format!("echo pwned > '{}'", marker.display());
-        let result = instance
-            .exec(
-                &["/bin/sh", "-c", &script],
-                None,
-                None,
-                Duration::from_secs(5),
-            )
-            .await;
+        let limit = Duration::from_secs(5);
+        let command = ["/bin/sh", "-c", script.as_str()];
+        let (result, other) = tokio::join!(
+            instance.exec(&command, None, Some(&fault), limit),
+            instance.exec(&["/bin/sh", "-c", "echo ok"], None, None, limit),
+        );
+        assert_eq!(
+            other.expect("a call at the same time has no fault").stdout,
+            "ok\n"
+        );
         let created = marker.exists();
         assert!(
             result.is_err() && !created,
@@ -517,21 +506,8 @@ mod tests {
         );
     }
 
-    struct FaultReset;
-
-    impl Drop for FaultReset {
-        fn drop(&mut self) {
-            super::fault::FAULT_RULESET_FD.store(false, std::sync::atomic::Ordering::Relaxed);
-        }
-    }
-
     #[tokio::test]
-    #[expect(
-        clippy::await_holding_lock,
-        reason = "serializes execs that share the process-wide fault flag"
-    )]
     async fn ruleset_fd_is_absent_after_exec_even_if_cloexec_was_cleared() {
-        let _guard = serialize_exec();
         if !kernel_handles(required_rights()) {
             require_landlock();
             return;
@@ -550,8 +526,7 @@ mod tests {
             .create(&config, workspace.path())
             .await
             .expect("create");
-        super::fault::CLEAR_RULESET_CLOEXEC.store(true, std::sync::atomic::Ordering::Relaxed);
-        let _reset = ClearReset;
+        let fault = asks_for(super::fault::CLEAR_RULESET_CLOEXEC);
         let result = instance
             .exec(
                 &[
@@ -560,7 +535,7 @@ mod tests {
                     "if [ -e \"/proc/self/fd/$CLS_RULESET_FD\" ]; then echo PRESENT; else echo ABSENT; fi",
                 ],
                 None,
-                None,
+                Some(&fault),
                 Duration::from_secs(5),
             )
             .await
@@ -573,26 +548,13 @@ mod tests {
         );
     }
 
-    struct ClearReset;
-
-    impl Drop for ClearReset {
-        fn drop(&mut self) {
-            super::fault::CLEAR_RULESET_CLOEXEC.store(false, std::sync::atomic::Ordering::Relaxed);
-        }
-    }
-
     #[cfg(feature = "landlock-net")]
     #[tokio::test]
-    #[expect(
-        clippy::await_holding_lock,
-        reason = "serializes execs that share the process-wide fault flag"
-    )]
     #[cfg_attr(
         not(all(sandbox_landlock_tcp_available, sandbox_python3_available)),
         ignore = "skipped: Landlock or python3 is missing"
     )]
     async fn tcp_connect_is_denied() {
-        let _guard = serialize_exec();
         assert!(
             landlock_network_probe(),
             "Landlock TCP rules are not available"
@@ -739,10 +701,14 @@ fn grant_access(
     access
 }
 
-fn child_ruleset_fd(fd: RawFd) -> RawFd {
+#[cfg_attr(
+    not(test),
+    expect(unused_variables, reason = "only a test asks for a fault")
+)]
+fn child_ruleset_fd(fd: RawFd, env: &HashMap<String, String>) -> RawFd {
     #[cfg(test)]
     {
-        fault::child_ruleset_fd(fd)
+        fault::child_ruleset_fd(fd, env)
     }
     #[cfg(not(test))]
     {
@@ -814,7 +780,7 @@ fn run_exec(
     // and close before fork.
     let ruleset = build_ruleset(&grants, deny_tcp)?;
     drop(grants);
-    let ruleset_fd = child_ruleset_fd(ruleset.as_raw_fd());
+    let ruleset_fd = child_ruleset_fd(ruleset.as_raw_fd(), env);
     let cgroup_procs = cgroup.map(ExecCgroup::procs_fd);
     let git_mount = git_mount
         .map(|plan| MountExec::new(plan, cwd))
@@ -827,7 +793,7 @@ fn run_exec(
     cmd.envs(env);
     apply_temp_env(&mut cmd, temp_env)?;
     #[cfg(test)]
-    fault::note_ruleset_fd(&mut cmd, ruleset_fd);
+    fault::note_ruleset_fd(&mut cmd, ruleset_fd, env);
     cmd.stdin(std::process::Stdio::null());
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::piped());
