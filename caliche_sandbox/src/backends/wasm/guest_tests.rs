@@ -361,6 +361,7 @@ async fn the_time_limit_ends_a_module() {
             .expect_err("the time limit ends it");
         let timeout = error.downcast_ref::<ExecTimeout>().expect("a timeout");
         assert_eq!(timeout.stdout, "out\n", "{script}");
+        assert_eq!(timeout.timeout, Duration::from_secs(1), "{script}");
         assert!(started.elapsed() < Duration::from_secs(20), "{script}");
     }
 }
