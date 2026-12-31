@@ -125,11 +125,11 @@ fn register_metrics_files(router: &mut MethodRouter) {
 
 async fn chat_send(params: Value, ctx: ConnectionCtx) -> Result<Value, JsonRpcError> {
     let request = parse_params::<ChatRequestDto>(params)?;
-    let Json(response) = handlers::chat::chat_handler(
+    let Json(response) = Box::pin(handlers::chat::chat_handler(
         State(ctx.app_state),
         OptionalUserContext(ctx.user_context),
         Json(request),
-    )
+    ))
     .await
     .map_err(|(status, message)| map_handler_err(status, message))?;
     to_rpc_value(response)
