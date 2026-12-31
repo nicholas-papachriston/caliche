@@ -6,7 +6,8 @@ use dripstone::core::FullTextQuery;
 use dripstone::search::multi_vectors_from_owned;
 use dripstone::{
     Backend, Chunk, Dripstone, DripstoneError, FullTextIndexedBackend, HnswConfig, HnswIndex,
-    IndexedBackend, IndexedBackendConfig, LateInteractionIndexedBackend, SearchQuery,
+    IndexedBackend, IndexedBackendConfig, LateInteractionIndexedBackend, LocalEmbedder,
+    OpenBackend, PreChunk, SearchQuery,
 };
 
 fn chunk(doc_id: &str, namespace: &str) -> Chunk {
@@ -31,7 +32,7 @@ async fn ids<B: Backend>(
     tokens: bool,
 ) -> Result<[Vec<String>; 2], DripstoneError> {
     let mut query = SearchQuery::new(vec![1.0_f32, 0.0])
-        .limit(9)
+        .limit(20)
         .namespace(namespace);
     if tokens {
         query = query.with_multi_vectors(multi_vectors_from_owned(vec![vec![1.0, 0.0]]));
@@ -44,6 +45,40 @@ async fn ids<B: Backend>(
     ];
     ids.iter_mut().for_each(|ids| ids.sort());
     Ok(ids)
+}
+
+/// The IDs of the 13 chunks of the document `a`, sorted.
+fn ids_of_a() -> Vec<String> {
+    let mut ids: Vec<String> = (0..13).map(|index| format!("a#{index}")).collect();
+    ids.sort();
+    ids
+}
+
+/// The document `a#12` and the last chunk of `a` have the same ID.
+async fn keeps_the_chunk_with_the_same_id<B: Backend>(
+    backend: B,
+    tokens: bool,
+) -> Result<(), DripstoneError> {
+    let mut chunks = vec![chunk("a#12", "team")];
+    for index in 0..13 {
+        let mut part = chunk("a", "team");
+        part.chunk_index = index;
+        part.id = format!("a#{index}");
+        chunks.push(part);
+    }
+    backend.upsert(&chunks).await?;
+    ids(&backend, "team", tokens).await?;
+    assert_eq!(backend.delete_document("a#12", Some("team")).await?, 1);
+    assert_eq!(
+        ids(&backend, "team", tokens).await?,
+        [ids_of_a(), ids_of_a()]
+    );
+
+    backend.upsert(&chunks[..1]).await?;
+    assert_eq!(backend.delete_document("a", Some("team")).await?, 13);
+    let kept = vec!["a#12#0".to_string()];
+    assert_eq!(ids(&backend, "team", tokens).await?, [kept.clone(), kept]);
+    Ok(())
 }
 
 /// `team` and `team:x` are two namespaces. One chunk has the whole ID `a`.
@@ -73,27 +108,29 @@ async fn deletes_one_document<B: Backend>(backend: B, tokens: bool) -> Result<()
 
 #[tokio::test]
 async fn in_memory() -> Result<(), DripstoneError> {
-    deletes_one_document(MemoryBackend::new(), false).await
+    deletes_one_document(MemoryBackend::new(), false).await?;
+    keeps_the_chunk_with_the_same_id(MemoryBackend::new(), false).await
 }
 
 #[tokio::test]
 async fn with_a_vector_index() -> Result<(), DripstoneError> {
-    let index = Box::new(HnswIndex::new(HnswConfig::default(), 2));
-    let config = IndexedBackendConfig {
-        fallback_to_brute_force: false,
-        ..IndexedBackendConfig::default()
+    let indexed = || {
+        let index = Box::new(HnswIndex::new(HnswConfig::default(), 2));
+        let config = IndexedBackendConfig {
+            fallback_to_brute_force: false,
+            ..IndexedBackendConfig::default()
+        };
+        IndexedBackend::new(MemoryBackend::new(), index, config)
     };
-    deletes_one_document(
-        IndexedBackend::new(MemoryBackend::new(), index, config),
-        false,
-    )
-    .await
+    deletes_one_document(indexed(), false).await?;
+    keeps_the_chunk_with_the_same_id(indexed(), false).await
 }
 
 #[tokio::test]
 async fn with_a_late_interaction_index() -> Result<(), DripstoneError> {
-    let backend = LateInteractionIndexedBackend::with_default_index(MemoryBackend::new());
-    deletes_one_document(backend, true).await
+    let indexed = || LateInteractionIndexedBackend::with_default_index(MemoryBackend::new());
+    deletes_one_document(indexed(), true).await?;
+    keeps_the_chunk_with_the_same_id(indexed(), true).await
 }
 
 /// The one result is the document that stays, not an entry of a deleted chunk.
@@ -125,5 +162,36 @@ async fn in_an_opened_store() -> Result<(), DripstoneError> {
     let chunk = store.get("c#.md#0", None).await?.expect("kept");
     assert_eq!(chunk.content, "a note on the language");
     assert_eq!(store.count(None).await?, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn in_an_opened_store_with_many_chunks() -> Result<(), DripstoneError> {
+    let folder = tempfile::tempdir().expect("temp folder");
+    let text = "a note on the letter";
+    let parts = || {
+        (0..13)
+            .map(|_| PreChunk::new(text, 0, text.len()))
+            .collect()
+    };
+    let stored = async |store: &Dripstone<OpenBackend, LocalEmbedder>| {
+        let chunks = Backend::list(store.backend(), None, None).await?;
+        let mut ids: Vec<String> = chunks.into_iter().map(|chunk| chunk.id).collect();
+        ids.sort();
+        Ok::<_, DripstoneError>(ids)
+    };
+    let store = Dripstone::open(folder.path())?;
+    store.ingest_chunks("a", text, parts()).await?;
+    store.add("a#12", text).await?;
+    assert_eq!(store.delete_document("a#12", None).await?, 1);
+    drop(store);
+    let store = Dripstone::open(folder.path())?;
+    assert_eq!(stored(&store).await?, ids_of_a());
+
+    store.add("a#12", text).await?;
+    assert_eq!(store.delete_document("a", None).await?, 13);
+    drop(store);
+    let store = Dripstone::open(folder.path())?;
+    assert_eq!(stored(&store).await?, ["a#12#0"]);
     Ok(())
 }

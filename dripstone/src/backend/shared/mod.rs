@@ -185,7 +185,7 @@ impl ChunkKey {
 /// does not say it: a document ID can contain `#`.
 #[must_use]
 pub fn belongs_to_document(chunk: &Chunk, doc_id: &str) -> bool {
-    chunk.doc_id == doc_id || chunk.id == doc_id
+    chunk.doc_id == doc_id
 }
 
 /// Build a composite key from namespace and ID

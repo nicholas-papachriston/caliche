@@ -211,9 +211,11 @@ A chunk that was replaced before cannot be brought back. A file is affected when
 
 In earlier versions, `SqliteBackend::delete_document` also deleted the chunks of documents with a similar ID in the same namespace: `_` stood for any character, `%` for any text, case was ignored, and deleting `a` also deleted `a#b`. To repair an index, ingest again the documents whose IDs are similar to one that was deleted.
 
-### Other stores: restore chunks of documents with `#` in the ID
+### Other stores: restore missing chunks
 
-In earlier versions, `delete_document` of the in-memory backend, of a store that `Dripstone::open` made and of S3 Vectors also deleted the documents whose ID starts with the deleted ID and `#`: deleting `a` also deleted `a#b`. To repair such a store, ingest those documents again.
+Deleting a document now deletes only chunks with that document ID, in the in-memory backend, in a store that `Dripstone::open` made and on S3 Vectors. In earlier versions it could also delete chunks of a document with a similar ID. If chunks of a document are missing, ingest the document again.
+
+On S3 Vectors, set `sidecar_s3_bucket`: without it, the list of the keys is lost at a restart, and a delete of a document then finds nothing. A delete also stops with an error at a record of an earlier version that does not say which document it belongs to. This happens only for chunks with an ID that is not `<document>#<number>`. Delete such a chunk by its ID, or store it again.
 
 ## Search scores
 

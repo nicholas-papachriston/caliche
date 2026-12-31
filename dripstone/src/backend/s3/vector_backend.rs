@@ -20,6 +20,12 @@ use crate::utils::build_composite_key;
 
 const INTERNAL_NAMESPACE_METADATA_KEY: &str = "__dripstone_namespace";
 
+/// The document ID of a chunk whose ID does not hold it.
+const INTERNAL_DOCUMENT_METADATA_KEY: &str = "__dripstone_doc_id";
+
+/// The most vectors S3 Vectors returns for one `GetVectors`.
+const MAX_GET_KEYS: usize = 100;
+
 /// The most hits S3 Vectors returns for one search.
 const MAX_TOP_K: usize = 10_000;
 
@@ -107,6 +113,8 @@ pub struct S3VectorBackendConfig {
     /// AWS session token for temporary credentials (optional)
     pub session_token: Option<String>,
     /// Standard S3 bucket for `__dripstone_indexes/.../_keys.json` (vector buckets are not object stores).
+    /// Without it, the list of the keys is lost at a restart, and a delete of a
+    /// document then finds nothing.
     pub sidecar_s3_bucket: Option<String>,
     /// Oversample factor for `QueryVectors` when client-side refinement is enabled.
     pub search_oversample_factor: usize,
@@ -286,14 +294,47 @@ impl S3VectorBackend {
         }
     }
 
-    /// The keys that a delete of the document `doc_id` deletes.
-    fn keys_of_document(keys: Vec<String>, doc_id: &str) -> Vec<String> {
-        keys.into_iter()
-            .filter(|key| {
-                let (_, id) = Self::parse_key(key);
-                id == doc_id || document_and_index(&id).0 == doc_id
-            })
-            .collect()
+    /// The keys of `namespace` that a delete of the document `doc_id` deletes.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error, before anything is deleted, when a record can be a
+    /// chunk of the document and does not say so.
+    async fn keys_of_document(
+        &self,
+        doc_id: &str,
+        namespace: Option<&str>,
+    ) -> Result<Vec<String>, DripstoneError> {
+        // The namespace and the ID can both contain `:`.
+        let prefix = Self::namespaced_key("", namespace);
+        let id_of = |key: &str| key.strip_prefix(prefix.as_str()).map(str::to_string);
+        let mut candidates = self.get_namespace_keys(namespace).await?;
+        candidates
+            .retain(|key| id_of(key).is_some_and(|id| id == doc_id || in_document(&id, doc_id)));
+        let mut keys = Vec::with_capacity(candidates.len());
+        for batch in candidates.chunks(self.config.batch_size.clamp(1, MAX_GET_KEYS)) {
+            let records = self.client.get_vectors(batch.to_vec()).await?;
+            let metadata: HashMap<&str, _> = records
+                .iter()
+                .map(|record| (record.key.as_str(), record.metadata.as_ref()))
+                .collect();
+            for key in batch {
+                let id = id_of(key).unwrap_or_default();
+                let metadata = metadata.get(key.as_str()).copied().flatten();
+                match document_of(&id, metadata) {
+                    Some(owner) if owner == doc_id => keys.push(key.clone()),
+                    Some(_) => {}
+                    None => {
+                        return Err(DripstoneError::storage(format!(
+                            "the record '{key}' does not say which document it belongs to; \
+                             delete it by its chunk ID or store it again, \
+                             then delete the document '{doc_id}'"
+                        )));
+                    }
+                }
+            }
+        }
+        Ok(keys)
     }
 
     fn metadata_namespace(namespace: Option<&str>) -> &str {
@@ -322,6 +363,12 @@ impl S3VectorBackend {
             INTERNAL_NAMESPACE_METADATA_KEY.to_string(),
             serde_json::json!(Self::metadata_namespace(chunk.namespace.as_deref())),
         );
+        if document_of(&chunk.id, None) != Some(chunk.doc_id.as_str()) {
+            metadata.insert(
+                INTERNAL_DOCUMENT_METADATA_KEY.to_string(),
+                serde_json::json!(chunk.doc_id),
+            );
+        }
 
         Ok(VectorInsert {
             key,
@@ -340,6 +387,7 @@ impl S3VectorBackend {
             .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
             .unwrap_or_default();
         object.remove(INTERNAL_NAMESPACE_METADATA_KEY);
+        object.remove(INTERNAL_DOCUMENT_METADATA_KEY);
         serde_json::Value::Object(object)
     }
 
@@ -370,7 +418,8 @@ impl S3VectorBackend {
     ) -> Chunk {
         let (namespace, id) = Self::parse_key(&result.key);
 
-        let (doc_id, chunk_index) = document_and_index(&id);
+        let doc_id = document_of(&id, result.metadata.as_ref()).unwrap_or(&id);
+        let chunk_index = document_and_index(&id).map_or(0, |(_, index)| index);
 
         let metadata = Self::metadata_from_s3(result.metadata.as_ref());
         let vector = if include_vector {
@@ -384,7 +433,7 @@ impl S3VectorBackend {
 
         // We don't have content, start_offset, end_offset, total_chunks from S3 Vectors
         // Use defaults - in practice, you might want to store these in metadata
-        Chunk::new(
+        let mut chunk = Chunk::new(
             doc_id,
             chunk_index,
             "", // Content not available from S3 Vectors
@@ -394,7 +443,9 @@ impl S3VectorBackend {
             1, // total_chunks (assume 1 if not known)
             metadata,
             namespace,
-        )
+        );
+        chunk.id = id;
+        chunk
     }
 
     async fn fetch_query_result_vectors(
@@ -478,11 +529,12 @@ impl S3VectorBackend {
     fn retrieved_vector_to_chunk(retrieved: &super::vectors::RetrievedVector) -> Chunk {
         let (namespace, id) = Self::parse_key(&retrieved.key);
 
-        let (doc_id, chunk_index) = document_and_index(&id);
+        let doc_id = document_of(&id, retrieved.metadata.as_ref()).unwrap_or(&id);
+        let chunk_index = document_and_index(&id).map_or(0, |(_, index)| index);
 
         let metadata = Self::metadata_from_s3(retrieved.metadata.as_ref());
 
-        Chunk::new(
+        let mut chunk = Chunk::new(
             doc_id,
             chunk_index,
             "", // Content not available
@@ -492,7 +544,9 @@ impl S3VectorBackend {
             1,
             metadata,
             namespace,
-        )
+        );
+        chunk.id = id;
+        chunk
     }
 
     /// Update namespace index after insert
@@ -617,9 +671,7 @@ impl Backend for S3VectorBackend {
         doc_id: &str,
         namespace: Option<&str>,
     ) -> Result<usize, DripstoneError> {
-        // Get all chunks for this document from namespace index
-        let keys = self.get_namespace_keys(namespace).await?;
-        let doc_keys = Self::keys_of_document(keys, doc_id);
+        let doc_keys = self.keys_of_document(doc_id, namespace).await?;
 
         if !doc_keys.is_empty() {
             // Delete in batches
@@ -772,13 +824,34 @@ impl Backend for S3VectorBackend {
     }
 }
 
-/// The document ID and index in a chunk ID (`<doc_id>#<index>`). S3 Vectors
-/// stores nothing else to tell them apart. The document ID can contain `#`, so
-/// only a number after the last `#` is an index.
-fn document_and_index(id: &str) -> (&str, usize) {
-    id.rsplit_once('#')
-        .and_then(|(doc_id, index)| Some((doc_id, index.parse().ok()?)))
-        .unwrap_or((id, 0))
+/// The document ID and the index in a chunk ID of the form `<doc_id>#<index>`.
+/// The document ID can contain `#`.
+fn document_and_index(id: &str) -> Option<(&str, usize)> {
+    let (doc_id, index) = id.rsplit_once('#')?;
+    Some((doc_id, index.parse().ok()?))
+}
+
+/// The document of the chunk `id`: the stored one, or else the one in the ID.
+/// `None` when the record says neither.
+fn document_of<'a>(
+    id: &'a str,
+    metadata: Option<&'a HashMap<String, serde_json::Value>>,
+) -> Option<&'a str> {
+    metadata
+        .and_then(|metadata| metadata.get(INTERNAL_DOCUMENT_METADATA_KEY)?.as_str())
+        .or_else(|| Some(document_and_index(id)?.0))
+}
+
+/// Whether the ID alone makes `id` a possible chunk of `doc_id`: its number, or
+/// other text, follows the document ID and `#`.
+fn in_document(id: &str, doc_id: &str) -> bool {
+    document_and_index(id).map_or_else(
+        || {
+            id.strip_prefix(doc_id)
+                .is_some_and(|rest| rest.starts_with('#'))
+        },
+        |(owner, _)| owner == doc_id,
+    )
 }
 
 /// A missing vector key is `Ok(None)`. A missing index or bucket stays an error.
@@ -795,32 +868,15 @@ fn absent_vector_key(err: &DripstoneError) -> bool {
 
 #[cfg(test)]
 mod absent_key_tests {
-    use super::{S3VectorBackend, absent_vector_key, document_and_index};
+    use super::{absent_vector_key, document_and_index};
     use crate::errors::DripstoneError;
 
     #[test]
     fn a_document_id_can_contain_a_hash_sign() {
-        assert_eq!(document_and_index("a#3"), ("a", 3));
-        assert_eq!(document_and_index("a#b#3"), ("a#b", 3));
-        assert_eq!(document_and_index("a"), ("a", 0));
-        assert_eq!(document_and_index("a#intro"), ("a#intro", 0));
-    }
-
-    #[test]
-    fn a_delete_takes_only_the_keys_of_its_document() {
-        let of = |doc_id| {
-            let keys = [
-                "team:a#0",
-                "team:a#12",
-                "team:a",
-                "team:a#b#0",
-                "team:a#b",
-                "team:ab#0",
-            ];
-            S3VectorBackend::keys_of_document(keys.map(str::to_string).to_vec(), doc_id)
-        };
-        assert_eq!(of("a"), ["team:a#0", "team:a#12", "team:a"]);
-        assert_eq!(of("a#b"), ["team:a#b#0", "team:a#b"]);
+        assert_eq!(document_and_index("a#3"), Some(("a", 3)));
+        assert_eq!(document_and_index("a#b#3"), Some(("a#b", 3)));
+        assert_eq!(document_and_index("a"), None);
+        assert_eq!(document_and_index("a#intro"), None);
     }
 
     #[test]
@@ -1143,6 +1199,185 @@ mod filter_tests {
                 namespace,
             ]
         );
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod delete_tests {
+    use super::{S3VectorBackend, S3VectorBackendConfig};
+    use crate::backend::fake_http;
+    use crate::core::{Chunk, SearchQuery};
+    use crate::errors::DripstoneError;
+    use crate::traits::Backend;
+    use parking_lot::Mutex;
+    use serde_json::{Value, json};
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    type Records = Arc<Mutex<BTreeMap<String, Value>>>;
+
+    /// Keeps, returns and deletes records as they were sent.
+    fn answer(records: &Records, path: &str, body: &Value) -> Value {
+        let mut records = records.lock();
+        let list = |field: &str| body[field].as_array().cloned().unwrap_or_default();
+        let key = |key: &Value| key.as_str().unwrap_or_default().to_string();
+        match path {
+            "/PutVectors" => {
+                records.extend(
+                    list("vectors")
+                        .into_iter()
+                        .map(|record| (key(&record["key"]), record)),
+                );
+            }
+            "/DeleteVectors" => {
+                for deleted in list("keys") {
+                    records.remove(&key(&deleted));
+                }
+            }
+            "/GetVectors" => {
+                let found: Vec<Value> = list("keys")
+                    .iter()
+                    .filter_map(|wanted| records.get(&key(wanted)).cloned())
+                    .collect();
+                return json!({ "vectors": found });
+            }
+            _ => {
+                let mut hits: Vec<Value> = records.values().cloned().collect();
+                for hit in &mut hits {
+                    hit["distance"] = json!(0.0);
+                }
+                return json!({ "vectors": hits });
+            }
+        }
+        json!({})
+    }
+
+    async fn backend() -> Result<(S3VectorBackend, Records), DripstoneError> {
+        let records = Records::default();
+        let served = Arc::clone(&records);
+        let endpoint = fake_http::start(Arc::new(move |_method: &str, path: &str, body: &str| {
+            answer(
+                &served,
+                path,
+                &serde_json::from_str(body).unwrap_or(Value::Null),
+            )
+        }))?;
+        let id = Some("test-id".to_string());
+        let secret = Some("test-secret".to_string());
+        let config = S3VectorBackendConfig::new("bucket", "index", 2, id, secret, None);
+        let mut backend = S3VectorBackend::new(config).await?;
+        let client = Arc::into_inner(backend.client)
+            .ok_or_else(|| DripstoneError::storage("the client is shared"))?;
+        backend.client = Arc::new(client.with_endpoint(endpoint));
+        Ok((backend, records))
+    }
+
+    fn chunk(doc_id: &str, index: usize, namespace: &str) -> Chunk {
+        let namespace = Some(namespace.to_string());
+        let vector = vec![1.0, 0.0];
+        Chunk::new(doc_id, index, "", vector, 0, 0, 1, json!({}), namespace)
+    }
+
+    fn with_id(id: &str, doc_id: &str, namespace: &str) -> Chunk {
+        let mut chunk = chunk(doc_id, 0, namespace);
+        chunk.id = id.to_string();
+        chunk
+    }
+
+    fn keys(records: &Records) -> Vec<String> {
+        records.lock().keys().cloned().collect()
+    }
+
+    /// The document `a#12` and the last chunk of `a` have the same ID.
+    #[tokio::test]
+    async fn a_delete_takes_only_the_chunks_of_its_document() -> Result<(), DripstoneError> {
+        let (backend, records) = backend().await?;
+        let of_a: Vec<Chunk> = (0..13).map(|index| chunk("a", index, "team")).collect();
+        let mut keys_of_a: Vec<String> = (0..13).map(|index| format!("team:a#{index}")).collect();
+        keys_of_a.sort();
+        backend.upsert(&of_a).await?;
+        backend
+            .upsert(&[chunk("a#12", 0, "team"), chunk("a#b", 0, "team")])
+            .await?;
+        // The chunk IDs hold the document, so nothing more is stored.
+        let stored = records.lock()["team:a#12"]["metadata"].clone();
+        assert_eq!(stored, json!({ "__dripstone_namespace": "team" }));
+
+        assert_eq!(backend.delete_document("a#12", Some("team")).await?, 1);
+        assert_eq!(backend.delete_document("a#b", Some("team")).await?, 1);
+        assert_eq!(keys(&records), keys_of_a);
+
+        backend
+            .upsert(&[chunk("a#12", 0, "team"), chunk("a#b", 0, "team")])
+            .await?;
+        assert_eq!(backend.delete_document("a", Some("team")).await?, 13);
+        assert_eq!(keys(&records), ["team:a#12#0", "team:a#b#0"]);
+        Ok(())
+    }
+
+    /// The stored document decides for a chunk with an ID of its own.
+    #[tokio::test]
+    async fn a_chunk_with_its_own_id_keeps_its_document() -> Result<(), DripstoneError> {
+        let (backend, records) = backend().await?;
+        backend
+            .upsert(&[
+                with_id("a", "a", "team"),
+                with_id("a#intro", "a", "team"),
+                with_id("a#1", "b", "team"),
+            ])
+            .await?;
+        let read = backend.get("a#intro", Some("team")).await?.expect("stored");
+        assert_eq!((read.id.as_str(), read.doc_id.as_str()), ("a#intro", "a"));
+        assert_eq!(read.metadata, json!({}));
+        let query = SearchQuery::new(vec![1.0, 0.0]).namespace("team").limit(9);
+        let hits = backend.search(&query).await?;
+        let mut found: Vec<_> = hits
+            .iter()
+            .map(|hit| (hit.chunk.id.as_str(), hit.chunk.doc_id.as_str()))
+            .collect();
+        found.sort_unstable();
+        assert_eq!(found, [("a", "a"), ("a#1", "b"), ("a#intro", "a")]);
+
+        assert_eq!(backend.delete_document("a", Some("team")).await?, 2);
+        assert_eq!(keys(&records), ["team:a#1"]);
+        Ok(())
+    }
+
+    /// Earlier versions stored no document. The ID does not say it here.
+    #[tokio::test]
+    async fn a_delete_stops_at_an_old_record_without_a_document() -> Result<(), DripstoneError> {
+        let (backend, records) = backend().await?;
+        for old in ["a", "a#intro"] {
+            backend
+                .upsert(&[chunk("a", 0, "team"), with_id(old, "a", "team")])
+                .await?;
+            let key = format!("team:{old}");
+            if let Some(record) = records.lock().get_mut(&key) {
+                record["metadata"] = json!({ "__dripstone_namespace": "team" });
+            }
+            let before = keys(&records);
+            let error = backend.delete_document("a", Some("team")).await;
+            let error = error.expect_err("the document is not known").to_string();
+            assert!(error.contains(&format!("the record '{key}'")), "{error}");
+            assert_eq!(keys(&records), before);
+            assert_eq!(backend.delete_document("b", Some("team")).await?, 0);
+
+            backend.delete(old, Some("team")).await?;
+            assert_eq!(backend.delete_document("a", Some("team")).await?, 1);
+            assert_eq!(keys(&records), Vec::<String>::new());
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_delete_finds_the_chunks_of_its_namespace() -> Result<(), DripstoneError> {
+        let (backend, records) = backend().await?;
+        backend.upsert(&[chunk("a", 0, "team:x")]).await?;
+        assert_eq!(keys(&records), ["team:x:a#0"]);
+        assert_eq!(backend.delete_document("x:a", Some("team:x")).await?, 0);
+        assert_eq!(backend.delete_document("a", Some("team:x")).await?, 1);
+        assert_eq!(keys(&records), Vec::<String>::new());
         Ok(())
     }
 }

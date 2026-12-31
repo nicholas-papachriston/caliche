@@ -83,7 +83,7 @@ pub trait Backend: Send + Sync + Debug {
     ///
     /// The stored [`Chunk::doc_id`] decides, not the start of the chunk ID: a
     /// document ID can contain `#`, so `a#b#0` is a chunk of `a#b` and not of
-    /// `a`. A chunk whose own ID is `doc_id` is deleted too.
+    /// `a`. To delete one chunk by its ID, use [`delete`](Self::delete).
     async fn delete_document(
         &self,
         doc_id: &str,
