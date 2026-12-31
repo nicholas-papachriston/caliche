@@ -81,7 +81,9 @@ pub trait Backend: Send + Sync + Debug {
 
     /// Delete all chunks belonging to a document.
     ///
-    /// This deletes all chunks with IDs matching the pattern `{doc_id}#*`.
+    /// The stored [`Chunk::doc_id`] decides, not the start of the chunk ID: a
+    /// document ID can contain `#`, so `a#b#0` is a chunk of `a#b` and not of
+    /// `a`. A chunk whose own ID is `doc_id` is deleted too.
     async fn delete_document(
         &self,
         doc_id: &str,
