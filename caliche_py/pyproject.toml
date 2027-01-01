@@ -256,13 +256,14 @@ dev = [
 [tool.uv]
 # The tools that build the workspace packages, and what those tools need. Keep
 # maturin at the version in uv.lock; `./caliche py` stops when they differ.
+# Versions with a marker need Python 3.10; a build with Python 3.9 takes older ones.
 build-constraint-dependencies = [
     "editables==0.6",
-    "hatchling==1.33.0",
+    "hatchling==1.33.0; python_version >= '3.10'",
     "maturin==1.17.0",
-    "packaging==26.4",
+    "packaging==26.4; python_version >= '3.10'",
     "pathspec==1.1.1",
-    "pluggy==1.7.0",
+    "pluggy==1.7.0; python_version >= '3.10'",
     "tomli==2.4.0",
     "tomlkit==0.15.3",
     "trove-classifiers==2026.9.21.13",

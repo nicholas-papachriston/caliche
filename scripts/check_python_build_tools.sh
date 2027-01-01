@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Gate for the Python build: `./caliche py build-dev` runs maturin only in the
-# version that uv.lock names, and stops when that version is not installed.
+# Gate for the Python build: `./caliche py build-dev`, `build` and
+# `build-composable` run maturin only in the version that uv.lock names, and
+# stop when that version is not installed.
 # Runs the real command in a copy of its files, against a fake uv and maturin.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -12,6 +13,7 @@ fail() {
 
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/caliche-python-tools-check.XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
+tmp="$(cd "$tmp" && pwd)"
 checkout="${tmp}/checkout"
 mkdir -p "${tmp}/bin" "${checkout}/scripts" "${checkout}/caliche_py/scripts" \
   "${checkout}/caliche_py/packages/runtime" "${checkout}/caliche_py/.venv/bin"
@@ -36,12 +38,12 @@ install_maturin() {
   chmod +x "${checkout}/caliche_py/.venv/bin/maturin"
 }
 
-# expect <name> <status> <text in the output> <uv calls>
+# expect <name> <status> <text in the output> <uv calls> [<command>]
 expect() {
   local out status calls
   : >"${tmp}/calls"
   set +e
-  out="$(cd "$checkout" && PATH="${tmp}/bin:${PATH}" FAKE_UV_CALLS="${tmp}/calls" ./caliche py build-dev 2>&1)"
+  out="$(cd "$checkout" && PATH="${tmp}/bin:${PATH}" FAKE_UV_CALLS="${tmp}/calls" ./caliche py "${5:-build-dev}" 2>&1)"
   status=$?
   set -e
   calls="$(cat "${tmp}/calls")"
@@ -59,6 +61,11 @@ expect "locked version" 0 "Python dev build complete" \
 install_maturin 1.17.3
 expect "another version" 1 \
   "the build needs maturin 1.17.0 from uv.lock, but found maturin 1.17.3. Run: ./caliche py install" "$sync"
+
+expect "another version, build" 1 "but found maturin 1.17.3" "$sync" build
+checks="run python ${checkout}/caliche_py/scripts/check_lockstep_versions.py
+run python ${checkout}/caliche_py/scripts/check_runtime_version_sync.py"
+expect "another version, build-composable" 1 "but found maturin 1.17.3" "$checks" build-composable
 
 rm "${checkout}/caliche_py/.venv/bin/maturin"
 expect "not installed" 1 \
